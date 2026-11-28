@@ -155,8 +155,8 @@ final class ActorSystem[Msg, State] private (
 			}
 		case (RequeueT(rq), p) =>
 			actorRefs.get(rq.actorId) match {
-				case Some((ref, _))           => ref ! (rq.msg, rq.behId)
-				case None if rq.tryNumber < 2 => this ! Requeue(rq.actorId, rq.msg, rq.behId, rq.tryNumber + 1) // requeue
+				case Some((ref, _))           => ref ! rq.msg
+				case None if rq.tryNumber < 2 => this ! Requeue(rq.actorId, rq.msg, rq.tryNumber + 1) // requeue
 				case None                     => respond(p, invalidId(rq.actorId))
 			}
 		case (SysRequeueT(rq), p) =>
@@ -203,15 +203,15 @@ final class ActorSystem[Msg, State] private (
 
 	override def tell(msg: SystemMsg): Unit = tell(msg, Direct)
 
-	override def tell(msg: into[Msg], path: ActorPath, behId: String): Unit = if (!isClosed) path match {
-		case Direct                => msgStream ! (msg, None, behId)
-		case Local(`id`)           => msgStream ! (msg, None, behId)
-		case Remote("", `id`)      => msgStream ! (msg, None, behId)
-		case Remote(`id`, `id`)    => msgStream ! (msg, None, behId)
-		case Local(actorId)        => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.tell(msg, behId) else this ! Requeue(actorId, msg, behId)
-		case Remote("", actorId)   => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.tell(msg, behId) else this ! Requeue(actorId, msg, behId)
-		case Remote(`id`, actorId) => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.tell(msg, behId) else this ! Requeue(actorId, msg, behId)
-		case Remote(systemId, _) if systemId != id && systems.contains(systemId) => systems(systemId)._1.tell(msg, path, behId)
+	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) path match {
+		case Direct                => msgStream ! (msg, None)
+		case Local(`id`)           => msgStream ! (msg, None)
+		case Remote("", `id`)      => msgStream ! (msg, None)
+		case Remote(`id`, `id`)    => msgStream ! (msg, None)
+		case Local(actorId)        => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.tell(msg) else this ! Requeue(actorId, msg)
+		case Remote("", actorId)   => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.tell(msg) else this ! Requeue(actorId, msg)
+		case Remote(`id`, actorId) => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.tell(msg) else this ! Requeue(actorId, msg)
+		case Remote(systemId, _) if systemId != id && systems.contains(systemId) => systems(systemId)._1.tell(msg, path)
 		case _ => // invalid system or actor id
 	}
 
@@ -231,17 +231,17 @@ final class ActorSystem[Msg, State] private (
 
 	override def ask(msg: SystemMsg): CloseableFuture[SystemMsg] = ask(msg, Direct)
 
-	override def ask(msg: into[Msg], path: ActorPath, behId: String): CloseableFuture[Msg] = if (!isClosed) {
-		inline def sendToStream() = CloseableFuture.from(Promise[Msg]().tap { p => msgStream ! (msg, Some(p), behId) })
+	override def ask(msg: into[Msg], path: ActorPath): CloseableFuture[Msg] = if (!isClosed) {
+		inline def sendToStream() = CloseableFuture.from(Promise[Msg]().tap { p => msgStream ! (msg, Some(p)) })
 		path match {
 			case Direct                => sendToStream()
 			case Local(`id`)           => sendToStream()
 			case Remote("", `id`)      => sendToStream()
 			case Remote(`id`, `id`)    => sendToStream()
-			case Local(actorId)        => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.ask(msg, behId) else sendToStream()
-			case Remote("", actorId)   => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.ask(msg, behId) else sendToStream()
-			case Remote(`id`, actorId) => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.ask(msg, behId) else sendToStream()
-			case Remote(systemId, _)   => if (systemId != id && systems.contains(systemId)) systems(systemId)._1.ask(msg, path, behId) else invalidId(systemId)
+			case Local(actorId)        => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.ask(msg) else sendToStream()
+			case Remote("", actorId)   => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.ask(msg) else sendToStream()
+			case Remote(`id`, actorId) => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.ask(msg) else sendToStream()
+			case Remote(systemId, _)   => if (systemId != id && systems.contains(systemId)) systems(systemId)._1.ask(msg, path) else invalidId(systemId)
 		}
 	} else ActorIsClosed[Msg]
 	
@@ -259,10 +259,12 @@ final class ActorSystem[Msg, State] private (
 		override val id: String = self.id
 
 		override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = self.ask(msg, path)
-		override def ask(msg: into[Msg], path: ActorPath, behId: String): CloseableFuture[Msg] = self.ask(msg, path, behId)
 
 		override def tell(msg: SystemMsg, path: ActorPath): Unit = self.tell(msg, path)
-		override def tell(msg: into[Msg], path: ActorPath, behId: String): Unit = self.tell(msg, path, behId)
+
+		override def ask(msg: into[Msg], path: ActorPath): CloseableFuture[Msg] = self.ask(msg, path)
+
+		override def tell(msg: into[Msg], path: ActorPath): Unit = self.tell(msg, path)
 	}
 }
 

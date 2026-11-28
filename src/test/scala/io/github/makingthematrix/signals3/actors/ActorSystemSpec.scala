@@ -297,7 +297,7 @@ class ActorSystemSpec extends FunSuite {
     // The child is not yet registered in the system
     
     // Send a message via path to the child when it's NOT registered
-    sys.tell("42", ActorPath.Remote(sys.id, "test-child"), "")
+    sys.tell("42", ActorPath.Remote(sys.id, "test-child"))
     
     // Now register the child manually
     awaitCF(sys ? Register(child))
@@ -550,9 +550,9 @@ class ActorSystemSpec extends FunSuite {
     val sys = newSystem[String]("sys")
     close(sys)
     sys.tell(Pause, ActorPath.Direct)      // must not throw
-    sys.tell("42", ActorPath.Direct, "")   // must not throw
+    sys.tell("42", ActorPath.Direct)   // must not throw
     expectFailureCF(sys.ask(Pause, ActorPath.Direct), Actor.actorIsClosed)
-    expectFailureCF(sys.ask("42", ActorPath.Remote("UNKNOWN", "x"), ""), Actor.actorIsClosed)
+    expectFailureCF(sys.ask("42", ActorPath.Remote("UNKNOWN", "x")), Actor.actorIsClosed)
   }
 
   // ============================================================================

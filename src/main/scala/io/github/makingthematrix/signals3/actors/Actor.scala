@@ -73,14 +73,11 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 		* They may also close the future if the result is not longer needed, or ignore it - but in that case it's better to use
 		* the "!" operator instead.
 		*
-		* @param behId An optional parameter for forcing the identified behavior to process the message. Leave out for regular processing.
 		* @param msg the message to send to the actor.
 		* @return a `CloseableFuture` containing the response from the actor.
 		*/
-	def ask(msg: into[Msg], actorPath: ActorPath, behId: String): CloseableFuture[Msg]
-	inline def ask(msg: into[Msg], behId: String): CloseableFuture[Msg] = ask(msg, ActorPath.Direct, behId)
-	inline def ?(t: (String, into[Msg])): CloseableFuture[Msg] = ask(t._2, t._1)
-	inline def ask(msg: into[Msg]): CloseableFuture[Msg] = ask(msg, "")
+	def ask(msg: into[Msg], actorPath: ActorPath): CloseableFuture[Msg]
+	inline def ask(msg: into[Msg]): CloseableFuture[Msg] = ask(msg, ActorPath.Direct)
 	inline def ?(msg: into[Msg]): CloseableFuture[Msg] = ask(msg)
 
 	/**
@@ -104,13 +101,10 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 		* for fire-and-forget scenarios where the sender does not need to
 		* track the result of the message processing.
 		*
-		* @param behId An optional parameter for forcing the identified behavior to process the message. Leave out for regular processing.
 		* @param msg The message to be sent to the actor.
 		*/
-	def tell(msg: into[Msg], actorPath: ActorPath, behId: String): Unit
-	inline def tell(msg: into[Msg], behId: String): Unit = tell(msg, ActorPath.Direct, behId)
-	inline def !(t: (String, into[Msg])): Unit = tell(t._2, t._1)
-	inline def tell(msg: into[Msg]): Unit = tell(msg, "")
+	def tell(msg: into[Msg], actorPath: ActorPath): Unit
+	inline def tell(msg: into[Msg]): Unit = tell(msg, ActorPath.Direct)
 	inline def !(msg: into[Msg]): Unit = tell(msg)
 	
 	/**

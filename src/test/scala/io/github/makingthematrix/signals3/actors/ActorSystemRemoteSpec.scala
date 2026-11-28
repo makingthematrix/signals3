@@ -42,7 +42,7 @@ class ActorSystemRemoteSpec extends FunSuite {
 
   test("cross-system bang to a nonexistent actor on the peer is dropped, not recursed") {
     val (a, b) = crossRegistered()
-    a.tell("42", ActorPath.Remote("B", "nonexistent"), "")
+    a.tell("42", ActorPath.Remote("B", "nonexistent"))
     Thread.sleep(300)
     close(a, b)
   }
@@ -71,7 +71,7 @@ class ActorSystemRemoteSpec extends FunSuite {
   test("a Local path sent from inside a behavior is routed through the system") {
     val sys = newSystem[String]("sys")
     val received = SourceSignal(0)
-    val senderBehavior: PF[String, Int] = { case (msg, a) => a.tell(msg, ActorPath.Local("target"), ""); Some("sent") }
+    val senderBehavior: PF[String, Int] = { case (msg, a) => a.tell(msg, ActorPath.Local("target")); Some("sent") }
     val targetBehavior: PF[String, Int] = { case (msg, _) => received.mutate(_ + 1); Some(s"T: $msg") }
 
     val sender = newActor(sys, "sender", senderBehavior)
@@ -161,7 +161,7 @@ class ActorSystemRemoteSpec extends FunSuite {
 
     awaitRef(a, "sameid")
     awaitRef(b, "sameid")
-    xa.tell("42", ActorPath.Remote("B", "sameid"), "")
+    xa.tell("42", ActorPath.Remote("B", "sameid"))
     Thread.sleep(500)
     assertEquals(gotOnA.currentValue.getOrElse(0), 0, "message was delivered to the sending actor itself")
     assert(waitFor(gotOnB, 1), "message was not delivered to the peer's actor")
@@ -229,33 +229,6 @@ class ActorSystemRemoteSpec extends FunSuite {
     close(actorOnA, a, b)
   }
 
-  test("behavior ids are honored through a RemoteActorRef and through path-based routing") {
-    val (a, b) = crossRegistered()
-    val receivedUpper = SourceSignal(0)
-    val upper: PF[String, Int] = { case (msg, _) => receivedUpper.mutate(_ + 1); Some(s"U:$msg") }
-    val lower: PF[String, Int] = { case (msg, _) => Some(s"l:$msg") }
-    Behaviors.registerPBeh("upper" -> upper)
-    Behaviors.registerPBeh("lower" -> lower)
-    val multi = ActorBuilder[String, Int](0)
-	    .withSystem(b)
-      .withId("multiB")
-      .setBehavior("lower")
-      .build()
-
-    awaitRef(b, "multiB")
-    val ref = remoteRef(a, "multiB", "B")
-    expectSuccessCF(ref ? ("1", "upper"), "U:1")
-    expectSuccessCF(ref ? ("1", "lower"), "l:1")
-    // path-based ask with a behavior id, remote and local paths
-    expectSuccessCF(a.ask("1", ActorPath.Remote("B", "multiB"), "upper"), "U:1")
-    expectSuccessCF(b.ask("1", ActorPath.Local("multiB"), "lower"), "l:1")
-    // path-based bang with a behavior id
-    a.tell("1", ActorPath.Remote("B", "multiB"), "upper")
-    assert(waitFor(receivedUpper, 3), "path-based bang with a behavior id was not processed by that behavior")
-
-    close(multi, a, b)
-  }
-
   // ============================================================================
   // 8. RemoteSystemMsg handling
   // ============================================================================
@@ -282,9 +255,9 @@ class ActorSystemRemoteSpec extends FunSuite {
 
   test("bang to a missing actor or system is silently dropped") {
     val sys = newSystem[String]("sys")
-    sys.tell("42", ActorPath.Remote("sys", "missing"), "")
-    sys.tell("42", ActorPath.Local("missing"), "")
-    sys.tell("42", ActorPath.Remote("UNKNOWN", "missing"), "")
+    sys.tell("42", ActorPath.Remote("sys", "missing"))
+    sys.tell("42", ActorPath.Local("missing"))
+    sys.tell("42", ActorPath.Remote("UNKNOWN", "missing"))
 
     close(sys)
   }
@@ -292,8 +265,8 @@ class ActorSystemRemoteSpec extends FunSuite {
   test("ask to a missing actor on the own system fails without hanging") {
     val sys = newSystem[String]("sys")
     // the ask falls through to the system's own message stream, which ignores it - hence the "No response" failure
-    expectFailureCF(sys.ask("42", ActorPath.Remote("sys", "missing"), ""), Actor.FailToRespond[String].failed.get)
-    expectFailureCF(sys.ask("42", ActorPath.Local("missing"), ""), Actor.FailToRespond[String].failed.get)
+    expectFailureCF(sys.ask("42", ActorPath.Remote("sys", "missing")), Actor.FailToRespond[String].failed.get)
+    expectFailureCF(sys.ask("42", ActorPath.Local("missing")), Actor.FailToRespond[String].failed.get)
 
     close(sys)
   }

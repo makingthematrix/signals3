@@ -10,16 +10,12 @@ trait ActorRef[Msg] {
 	def tell(msg: SystemMsg): Unit
 	inline def !(msg: SystemMsg): Unit = tell(msg)
 	
-	def tell(msg: into[Msg], behId: String): Unit
-	inline def tell(msg: into[Msg]): Unit = tell(msg, "")
+	def tell(msg: into[Msg]): Unit
 	inline def !(msg: into[Msg]): Unit = tell(msg)
-	inline def !(tuple: (msg: into[Msg], behId: String)): Unit = tell(tuple.msg, tuple.behId)
 
-	def ask(msg: into[Msg], behId: String): CloseableFuture[Msg]
-	inline def ask(msg: into[Msg]): CloseableFuture[Msg] = ask(msg, "")
+	def ask(msg: into[Msg]): CloseableFuture[Msg]
 	inline def ?(msg: into[Msg]): CloseableFuture[Msg] = ask(msg)
-	inline def ?(tuple: (msg: into[Msg], behId: String)): CloseableFuture[Msg] = ask(tuple.msg, tuple.behId)
-
+	
 	val path: ActorPath
 	val isLocal: Boolean
 	val id: String
@@ -31,8 +27,9 @@ final class LocalActorRef[Msg] private[actors] (private val actor: Actor[Msg, ?]
 	override def ask(msg: SystemMsg): CloseableFuture[SystemMsg] = actor.ask(msg)
 	override def tell(msg: SystemMsg): Unit = actor.tell(msg)
 	
-	override def tell(msg: into[Msg], behId: String): Unit = actor.tell(msg, behId)
-	override def ask(msg: into[Msg], behId: String): CloseableFuture[Msg] = actor.ask(msg, behId)
+	override def tell(msg: into[Msg]): Unit = actor.tell(msg)
+	override def ask(msg: into[Msg]): CloseableFuture[Msg] = actor.ask(msg)
+	
 	override val path: ActorPath = ActorPath.Local(actor.id)
 	override val isLocal: Boolean = true
 	override val id: String = actor.id
@@ -49,8 +46,8 @@ final class RemoteActorRef[Msg] private[actors](val path: ActorPath.Remote,
 	override def ask(msg: SystemMsg): CloseableFuture[SystemMsg] = system.ask(msg, path)
 	override def tell(msg: SystemMsg): Unit = system.tell(msg, path)
 	
-	override def tell(msg: into[Msg], behId: String): Unit = system.tell(msg, path, behId)
-	override def ask(msg: into[Msg], behId: String): CloseableFuture[Msg] = system.ask(msg, path, behId)
+	override def tell(msg: into[Msg]): Unit = system.tell(msg, path)
+	override def ask(msg: into[Msg]): CloseableFuture[Msg] = system.ask(msg, path)
 
 	override val isLocal: Boolean = false
 	override val id: String = path.actorId

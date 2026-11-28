@@ -80,7 +80,7 @@ enum SystemMsg {
 	case AskForRef(actorId: String = "", systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case AskForRefAsync[Msg](sender: Actor[Msg, ?], actorId: String = "", systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case Ref[Msg](ref: ActorRef[Msg])
-	case Requeue[Msg](actorId: String, msg: Msg, behId: String, tryNumber: Int = 0)
+	case Requeue[Msg](actorId: String, msg: Msg, tryNumber: Int = 0)
 	case SysRequeue(actorId: String, msg: SystemMsg, tryNumber: Int = 0)
 	case RegisterSystem[Msg](system: RemoteSystem[Msg], tags: Set[ActorTag] = Set.empty)
 	case SystemClosed(systemId: String)

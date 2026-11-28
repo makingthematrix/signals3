@@ -216,51 +216,7 @@ class ActorSpec extends FunSuite{
 		assertEquals(resultCF(actor ? 1), 2)
 		close(actor)
 	}
-
-	// ==================== Behavior ID Message Routing ====================
-
-	test("ask with behavior ID routes message to a non-current behavior") {
-		val actor = create[String] { case (msg, _) => Some(s"Default: $msg") }
-
-		// "ask_special_42" is registered in Behaviors but never attached to this actor;
-		// a named ask resolves the id directly, even though it is not the current behavior
-		val behavior: PF[String, Unit] = {case ("42", _) => Some("Special: 42")}
-		Behaviors.registerPBeh("ask_special_42" -> behavior)
-
-		// If the routing was broken and the message fell through to the current behavior, we would get "Default: 42"
-		val response = actor ? ("ask_special_42" -> "42")
-		assertEquals(resultCF(response), "Special: 42")
-
-		close(actor)
-	}
-
-	test("bang with behavior ID routes message to a non-current behavior") {
-		val received = Signal(false)
-		val receivedSpecial = Signal(false)
-
-		// The current behavior is the one set in the builder
-		val actor = create[Int] { case _ => received ! true; None }
-
-		// "bang_special" is registered in Behaviors but never attached to this actor;
-		// a named bang resolves the id directly, even though it is not the current behavior
-		val specialBehavior: PF[Int, Unit] = {case _ => receivedSpecial ! true; None}
-		Behaviors.registerPBeh("bang_special" -> specialBehavior)
-
-		// An unnamed bang goes to the current behavior only
-		actor ! 1
-		assert(waitFor(received, true), "an unnamed bang should go to the current behavior")
-		assert(!receivedSpecial.currentValue.getOrElse(false), "the special behavior should not be triggered by an unnamed bang")
-
-		received ! false
-
-		// A named bang routes to the behavior with the given ID, even though it is not the current one
-		actor.tell(2, "bang_special")
-		assert(waitFor(receivedSpecial, true), "a named bang should route to the behavior with the given ID")
-		assert(!received.currentValue.getOrElse(false), "the current behavior should not be triggered by a named bang")
-
-		close(actor)
-	}
-
+	
 	// ==================== Behavior Stack ====================
 
 	test("SetBehavior pushes and UnwindBehavior pops the behavior stack") {
@@ -311,7 +267,6 @@ class ActorSpec extends FunSuite{
 
 		// unwinding the sentinel itself is a silent no-op, and the actor remains usable by behavior id
 		expectSuccessCF(actor ? UnwindBehavior, Done)
-		assertEquals(resultCF(actor ? ("unwind_outer" -> "2")), "Outer: 2")
 
 		close(actor)
 	}

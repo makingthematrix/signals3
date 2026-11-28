@@ -111,47 +111,18 @@ class ConversionActorSpec extends FunSuite {
     expectSuccessCF(actor.ask("hi"), Text("T:hi"))
     close(actor)
   }
-
-  test("tell with a behavior id converts before routing to the named behavior") {
-    val got = Signal(Seq.empty[String])
-    val special: PF[Proto, Unit] = { case (p, _) => got.mutate(_ :+ s"S:$p"); None }
-    val default: PF[Proto, Unit] = { case (p, _) => got.mutate(_ :+ s"D:$p"); None }
-    val actor = createWithBehaviors("default" -> default, "special" -> special)
-
-    actor.tell(42, "special")
-    // NOTE: an `into` parameter converts the whole argument, not the components of a tuple argument,
-    // so a convertible message inside a tuple must be converted before the call
-    actor ! ("special" -> Text("hello"))
-
-    // both messages were converted and routed to the special behavior, not the default one
-    waitFor(got, Seq("S:Num(42)", "S:Text(hello)"))
-    close(actor)
-  }
-
-  test("ask with a behavior id converts before routing to the named behavior") {
-    val special: PF[Proto, Unit] = { case (p, _) => Some(Text(s"S:$p")) }
-    val default: PF[Proto, Unit] = { case (p, _) => Some(Text(s"D:$p")) }
-    val actor = createWithBehaviors("special" -> special, "default" -> default)
-
-    expectSuccessCF(actor.ask(42, "special"), Text("S:Num(42)"))
-    // tuple elements are not converted inside the call - the message must be passed as Msg
-    expectSuccessCF(actor.ask("hello", "special"), Text("S:Text(hello)"))
-    // regular routing is untouched by the conversions
-	  expectSuccessCF(actor ? Num(1), Text("D:Num(1)"))
-    close(actor)
-  }
-
+	
   test("path-based tell and ask convert the argument") {
     val got = Signal(Seq.empty[Proto])
     val actor = create[Proto] {
       case (p @ Num(n), _)  => got.mutate(_ :+ p); Some(Text(s"N:$n"))
       case (p @ Text(s), _) => got.mutate(_ :+ p); Some(Text(s"T:$s"))
     }
-    expectSuccessCF(actor.ask(42, ActorPath.Direct, ""), Text("N:42"))
-    expectSuccessCF(actor.ask("hi", ActorPath.Direct, ""), Text("T:hi"))
+    expectSuccessCF(actor.ask(42, ActorPath.Direct), Text("N:42"))
+    expectSuccessCF(actor.ask("hi", ActorPath.Direct), Text("T:hi"))
 
-    actor.tell(7, ActorPath.Direct, "")
-    actor.tell("eight", ActorPath.Direct, "")
+    actor.tell(7, ActorPath.Direct)
+    actor.tell("eight", ActorPath.Direct)
 
     waitFor(got, Seq(Num(42), Text("hi"), Num(7), Text("eight")))
     close(actor)
@@ -169,7 +140,7 @@ class ConversionActorSpec extends FunSuite {
       receiver ! 42
       (receiver ? 7).pipeTo(asked)
       receiver.tell("hello")
-      receiver.tell("bid", "tagged")
+      receiver.tell("tagged")
       None
     }
     sender ! Num(0)
@@ -188,12 +159,12 @@ class ConversionActorSpec extends FunSuite {
 
     ref ! 42
     ref.tell("hello")
-    ref !(Text("hello2"), "default")
+    ref ! Text("hello2")
     waitFor(got, Seq(Num(42), Text("hello"), Text("hello2")))
 
     expectSuccessCF(ref ? 7, Text("ok:Num(7)"))
     expectSuccessCF(ref.ask("asked"), Text("ok:Text(asked)"))
-    expectSuccessCF(ref ? (Text("asked2"), "default"), Text("ok:Text(asked2)"))
+    expectSuccessCF(ref ? Text("asked2"), Text("ok:Text(asked2)"))
     close(target, sys)
   }
 
@@ -217,7 +188,7 @@ class ConversionActorSpec extends FunSuite {
         waitFor(got, Seq(Num(42), Text("hello")))
         expectSuccessCF(ref ? 7, Text("ok:Num(7)"))
         expectSuccessCF(ref.ask("asked"), Text("ok:Text(asked)"))
-        expectSuccessCF(ref ? (Text("asked2"), "default"), Text("ok:Text(asked2)"))
+        expectSuccessCF(ref ? Text("asked2"), Text("ok:Text(asked2)"))
       case other => fail(s"Unexpected AskForRef response: $other")
     }
     close(onB, a, b)
@@ -300,7 +271,7 @@ class ConversionActorSpec extends FunSuite {
     val got = Signal(Seq.empty[Proto])
     val target = newActor(sys, "target", "default1" -> { case (p, _) => got.mutate(_ :+ p); None })
     awaitRef(sys, "target")
-    val sender = newActor(sys, "sender", "default2" -> { case (_, a) => a.tell(42, ActorPath.Local("target"), ""); None })
+    val sender = newActor(sys, "sender", "default2" -> { case (_, a) => a.tell(42, ActorPath.Local("target")); None })
     sender ! Num(0)
     waitFor(got, Seq(Num(42)))
     close(sender, target, sys)
@@ -312,7 +283,7 @@ class ConversionActorSpec extends FunSuite {
     awaitRef(sys, "target")
     val rsp = Signal[Proto](Text(""))
     val sender = newActor(sys, "sender", "default2" -> { case (_, a) =>
-      a.ask("ping", ActorPath.Local("target"), "").pipeTo(rsp); None
+      a.ask("ping", ActorPath.Local("target")).pipeTo(rsp); None
     })
     sender ! Num(0)
     waitFor(rsp, Text("ack:Text(ping)"))
@@ -329,7 +300,7 @@ class ConversionActorSpec extends FunSuite {
     val onB = newActor(b, "onB", "default" -> { case (m, _) => got.mutate(_ :+ m); None })
     awaitRef(b, "onB")
     // MsgA(21) becomes MsgB(42) on B
-    a.tell(MsgA(21), ActorPath.Remote("B", "onB"), "")
+    a.tell(MsgA(21), ActorPath.Remote("B", "onB"))
     waitFor(got, Seq(MsgB(42)))
     close(onB, a, b)
   }
@@ -339,21 +310,10 @@ class ConversionActorSpec extends FunSuite {
     val onB = newActor(b, "onB", "default" -> { case (MsgB(y), _) => Some(MsgB(y + 1)) })
     awaitRef(b, "onB")
     // MsgA(21) -> MsgB(42) -> response MsgB(43) -> MsgA(21); a second back-conversion would give MsgA(10)
-    expectSuccessCF(a.ask(MsgA(21), ActorPath.Remote("B", "onB"), ""), MsgA(21))
+    expectSuccessCF(a.ask(MsgA(21), ActorPath.Remote("B", "onB")), MsgA(21))
     close(onB, a, b)
   }
-
-  test("behavior ids are honored across the bridge together with the conversion") {
-    val (a, b) = convertedBridge()
-    val onB = newActor(b, "onB",
-      "default" -> { case (m, _) => Some(MsgB(m.y)) },
-      "bump"    -> { case (MsgB(y), _) => Some(MsgB(y + 100)) })
-    awaitRef(b, "onB")
-    // MsgA(5) -> MsgB(10) -> behavior "bump" -> MsgB(110) -> MsgA(55)
-    expectSuccessCF(a.ask(MsgA(5), ActorPath.Remote("B", "onB"), "bump"), MsgA(55))
-    close(onB, a, b)
-  }
-
+	
   test("a ref from cross-system AskForRef over the bridge routes back through the sender system and converts") {
     val (a, b) = convertedBridge()
     val got = Signal(Seq.empty[MsgB])
@@ -382,7 +342,7 @@ class ConversionActorSpec extends FunSuite {
     val onA = newActor(a, "onA", "default" -> { case (m, _) => got.mutate(_ :+ m); Some(MsgA(m.x + 1)) })
     awaitRef(a, "onA")
     // MsgB(50) -> MsgA(25) -> response MsgA(26) -> MsgB(52)
-    expectSuccessCF(b.ask(MsgB(50), ActorPath.Remote("A", "onA"), ""), MsgB(52))
+    expectSuccessCF(b.ask(MsgB(50), ActorPath.Remote("A", "onA")), MsgB(52))
     waitFor(got, Seq(MsgA(25)))
     close(onA, a, b)
   }

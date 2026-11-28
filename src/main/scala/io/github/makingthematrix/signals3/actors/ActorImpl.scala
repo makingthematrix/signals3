@@ -34,7 +34,7 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 	extends MutableActor[Msg, State] with Closeable with Pausable with Initializable {
 	import ActorImpl.*
 
-	protected type MsgEntry = (msg: Msg, rsp: Option[Promise[Msg]], behId: String)
+	protected type MsgEntry = (msg: Msg, rsp: Option[Promise[Msg]])
 	protected type SysEntry = (msg: SystemMsg, rsp: Option[Promise[SystemMsg]])
 
 	protected var children: Map[String, ActorRef[Msg]] = Map.empty
@@ -76,7 +76,7 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 	}
 
 	override val in: CloseableSourceStream[Msg] = CloseableSourceStream[Msg]()
-	in.map(msg => (msg, None, "")).pipeTo(msgStream)
+	in.map(msg => (msg, None)).pipeTo(msgStream)
 
 	override val out: CloseableSourceStream[Msg] = CloseableSourceStream[Msg]()
 
@@ -130,29 +130,29 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 			CloseableFuture.from(p)
 		} else ActorIsClosed[SystemMsg]
 
-	override def ask(msg: into[Msg], path: ActorPath, behId: String): CloseableFuture[Msg] = if (!isClosed) {
+	override def ask(msg: into[Msg], path: ActorPath): CloseableFuture[Msg] = if (!isClosed) {
 		import ActorPath.*
-		inline def sendToStream() = CloseableFuture.from(Promise[Msg]().tap { p => msgStream ! (msg, Some(p), behId) })
+		inline def sendToStream() = CloseableFuture.from(Promise[Msg]().tap { p => msgStream ! (msg, Some(p)) })
 		path match {
 			case Direct                                          => sendToStream()
 			case Local(`id`)                                     => sendToStream()
 			case Remote("", `id`)                                => sendToStream()
 			case Remote(sId, `id`) if system.exists(_.id == sId) => sendToStream()
-			case _ if system.nonEmpty                            => system.get.ask(msg, path, behId)
+			case _ if system.nonEmpty                            => system.get.ask(msg, path)
 			case _                                               => Actor.wrongPath(path)
 		}
 	} else ActorIsClosed[Msg]
 
 	override def tell(msg: SystemMsg): Unit = if (!isClosed) { systemStream ! (msg, None) }
 
-	override def tell(msg: into[Msg], path: ActorPath, behId: String): Unit = if (!isClosed) {
+	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) {
 		import ActorPath.*
 		path match {
-			case Direct                                          => msgStream ! (msg, None, behId)
-			case Local(`id`)                                     => msgStream ! (msg, None, behId)
-			case Remote("", `id`)                                => msgStream ! (msg, None, behId)
-			case Remote(sId, `id`) if system.exists(_.id == sId) => msgStream ! (msg, None, behId)
-			case _ if system.nonEmpty                            => system.get.tell(msg, path, behId)
+			case Direct                                          => msgStream ! (msg, None)
+			case Local(`id`)                                     => msgStream ! (msg, None)
+			case Remote("", `id`)                                => msgStream ! (msg, None)
+			case Remote(sId, `id`) if system.exists(_.id == sId) => msgStream ! (msg, None)
+			case _ if system.nonEmpty                            => system.get.tell(msg, path)
 			case _ => // wrong path
 		}
 	}
@@ -253,8 +253,8 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 	}
 
 	private def processMsgEntry(entry: MsgEntry): Unit = {
-		val (msg, pOpt, bId) = entry
-		val res = if (bId.nonEmpty) onMessage(msg, bId) else Try(onMessage(msg)).flatten
+		val (msg, pOpt) = entry
+		val res = Try(onMessage(msg)).flatten
 		pOpt.foreach(p => try {
 			res match {
 				case Success(Some(rsp)) => p.tryComplete(Try(rsp))
@@ -266,21 +266,18 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 		})
 	}
 
-	private def onMessage(msg: Msg, bId: String): Try[Option[Msg]] = {
+	protected def onMessage(msg: Msg): Try[Option[Msg]] = {
 		// The functions are retrieved from Behaviors by the stored ids at the moment of the processing;
 		// an id whose function is no longer registered is a silent no-op (the message ends up unhandled).
 		// The unnamed dispatch goes to the current behavior - the top of the behavior stack. A message
 		// with a behavior id is routed to the behavior with that id directly, even if it is not the current one.
-		val pfOpt: Option[PF[Msg, State]] =
-			Behaviors.getPBeh[Msg, State](if (bId.isEmpty) currentBehavior else bId).map(_.pf)
+		val pfOpt: Option[PF[Msg, State]] = Behaviors.getPBeh[Msg, State](currentBehavior).map(_.pf)
 		pfOpt match {
 			case Some(pf) if isSerial => Try(pf(msg, this))
 			case Some(pf)             => Try(Await.result(Future {pf(msg, this)}, heartbeat.timeout))
 			case _                    => NoResponse[Msg]
 		}
 	}
-
-	protected def onMessage(msg: Msg): Try[Option[Msg]] = onMessage(msg, "")
 
 	protected def removeChild(id: String, p: Option[Promise[SystemMsg]] = None): Unit =
 		if (children.contains(id)) {
@@ -390,7 +387,7 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 			in.close()
 			out.close()
 			beat.closeAndCheck()
-			flushMsgEntries().collect { case (_, Some(p), _) => p }.foreach(_.tryFailure(actorIsClosed))
+			flushMsgEntries().collect { case (_, Some(p)) => p }.foreach(_.tryFailure(actorIsClosed))
 			flushSystemEntries().collect { case (_, Some(p)) => p }.foreach(_.tryFailure(actorIsClosed))
 			parent.foreach(_ ! ActorClosed(id))
 			system.foreach(_ ! ActorClosed(id))
