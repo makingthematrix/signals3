@@ -94,13 +94,12 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 	systemStream.foreach { msg => systemMsgs.updateAndGet(_ :+ msg); updateReactiveBeat() }
 
 	/**
-		* Sets the partial behavior which handles the incoming messages without a behavior id.
+		* Sets the partial behavior which handles the incoming messages.
 		* The behavior - a partial function registered in [[Behaviors]] - is not stored here:
 		* the actor keeps only the id, and the function is retrieved from `Behaviors` at the moment
 		* a message is given to it. Setting a behavior pushes its id onto the actor's behavior stack;
 		* the top of the stack is the current behavior. The previous behaviors stay on the stack -
-		* they can be returned to with [[unwindBehavior]] or invoked by their id through a message
-		* which carries one. Setting the current behavior again is a no-op.
+		* they can be returned to with [[unwindBehavior]]. Setting the current behavior again is a no-op.
 		*
 		* @param id The id of a behavior registered in [[Behaviors]].
 		*/
@@ -269,8 +268,7 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 	protected def onMessage(msg: Msg): Try[Option[Msg]] = {
 		// The functions are retrieved from Behaviors by the stored ids at the moment of the processing;
 		// an id whose function is no longer registered is a silent no-op (the message ends up unhandled).
-		// The unnamed dispatch goes to the current behavior - the top of the behavior stack. A message
-		// with a behavior id is routed to the behavior with that id directly, even if it is not the current one.
+		// Every message is handled by the current behavior - the top of the behavior stack.
 		val pfOpt: Option[PF[Msg, State]] = Behaviors.getPBeh[Msg, State](currentBehavior).map(_.pf)
 		pfOpt match {
 			case Some(pf) if isSerial => Try(pf(msg, this))

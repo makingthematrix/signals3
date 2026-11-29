@@ -79,6 +79,16 @@ Two accepted-design decisions combine into the largest *design-level* exposure:
    path-based `ask(msg, path, id)` — and across systems, via `RemoteActorRef` (exercised by
    ActorSystemRemoteSpec "behavior ids are honored through a RemoteActorRef and through path-based routing").
 
+   **ADDRESSED (commit `c4f3290` "removing forced handling of a message by an unregistered behavior"):**
+   rather than scoping the named dispatch, the whole channel was removed. `behId` is gone from `ask`/`tell`/
+   `!`/`?` (including the tuple overloads), from `MsgEntry`, and from `Requeue`; every message is handled by
+   the actor's current behavior only. This kills the arbitrary-behavior invocation and the cross-type
+   confusion through the message channel — including for remote peers. Residual surface of the same class
+   (much softer): a remote peer that can send *system* messages can still push `SystemMsg.SetBehavior(pbehId)`
+   with any id registered in the target JVM and then send messages to it; the id must be known and valid,
+   and only pbehs are reachable this way. If remote peers are ever untrusted, restricting which system
+   messages a remote system may deliver would be the next step.
+
 Consequences:
 
 - Any actor that can reach another actor — **including a remote actor system peer** — can invoke any registered
@@ -168,3 +178,6 @@ or namespace ids per actor system.
 4. Stop discarding registration results in the `registerF`-family (MEDIUM 1).
 5. `resetOnInit` on close (LOW 3) and the "compose once" scaladoc note.
 6. D6 type-safety hardening and id scoping (HIGH) — a design discussion, deliberately deferred until now.
+   **Partially addressed:** the message-channel half is gone (see HIGH 2); the remaining half is the unchecked
+   cast at retrieval (`getPBeh[Msg, State]`) — now only reachable by *local* code asking with the wrong types,
+   and by `SetBehavior`/`Spawn` with a valid id of a mismatched type.

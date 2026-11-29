@@ -263,9 +263,9 @@ class ActorSpec extends FunSuite{
 
 		// unwinding the only behavior leaves the empty-id sentinel - an actor with no current behavior
 		expectSuccessCF(actor ? UnwindBehavior, Done)
-		assert(tryResultCF(actor ? "1").isFailure, "a message without a behavior id should not be handled")
+		assert(tryResultCF(actor ? "1").isFailure, "a message should not be handled with no current behavior")
 
-		// unwinding the sentinel itself is a silent no-op, and the actor remains usable by behavior id
+		// unwinding the sentinel itself is a silent no-op
 		expectSuccessCF(actor ? UnwindBehavior, Done)
 
 		close(actor)

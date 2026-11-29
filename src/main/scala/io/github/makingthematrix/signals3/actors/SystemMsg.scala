@@ -40,7 +40,7 @@ import scala.reflect.{ClassTag, TypeTest}
 	* - `AskForRef(actorId, systemId)` - asks for another actor's reference and expects the response to come through `ask`
 	* - `AskForRefAsync(sender, actorId, systemId)` - asks for another actor's reference and expects the response to come as a separate message
 	* - `Ref(ref)` - a response to `AskForRef` and `AskForRefAsync`; passes another actor's reference to the actor
-	* - `Requeue(actorId, msg, behId, tryNumber)` - requeues a message so it will be processed again
+	* - `Requeue(actorId, msg, tryNumber)` - requeues a message so it will be processed again
 	*/
 enum SystemMsg {
 	case Pause, Unpause, Close, Done, InvalidId
