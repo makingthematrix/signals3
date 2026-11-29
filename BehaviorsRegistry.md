@@ -217,8 +217,16 @@ or namespace ids per actor system.
 3. `NonFatal` + guarded fail handlers in `BehaviorRegistry.run` (MEDIUM 2). **DONE - see MEDIUM 2.**
 4. Stop discarding registration results in the `registerF`-family (MEDIUM 1). **RESOLVED - no action
    needed** (see MEDIUM 1: generated ids cannot collide).
-5. `resetOnInit` on close (LOW 3) and the "compose once" scaladoc note.
+5. `resetOnInit` on close (LOW 3) — **DONE** (the close path resets init, pause, unpause, beat, and close).
+   The "compose once" scaladoc note on `PBeh.or`/`and` — **still open** (LOW 3.3).
 6. D6 type-safety hardening and id scoping (HIGH) — a design discussion, deliberately deferred until now.
-   **Partially addressed:** the message-channel half is gone (see HIGH 2); the remaining half is the unchecked
-   cast at retrieval (`getPBeh[Msg, State]`) — now only reachable by *local* code asking with the wrong types,
-   and by `SetBehavior`/`Spawn` with a valid id of a mismatched type.
+   **DONE/CLOSED.** Reconsidered against the current code: the unchecked casts at retrieval are gone
+   (both `getPBeh` and `getTBeh` verify stored `ClassTag`s - a wrong-typed retrieval is `None`), so
+   `SetBehavior`/`Spawn`/lifecycle attachment with a wrong-typed id is rejected or reported and removed
+   instead of executing. The message-carried id channel is gone (see HIGH 2), and the residual
+   remote-`SetBehavior` surface is narrowed to switching among the actor's own type-compatible behaviors -
+   an integrity nuisance only if a remote peer is untrusted, which the current trust model (in-process
+   systems) does not assume. Remaining, by design: the `ClassTag` erasure limit (differently parameterized
+   generic message/state types are indistinguishable) and the global id namespace within one JVM (D1:
+   ids double as debugging handles). The remote-trust question - restricting which system messages a
+   `RemoteSystem` may deliver - is recorded under HIGH 2 as a future feature decision, not open work.
