@@ -8,6 +8,7 @@ import actors.Utils.*
 import munit.FunSuite
 
 import scala.concurrent.duration.*
+import scala.reflect.ClassTag
 
 /**
  * Tests for communication between actors using different message types, based on the `into[Msg]`
@@ -72,12 +73,12 @@ class ConversionActorSpec extends FunSuite {
 		Behaviors.reset()
 	}
 
-  private def newActor[Msg](sys: ActorSystem[Msg, Int], id: String, behaviors: (String, PF[Msg, Int])*): Actor[Msg, Int] & Closeable = {
+  private def newActor[Msg](sys: ActorSystem[Msg, Int], id: String, behaviors: (String, PF[Msg, Int])*)(using msgTag: ClassTag[Msg]): Actor[Msg, Int] & Closeable = {
     behaviors.foreach(beh => assert(Behaviors.registerPBeh(beh)))
 	  ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviors.map(_._1).last).build()
   }
 
-	private def newActorWithBehavior[Msg](sys: ActorSystem[Msg, Int], id: String, behaviorId: String): Actor[Msg, Int] & Closeable = {
+	private def newActorWithBehavior[Msg](sys: ActorSystem[Msg, Int], id: String, behaviorId: String)(using msgTag: ClassTag[Msg]): Actor[Msg, Int] & Closeable = {
 		ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviorId).build()
 	}
 
@@ -220,7 +221,7 @@ class ConversionActorSpec extends FunSuite {
     close(direct)
 
     val sys = newSystem[Proto]("tagLocal")
-    val pbehId = Behaviors.registerPF { case (Text(s), _) => Some(Text(s)) }
+    val pbehId = Behaviors.registerPF[Proto, Int] { case (Text(s), _) => Some(Text(s)) }
     val target = newActorWithBehavior(sys, "t", pbehId)
     val ref = awaitRef(sys, "t")
     expectSuccessCF(ref ? Tag("local"), Text("local#"))

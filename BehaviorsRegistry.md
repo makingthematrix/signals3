@@ -74,6 +74,16 @@ Two accepted-design decisions combine into the largest *design-level* exposure:
 1. **Unchecked casts at retrieval.** `getPBeh[Msg, State]`/`getTBeh[Msg, State]` restore type parameters by a
    blind `asInstanceOf`; the library trusts that whoever retrieves an id asks for the same types it was
    registered with (documented in the scaladoc, decision D6: type-safety hardening deferred).
+
+   **ADDRESSED:** both `PBeh` and `TBeh` now store the `ClassTag`s of their message and state types at
+   registration and verify them at retrieval - a behavior registered with different types is not returned
+   (`None`) instead of being cast blindly and crashing later. Retrieval methods (`getPBeh`/`getTBeh`,
+   `registerPBeh`/`registerTBeh`, the sugar, the `PBeh` composition methods, and the extensions) take
+   `ClassTag[Msg]`/`ClassTag[State]` using clauses; `Actor`/`ActorImpl`/`ActorBuilder` carry the tags as
+   context bounds, so concrete-typed user code is unchanged. A wrong-typed behavior id attached to an actor
+   is now the documented silent skip. Known limit: `ClassTag` captures only the top-level class, so
+   differently parameterized generic message/state types (e.g. `List[String]` vs `List[Int]`) cannot be
+   distinguished.
 2. **Named dispatch without scoping.** A message with a behavior id resolves *any* id registered in the whole
    JVM, with no attachment or ownership check. This works through `actor ? ("id" -> msg)`, `tell(msg, id)`,
    path-based `ask(msg, path, id)` — and across systems, via `RemoteActorRef` (exercised by
@@ -107,16 +117,26 @@ or namespace ids per actor system.
 ## MEDIUM
 
 1. **`registerF`/`registerPF`/`registerTF`/`registerFailCase` discard the registration result.**
-   `IdGenerator.generate(prefix).tap { id => registerBeh(id -> f) }` ignores the `Boolean`. If registration
-   ever fails (today: the race above; in future: any guard), the caller holds an id that points at a different
-   function — or nothing — with no signal at all. The UUID-based ids make a collision unlikely once the
-   thread-safety fix lands, but the silent drop should still not exist.
+   `IdGenerator.generate(prefix).tap { id => registerBeh(id -> f) }` ignores the `Boolean`. **RESOLVED
+   (no action needed):** the generated ids embed a fresh UUID, so a registration under a generated id cannot
+   fail - the discarded `Boolean` is provably always `true` (and with the registries thread-safe, the
+   former race path is closed as well). Explicit ids are registered through the `Option`-returning
+   `register` methods, which do report collisions.
 
 2. **`BehaviorRegistry.run` catches `Throwable`.** `OutOfMemoryError`, `LinkageError`, and
    `InterruptedException` all flow into user failure handlers. Additionally, if a *failure handler itself*
    throws, the exception escapes `run()` entirely — into `close()`/`closeAndCheck()` and from there into
    whatever thread runs the close. Catch `scala.util.control.NonFatal`, and wrap the fail handlers in their
    own try.
+
+   **ADDRESSED:** both `run` variants catch only `NonFatal` — fatals propagate to the caller, the failure
+   handlers are not run, and the one-shot ids stay untouched (the event can be retried once the JVM is
+   healthy). Every failure handler is invoked through a shared private `runFails`, guarded individually:
+   a handler throwing a non-fatal exception is reported (println, consistent with the library's convention)
+   and the remaining handlers still run; a handler's fatal propagates. Smoke-verified: a throwing fail
+   handler does not stop the other handlers; a fatal from a behavior propagates out of `run` with the fail
+   handlers skipped; the retry after the fatal runs the kept one-shots; a failure with no handlers still
+   reports `false`. Full suite green (one known-flaky ActorSpec ordering test failed once, passed on rerun).
 
 3. **Silent no-op on missing ids + remote dispatch = unobservable misconfiguration.** A stale or mistyped id
    referenced from a behavior stack, lifecycle set, or remote message produces no observable failure. At
@@ -129,7 +149,8 @@ or namespace ids per actor system.
 
 1. **`Behaviors.reset()` is a public, JVM-global wipe.** One accidental call in production silently disables
    every actor and stream in the process (every id resolves to nothing). Document it as test-only, or guard
-   it behind an explicit opt-in.
+   it behind an explicit opt-in. **RESOLVED:** `reset` is now `private[signals3]` with a test-only marker —
+   external code cannot call it anymore.
 
 2. **println-only diagnostics.** Collisions, invalid ids in composition, and similar conditions are reported
    only to stdout — invisible under production logging setups, no stack traces. (Also a typo in the current
@@ -140,9 +161,15 @@ or namespace ids per actor system.
    only generated, UUID-based ids are ever auto-unregistered, and `remove()` checks `oneshots` membership
    first, so ids the user shares between objects are never touched. Remaining gaps:
    - an actor closed **before** initialization leaks its `onInit` one-shot registrations forever — the new
-     close path resets pause/unpause/beat but not init;
+     close path resets pause/unpause/beat but not init. **RESOLVED:** the close path now also calls
+     `resetOnInit()` and `resetOnClose()`, still only after a *successful* close (a failed close keeps the
+     one-shots so the retry works, and shared `addId`s are never unregistered by the reset). Note: the same
+     pre-init gap technically remains for the generators (their `closeAndCheck` resets pause/unpause but not
+     init) — low priority, as their init registrations are library-internal;
    - objects that never fire their event and are never closed retain their registrations permanently; the
-     registered closures capture user state, so dynamic creation patterns grow the registry unboundedly;
+     registered closures capture user state, so dynamic creation patterns grow the registry unboundedly.
+     Related, new: an actor **with no current behavior** now *buffers* incoming messages instead of failing
+     the asks — an actor that will never get a behavior accumulates messages unboundedly too;
    - `PBeh.or`/`and` (and the extensions) register a fresh composite on every call — composing per message
      would register one new behavior per message. Worth a "compose once, at setup" note in the scaladoc.
 
@@ -174,8 +201,9 @@ or namespace ids per actor system.
    corruption class, and iteration during `run()` is weakly consistent (an id added mid-run simply runs at the
    next firing). Stress-verified: 4 concurrent attach threads + 5,000 one-shot registrations against 2 threads
    firing the event 100 times each — no exceptions, all ids survived; full suite 672/672 green.
-3. `NonFatal` + guarded fail handlers in `BehaviorRegistry.run` (MEDIUM 2).
-4. Stop discarding registration results in the `registerF`-family (MEDIUM 1).
+3. `NonFatal` + guarded fail handlers in `BehaviorRegistry.run` (MEDIUM 2). **DONE - see MEDIUM 2.**
+4. Stop discarding registration results in the `registerF`-family (MEDIUM 1). **RESOLVED - no action
+   needed** (see MEDIUM 1: generated ids cannot collide).
 5. `resetOnInit` on close (LOW 3) and the "compose once" scaladoc note.
 6. D6 type-safety hardening and id scoping (HIGH) — a design discussion, deliberately deferred until now.
    **Partially addressed:** the message-channel half is gone (see HIGH 2); the remaining half is the unchecked

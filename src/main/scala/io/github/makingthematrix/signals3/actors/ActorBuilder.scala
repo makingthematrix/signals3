@@ -6,6 +6,7 @@ import io.github.makingthematrix.signals3.Behaviors.{PF, TF}
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.*
+import scala.reflect.ClassTag
 
 /**
   * A builder for creating and configuring Actor instances.
@@ -40,7 +41,7 @@ import scala.concurrent.duration.*
   * @tparam Msg   The type of incoming messages the actor will process
   * @tparam State The type of internal state maintained by the actor
   */
-final class ActorBuilder[Msg, State] (val id: String,
+final class ActorBuilder[Msg : ClassTag, State : ClassTag] (val id: String,
                                       val state: State,
                                       val pbehId: String = "",
                                       val heartbeat: HeartBeatStrategy = defBeat,
@@ -489,13 +490,13 @@ final class ActorBuilder[Msg, State] (val id: String,
 
   def build()(using ec: ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
     if (useSerialDispatch)
-      buildActor(state, DispatchQueue(DispatchQueue.Serial, ExecutionContext.global))
+      buildActor(state)(using DispatchQueue(DispatchQueue.Serial, ExecutionContext.global))
     else
-      buildActor(state, executionContext.getOrElse(ec))
+      buildActor(state)(using executionContext.getOrElse(ec))
   }
 
-  private def buildActor(state: State, ec: ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
-    val actor = new ActorImpl[Msg, State](id, state, heartbeat, tags, parent, system)(using ec)
+  private def buildActor(state: State)(using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
+    val actor = new ActorImpl[Msg, State](id, state, heartbeat, tags, parent, system)
     // The builder's ids are unordered sets, so the behaviors configured here have no guaranteed
     // relative run order - the actor also doesn't attach them in any particular order.
 	  val (validInits, invalidInits) = onInitIds.partition(Behaviors.isRegistered)
@@ -554,7 +555,7 @@ object ActorBuilder {
     * @tparam State The type of internal state
     * @return A new ActorBuilder instance
     */
-  def apply[Msg, State](id: String, state: State): ActorBuilder[Msg, State] = new ActorBuilder(id = id, state = state)
-  inline def apply[Msg, State](state: State): ActorBuilder[Msg, State] = apply(id = IdGenerator.generate(), state = state)
-  inline def apply[Msg](): ActorBuilder[Msg, Unit] = ActorBuilder[Msg, Unit](state = ())
+  def apply[Msg : ClassTag, State : ClassTag](id: String, state: State): ActorBuilder[Msg, State] = new ActorBuilder(id = id, state = state)
+  inline def apply[Msg : ClassTag, State : ClassTag](state: State): ActorBuilder[Msg, State] = apply(id = IdGenerator.generate(), state = state)
+  inline def apply[Msg : ClassTag](): ActorBuilder[Msg, Unit] = ActorBuilder[Msg, Unit](state = ())
 }

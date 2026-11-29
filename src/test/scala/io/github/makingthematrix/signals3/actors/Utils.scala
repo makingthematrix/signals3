@@ -7,6 +7,7 @@ import io.github.makingthematrix.signals3.{Behaviors, Closeable, Pausable}
 import io.github.makingthematrix.signals3.Utils.*
 
 import scala.concurrent.{ExecutionContext, TimeoutException}
+import scala.reflect.ClassTag
 import scala.concurrent.duration.FiniteDuration
 import scala.util.{Failure, Success, Try}
 import munit.Assertions.*
@@ -26,7 +27,7 @@ object Utils {
 	case object Custom extends ActorTag("custom")
 
 	/** An actor that captures the Ref delivered by AskForRefAsync in a system message. */
-	class CapturingActor[Msg](sys: ActorSystem[Msg, Int])(using ExecutionContext)
+	class CapturingActor[Msg](sys: ActorSystem[Msg, Int])(using ec: ExecutionContext, msgTag: ClassTag[Msg])
 		extends ActorImpl[Msg, Int]("capturing", 0, Actor.defBeat, Set.empty, None, Some(sys)){
 		@volatile var receivedRef: Option[ActorRef[Msg]] = None
 		@volatile var receivedCount: Int = 0
@@ -47,25 +48,25 @@ object Utils {
 			waitFor(actor.isClosedSignal, true)
 		}
 
-	def create[Msg](pf: PF[Msg, Unit])(using ExecutionContext): Actor[Msg, Unit] & Closeable & Pausable =
+	def create[Msg](pf: PF[Msg, Unit])(using ec: ExecutionContext, msgTag: ClassTag[Msg]): Actor[Msg, Unit] & Closeable & Pausable =
 		ActorBuilder[Msg]()
 			.setBehaviorPF(pf)
 			.build()
 
-	def create[Msg](id: String)(pf: PF[Msg, Unit])(using ExecutionContext): Actor[Msg, Unit] & Closeable & Pausable =
+	def create[Msg](id: String)(pf: PF[Msg, Unit])(using ec: ExecutionContext, msgTag: ClassTag[Msg]): Actor[Msg, Unit] & Closeable & Pausable =
 		ActorBuilder[Msg]()
 			.withId(id)
 			.setBehaviorPF(pf)
 			.build()
 
 	def create[Msg, State](state: State, pf: PF[Msg, State])
-	                      (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable =
+	                      (using ec: ExecutionContext, msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Actor[Msg, State] & Closeable & Pausable =
 		ActorBuilder[Msg, State](state)
 			.setBehaviorPF(pf)
 			.build()
 
 	def create[Msg, State](id: String, state: State, pf: PF[Msg, State])
-	                      (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable =
+	                      (using ec: ExecutionContext, msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Actor[Msg, State] & Closeable & Pausable =
 		ActorBuilder[Msg, State](state)
 			.withId(id)
 			.setBehaviorPF(pf)
@@ -73,14 +74,14 @@ object Utils {
 
 
 	def create[Msg](pf: PF[Msg, Unit], hbs: HeartBeatStrategy)
-	               (using ExecutionContext): Actor[Msg, Unit] & Closeable & Pausable =
+	               (using ec: ExecutionContext, msgTag: ClassTag[Msg]): Actor[Msg, Unit] & Closeable & Pausable =
 		ActorBuilder[Msg, Unit](())
 			.setBehaviorPF(pf)
 			.withHeartbeat(hbs)
 			.build()
 
 	def create[Msg, State](state: State, pf: PF[Msg, State], onInit: MutableActor[Msg, State] => Unit)
-	                      (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
+	                      (using ec: ExecutionContext, msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Actor[Msg, State] & Closeable & Pausable = {
 		val id = Behaviors.registerTF(onInit)
 		ActorBuilder[Msg, State](state)
 			.setBehaviorPF(pf)
@@ -89,7 +90,7 @@ object Utils {
 	}
 
 	def create[Msg](pf: PF[Msg, Unit], onInit: MutableActor[Msg, Unit] => Unit)
-	               (using ExecutionContext): Actor[Msg, Unit] & Closeable & Pausable = {
+	               (using ec: ExecutionContext, msgTag: ClassTag[Msg]): Actor[Msg, Unit] & Closeable & Pausable = {
 		val id = Behaviors.registerTF(onInit)
 		ActorBuilder[Msg, Unit](())
 			.setBehaviorPF(pf)
@@ -99,18 +100,18 @@ object Utils {
 
 	/** Builds an actor with named behaviors; the last behavior in the list becomes the current behavior - the rest are reachable only by their ids. */
 	def createWithBehaviors[Msg](behaviors: (String, PF[Msg, Unit])*)
-	                            (using ExecutionContext): Actor[Msg, Unit] & Closeable & Pausable = {
+	                            (using ec: ExecutionContext, msgTag: ClassTag[Msg]): Actor[Msg, Unit] & Closeable & Pausable = {
 		behaviors.foreach(beh => assert(Behaviors.registerPBeh(beh)))
 		ActorBuilder[Msg]().setBehavior(behaviors.last._1).build()
 	}
 
 	def createWithBehaviors[Msg](sys: ActorSystem[Msg, Int], id: String, behaviors: (String, PF[Msg, Int])*)
-	                            (using ExecutionContext): Actor[Msg, Int] & Closeable = {
+	                            (using ec: ExecutionContext, msgTag: ClassTag[Msg]): Actor[Msg, Int] & Closeable = {
 		behaviors.foreach(beh => assert(Behaviors.registerPBeh(beh)))
 		ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviors.last._1).build()
 	}
 
-def newSystem[Msg](id: String)(using ExecutionContext): ActorSystem[Msg, Int] & Closeable & Pausable =
+def newSystem[Msg](id: String)(using ec: ExecutionContext, msgTag: ClassTag[Msg]): ActorSystem[Msg, Int] & Closeable & Pausable =
 		ActorSystem[Msg, Int](id, 0, Actor.defBeat)
 	
 	def close(actorRef: ActorRef[?]): Unit =
@@ -121,7 +122,7 @@ def newSystem[Msg](id: String)(using ExecutionContext): ActorSystem[Msg, Int] & 
 		}
 
 	def newActor[Msg, State](sys: ActorSystem[Msg, ?], id: String, defState: State, pf: PF[Msg, State])
-	            (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
+	            (using ec: ExecutionContext, msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Actor[Msg, State] & Closeable & Pausable = {
 		val pbehId = Behaviors.registerPF(pf)
 		ActorBuilder[Msg, State](defState).withId(id).setBehavior(pbehId).withSystem(sys).build()
 	}
@@ -196,7 +197,7 @@ def newSystem[Msg](id: String)(using ExecutionContext): ActorSystem[Msg, Int] & 
 	/** An actor built without a system and registered manually with the given tags. */
 	def newTaggedActor(sys: ActorSystem[String, Int], id: String, tags: ActorTag*)
 	                  (using ExecutionContext): Actor[String, Int] & Closeable & Pausable = {
-		val pbehId = Behaviors.registerPF { case (msg, _) => Some(s"$id: $msg") }
+		val pbehId = Behaviors.registerPF[String, Int] { case (msg, _) => Some(s"$id: $msg") }
 		val a = ActorBuilder[String, Int](0)
 			.withId(id)
 			.setBehavior(pbehId)

@@ -6,6 +6,7 @@ import io.github.makingthematrix.signals3.priv.BehaviorRegistry
 
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.ExecutionContext
+import scala.reflect.ClassTag
 import scala.util.chaining.scalaUtilChainingOps
 
 /**
@@ -35,7 +36,8 @@ trait CanBeClosed {
 
   protected def runOnClose(): Boolean = registry.run()
 
-	protected def runOnClose[Msg, State](actor: MutableActor[Msg, State]): Boolean = registry.run(actor)
+	protected def runOnClose[Msg : ClassTag, State : ClassTag](actor: MutableActor[Msg, State]): Boolean = 
+		registry.run(actor)
 
 	protected def resetOnClose(): Unit = registry.reset()
 
@@ -50,7 +52,8 @@ trait CanBeClosed {
    */
   inline final def onClose(f: () => Any): Unit = registry.addOneShot(f)
 
-	inline final def onClose[Msg, State](tf: TF[Msg, State]): Unit = registry.addOneShot(tf)
+	inline final def onClose[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): Unit = 
+		registry.addOneShot(tf)
 
 	/**
    * Registers an already registered close behavior by its id.

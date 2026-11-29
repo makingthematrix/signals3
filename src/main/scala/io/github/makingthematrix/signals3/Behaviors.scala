@@ -3,7 +3,7 @@ package io.github.makingthematrix.signals3
 import io.github.makingthematrix.signals3.actors.MutableActor
 
 import java.util.concurrent.ConcurrentHashMap
-import scala.util.Try
+import scala.reflect.ClassTag
 import scala.util.chaining.scalaUtilChainingOps
 
 /**
@@ -82,7 +82,7 @@ object Behaviors {
 	inline def getFail(id: String): Option[Fail] = Option(fails.get(id)).map(f => id -> f)
 
 	object Beh {
-		def unapply(id: String): Option[Beh] = getBeh(id)
+		inline def unapply(id: String): Option[Beh] = getBeh(id)
 
 		def register(behId: String, f: () => Any): Option[Beh] =
 			if (behId.nonEmpty) {
@@ -99,7 +99,7 @@ object Behaviors {
 	}
 
 	object Fail {
-		def unapply(id: String): Option[Fail] = getFail(id)
+		inline def unapply(id: String): Option[Fail] = getFail(id)
 
 		def register(failId: String, t: Throwable => Any): Option[Fail] =
 			if (failId.nonEmpty) {
@@ -142,10 +142,24 @@ object Behaviors {
 		*/
 	type TBeh[Msg, State] = (id: String, tf: TF[Msg, State])
 
-	// Behaviors of all message and state types share one registry, so the stored functions are untyped
-	// and the type parameters are restored with unchecked casts at retrieval.
-	private type AnyPF = PartialFunction[(Any, MutableActor[Any, Any]), Option[Any]]
-	private type AnyTF = MutableActor[Any, Any] => Unit
+	// Behaviors of all message and state types share one registry, so the stored functions are untyped.
+	// Both partial and total behaviors store the ClassTags of their message and state types alongside
+	// the erased function, so a retrieval can verify them instead of trusting the caller to ask
+	// for the same types.
+	// A partial function as stored in the registry: the erased function plus the ClassTags of the message
+	// and state types it was registered with.
+	private type AnyPF = (pf: PartialFunction[(?, MutableActor[?, ?]), Option[Any]], msgTag: ClassTag[?], stateTag: ClassTag[?])
+	object AnyPF {
+		inline def apply[Msg, State](pf: PartialFunction[(Msg, MutableActor[Msg, State]), Option[Any]], msgTag: ClassTag[Msg], stateTag: ClassTag[State]): AnyPF =
+			(pf.asInstanceOf[PartialFunction[(?, MutableActor[?, ?]), Option[Any]]], msgTag, stateTag)
+	}
+	// A total function as stored in the registry: the erased function plus the ClassTags of the message
+	// and state types it was registered with.
+	private type AnyTF = (tf: MutableActor[?, ?] => Any, msgTag: ClassTag[?], stateTag: ClassTag[?])
+	object AnyTF {
+		inline def apply[Msg, State](tf: MutableActor[Msg, State] => Any, msgTag: ClassTag[Msg], stateTag: ClassTag[State]): AnyTF =
+			(tf.asInstanceOf[MutableActor[?, ?] => Any], msgTag, stateTag)
+	}
 
 	// The registry of partial behaviors, keyed by id. A ConcurrentHashMap with all writes under `lock`,
 	// like the other registries.
@@ -160,40 +174,154 @@ object Behaviors {
 		behs.containsKey(id) || fails.containsKey(id) || pbehs.containsKey(id) || tbehs.containsKey(id)
 
 	/**
-		* Registers a new partial behavior in the library.
+		* Registers a new partial behavior in the library. The `ClassTag`s of the message and state types
+		* are stored together with the behavior and verified at retrieval.
 		*
 		* @param pbeh The partial behavior to register: a tuple of a unique id and a partial function.
 		* @return `true` if the behavior was registered, `false` if this id is already taken by any behavior
 		*         of any kind (the existing one is kept).
 		*/
-	def registerPBeh[Msg, State](pbeh: PBeh[Msg, State]): Boolean = lock.synchronized {
+	def registerPBeh[Msg, State](pbeh: PBeh[Msg, State])(using msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Boolean = lock.synchronized {
 		if (isRegistered(pbeh.id)) false
 		else {
-			pbehs.put(pbeh.id, pbeh.pf.asInstanceOf[AnyPF])
+			pbehs.put(pbeh.id, AnyPF(pbeh.pf, msgTag, stateTag))
 			true
 		}
 	}
-		
-	inline def registerPF[Msg, State](pf: PF[Msg, State], prefix: String = "pbeh"): String =
+
+	inline def registerPF[Msg, State](pf: PF[Msg, State], prefix: String = "pbeh")(using ClassTag[Msg], ClassTag[State]): String =
 		IdGenerator.generate(prefix).tap { id => registerPBeh(id -> pf) }
 
 	/**
-		* Registers a new total behavior in the library.
+		* Returns the partial behavior registered under the given id, if any.
+		*
+		* The library stores behaviors of all message and state types in one registry. The message and state
+		* `ClassTag`s of a partial behavior are stored at registration; a retrieval is successful only when
+		* the given `ClassTag`s are equal to the stored ones - a behavior registered with different types
+		* is not returned, instead of being cast blindly and crashing later.
+		*
+		* @param id The id of the partial behavior.
+		* @return The partial behavior, or `None` if there is no partial behavior with this id or it was
+		*         registered with different message or state types.
+		*/
+	def getPBeh[Msg, State](id: String)(using msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Option[PBeh[Msg, State]] =
+		Option(pbehs.get(id)).flatMap { entry =>
+			if (entry.msgTag == msgTag && entry.stateTag == stateTag) Some(id -> entry.pf.asInstanceOf[PF[Msg, State]]) else None
+		}
+
+	object PBeh {
+		def unapply[Msg, State](id: String)(using ClassTag[Msg], ClassTag[State]): Option[PBeh[Msg, State]] = getPBeh(id)
+
+		extension [Msg, State] (pbeh: PBeh[Msg, State]) {
+			inline def pf(msg: Msg, actor: MutableActor[Msg, State]): Any = pbeh.pf(msg, actor)
+			inline infix def orElse(otherPBeh: PBeh[Msg, State])(using ClassTag[Msg], ClassTag[State]): PBeh[Msg, State] = PBeh.or(pbeh, otherPBeh)
+			inline infix def andThen(otherPBeh: PBeh[Msg, State])(using ClassTag[Msg], ClassTag[State]): PBeh[Msg, State] = PBeh.and(pbeh, otherPBeh)
+			inline def isDefinedAt(msg: Msg, actor: MutableActor[Msg, State]): Boolean = pbeh.pf.isDefinedAt(msg, actor)
+		}
+
+		inline def or[Msg, State](newPBehId: String, pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*)(using ClassTag[Msg], ClassTag[State]): Option[PBeh[Msg, State]] =
+			register(newPBehId, (pbeh1 :: pbehs.toList).map(_.pf).reduce(_ orElse _))
+
+		inline def or[Msg, State](pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*)(using ClassTag[Msg], ClassTag[State]): PBeh[Msg, State] = or("", pbeh1, pbehs*).get
+
+		def orElseId[Msg,State](newPBehId: String, pbehId1: String, pbehIds: String*)(using ClassTag[Msg], ClassTag[State]): Option[PBeh[Msg, State]] = {
+			val validPBehs = getValidPBehs[Msg, State](pbehId1, pbehIds*)
+			if (validPBehs.nonEmpty) or(newPBehId, validPBehs.head, validPBehs.tail*) else None
+		}
+
+		def and[Msg, State](newPBehId: String, pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*)(using ClassTag[Msg], ClassTag[State]): Option[PBeh[Msg, State]] =  {
+			val newPf: PF[Msg, State] = (pbeh1 :: pbehs.toList).map(_.pf).reduce { case (pf1, pf2) =>
+				val pf: PF[Msg, State] = { case (msg, actor) if pf1.isDefinedAt(msg, actor) || pf2.isDefinedAt(msg, actor) =>
+					val rsp1 = if (pf1.isDefinedAt(msg, actor)) pf1(msg, actor) else None
+					val rsp2 = if (pf2.isDefinedAt(msg, actor)) pf2(msg, actor) else None
+					rsp2.orElse(rsp1)
+				}
+				pf
+			}
+			register(newPBehId, newPf)
+		}
+
+		inline def and[Msg, State](pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*)(using ClassTag[Msg], ClassTag[State]): PBeh[Msg, State] = and("", pbeh1, pbehs*).get
+
+		def andThenId[Msg, State](newPBehId: String, pbehId1: String, pbehIds: String*)(using ClassTag[Msg], ClassTag[State]): Option[PBeh[Msg, State]] = {
+			val validPBehs = getValidPBehs[Msg, State](pbehId1, pbehIds*)
+			if (validPBehs.nonEmpty) and(newPBehId, validPBehs.head, validPBehs.tail *) else None
+		}
+
+		private def getValidPBehs[Msg, State](pbehId1: String, pbehIds: String*)(using ClassTag[Msg], ClassTag[State]): List[PBeh[Msg, State]] = {
+			val (validIds, invalidIds) = (pbehId1 :: pbehIds.toList).partition(pbehs.containsKey)
+			if (invalidIds.nonEmpty) {
+				println(s"PBeh.getvalidPBeh, invalid PBeh ids: ${invalidIds.mkString(", ")}")
+				Nil
+			} else validIds.flatMap(getPBeh[Msg, State])
+		}
+
+		def register[Msg, State](pbehId: String, pf: PF[Msg, State])(using ClassTag[Msg], ClassTag[State]): Option[PBeh[Msg, State]] =
+			if (pbehId.nonEmpty) {
+				if (registerPBeh(pbehId -> pf)) Some(pbehId -> pf)
+				else {
+					println(s"PBeh.register, PBeh with id $pbehId is already registered")
+					None
+				}
+			} else Some(registerPF(pf) -> pf)
+
+		inline def register[Msg,State](pf: PF[Msg, State])(using ClassTag[Msg], ClassTag[State]): PBeh[Msg, State] = register("", pf).get
+
+		inline def unregister(id: String): Boolean = pbehs.remove(id) != null
+	}
+	
+	/**
+		* Returns the total behavior registered under the given id, if any.
+		*
+		* The library stores behaviors of all message and state types in one registry. The message and state
+		* `ClassTag`s of a total behavior are stored at registration; a retrieval is successful only when
+		* the given `ClassTag`s are equal to the stored ones - a behavior registered with different types
+		* is not returned, instead of being cast blindly and crashing later.
+		*
+		* @param id The id of the total behavior.
+		* @return The total behavior, or `None` if there is no total behavior with this id or it was
+		*         registered with different message or state types.
+		*/
+	def getTBeh[Msg, State](id: String)(using msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Option[TBeh[Msg, State]] =
+		Option(tbehs.get(id)).flatMap { entry =>
+			if (entry.msgTag == msgTag && entry.stateTag == stateTag) Some(id -> entry.tf.asInstanceOf[TF[Msg, State]]) else None
+		}
+
+	/**
+		* Registers a new total behavior in the library. The `ClassTag`s of the message and state types
+		* are stored together with the behavior and verified at retrieval.
 		*
 		* @param beh The total behavior to register: a tuple of a unique id and a total function.
 		* @return `true` if the behavior was registered, `false` if this id is already taken by any behavior
 		*         of any kind (the existing one is kept).
 		*/
-	def registerTBeh[Msg, State](beh: TBeh[Msg, State]): Boolean = lock.synchronized {
+	def registerTBeh[Msg, State](beh: TBeh[Msg, State])(using msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Boolean = lock.synchronized {
 		if (isRegistered(beh.id)) false
 		else {
-			tbehs.put(beh.id, beh.tf.asInstanceOf[AnyTF])
+			tbehs.put(beh.id, AnyTF(beh.tf, msgTag, stateTag))
 			true
 		}
 	}
 
-	inline def registerTF[Msg, State](tf: TF[Msg, State], prefix: String = "tbeh"): String =
+	inline def registerTF[Msg, State](tf: TF[Msg, State], prefix: String = "tbeh")(using ClassTag[Msg], ClassTag[State]): String =
 		IdGenerator.generate(prefix).tap { id => registerTBeh(id -> tf) }
+
+	object TBeh {
+		def unapply[Msg, State](id: String)(using ClassTag[Msg], ClassTag[State]): Option[TBeh[Msg, State]] = getTBeh(id)
+
+		def register[Msg, State](tbehId: String, tf: TF[Msg, State])(using ClassTag[Msg], ClassTag[State]): Option[TBeh[Msg, State]] =
+			if (tbehId.nonEmpty) {
+				if (registerTBeh(tbehId -> tf)) Some(tbehId -> tf)
+				else {
+					println(s"TBeh.register, TBeh with id $tbehId is already registered")
+					None
+				}
+			} else Some(registerTF(tf) -> tf)
+
+		inline def register[Msg, State](tf: TF[Msg, State])(using ClassTag[Msg], ClassTag[State]): TBeh[Msg, State] = register("", tf).get
+
+		inline def unregister(id: String): Boolean = tbehs.remove(id) != null
+	}
 
 	/**
 		* Unregisters the behavior with the given id - whatever kind it is: a [[Beh]], a [[Fail]], a partial,
@@ -206,111 +334,9 @@ object Behaviors {
 	def unregister(id: String): Boolean = lock.synchronized {
 		behs.remove(id) != null || fails.remove(id) != null || pbehs.remove(id) != null || tbehs.remove(id) != null
 	}
-
-	/**
-		* Returns the partial behavior function registered under the given id, if any.
-		*
-		* The library stores behaviors of all message and state types in one registry, so the type parameters
-		* are restored with an unchecked cast - the caller is responsible for asking for the same types
-		* the behavior was registered with.
-		*
-		* @param id The id of the partial behavior.
-		* @return The partial behavior function, or `None` if there is no partial behavior with this id.
-		*/
-	def getPBeh[Msg, State](id: String): Option[PBeh[Msg, State]] =
-		Option(pbehs.get(id)).flatMap(pf => Try(pf.asInstanceOf[PF[Msg, State]]).toOption.map(id -> _))
-
-	object PBeh {
-		def unapply[Msg, State](id: String): Option[PBeh[Msg, State]] = getPBeh(id)
-
-		extension [Msg, State] (pbeh: PBeh[Msg, State]) {
-			inline infix def orElse(otherPBeh: PBeh[Msg, State]): PBeh[Msg, State] = PBeh.or(pbeh, otherPBeh)
-			inline infix def andThen(otherPBeh: PBeh[Msg, State]): PBeh[Msg, State] = PBeh.and(pbeh, otherPBeh)
-			inline def isDefinedAt(msg: Msg, actor: MutableActor[Msg, State]): Boolean = pbeh.pf.isDefinedAt(msg, actor)
-		}
-
-		inline def or[Msg, State](newPBehId: String, pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*): Option[PBeh[Msg, State]] =
-			register(newPBehId, (pbeh1 :: pbehs.toList).map(_.pf).reduce(_ orElse _))
-
-		inline def or[Msg, State](pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*): PBeh[Msg, State] = or("", pbeh1, pbehs*).get
-
-		def orElseId[Msg,State](newPBehId: String, pbehId1: String, pbehIds: String*): Option[PBeh[Msg, State]] = {
-			val validPBehs = getValidPBehs[Msg, State](pbehId1, pbehIds*)
-			if (validPBehs.nonEmpty) or(newPBehId, validPBehs.head, validPBehs.tail*) else None
-		}
-
-		def and[Msg, State](newPBehId: String, pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*): Option[PBeh[Msg, State]] =  {
-			val newPf: PF[Msg, State] = (pbeh1 :: pbehs.toList).map(_.pf).reduce { case (pf1, pf2) =>
-				val pf: PF[Msg, State] = { case (msg, actor) if pf1.isDefinedAt(msg, actor) || pf2.isDefinedAt(msg, actor) =>
-					val rsp1 = if (pf1.isDefinedAt(msg, actor)) pf1(msg, actor) else None
-					val rsp2 = if (pf2.isDefinedAt(msg, actor)) pf2(msg, actor) else None
-					rsp2.orElse(rsp1)
-				}
-				pf
-			}
-			register(newPBehId, newPf)
-		}
-
-		inline def and[Msg, State](pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*): PBeh[Msg, State] = and("", pbeh1, pbehs*).get
-
-		def andThenId[Msg, State](newPBehId: String, pbehId1: String, pbehIds: String*): Option[PBeh[Msg, State]] = {
-			val validPBehs = getValidPBehs[Msg, State](pbehId1, pbehIds*)
-			if (validPBehs.nonEmpty) and(newPBehId, validPBehs.head, validPBehs.tail *) else None
-		}
-
-		private def getValidPBehs[Msg, State](pbehId1: String, pbehIds: String*): List[PBeh[Msg, State]] = {
-			val (validIds, invalidIds) = (pbehId1 :: pbehIds.toList).partition(pbehs.containsKey)
-			if (invalidIds.nonEmpty) {
-				println(s"PBeh.getvalidPBeh, invalid PBeh ids: ${invalidIds.mkString(", ")}")
-				Nil
-			} else validIds.flatMap(getPBeh[Msg, State])
-		}
-
-		def register[Msg, State](pbehId: String, pf: PF[Msg, State]): Option[PBeh[Msg, State]] =
-			if (pbehId.nonEmpty) {
-				if (registerPBeh(pbehId -> pf)) Some(pbehId -> pf)
-				else {
-					println(s"PBeh.register, PBeh with id $pbehId is already registered")
-					None
-				}
-			} else Some(registerPF(pf) -> pf)
-
-		inline def register[Msg,State](pf: PF[Msg, State]): PBeh[Msg, State] = register("", pf).get
-
-		inline def unregister(id: String): Boolean = pbehs.remove(id) != null
-	}
 	
-	/**
-		* Returns the total behavior function registered under the given id, if any.
-		*
-		* The library stores behaviors of all message and state types in one registry, so the type parameters
-		* are restored with an unchecked cast - the caller is responsible for asking for the same types
-		* the behavior was registered with.
-		*
-		* @param id The id of the total behavior.
-		* @return The total behavior function, or `None` if there is no total behavior with this id.
-		*/
-	def getTBeh[Msg, State](id: String): Option[TBeh[Msg, State]] =
-		Option(tbehs.get(id)).flatMap(tf => Try(tf.asInstanceOf[TF[Msg, State]]).toOption.map(id -> _))
-		
-	object TBeh {
-		def unapply[Msg, State](id: String): Option[TBeh[Msg, State]] = getTBeh(id)
-
-		def register[Msg, State](tbehId: String, tf: TF[Msg, State]): Option[TBeh[Msg, State]] =
-			if (tbehId.nonEmpty) {
-				if (registerTBeh(tbehId -> tf)) Some(tbehId -> tf)
-				else {
-					println(s"TBeh.register, TBeh with id $tbehId is already registered")
-					None
-				}
-			} else Some(registerTF(tf) -> tf)
-
-		inline def register[Msg, State](tf: TF[Msg, State]): TBeh[Msg, State] = register("", tf).get
-
-		inline def unregister(id: String): Boolean = tbehs.remove(id) != null
-	}
-	
-	def reset(): Unit = lock.synchronized {
+	// for tests
+	private[signals3] def reset(): Unit = lock.synchronized {
 		behs.clear()
 		fails.clear()
 		tbehs.clear()

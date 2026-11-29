@@ -28,7 +28,7 @@ class ActorBehaviorsSpec extends FunSuite {
 		Behaviors.reset()
 	}
 	
-	private def newActor(id: String): MutableActor[String, Int] = ActorBuilder(id, 0).build().asInstanceOf[MutableActor[String,Int]]
+	private def newActor(id: String): MutableActor[String, Int] = ActorBuilder[String, Int](id, 0).build().asInstanceOf[MutableActor[String,Int]]
 
 	test("register and retrieve a partial behavior") {
 		val actor = newActor("behaviors-spec-pbeh-1")
@@ -60,6 +60,24 @@ class ActorBehaviorsSpec extends FunSuite {
 		// the retrieved function runs and can mutate the actor
 		getTBeh[String, Int]("spec-tbeh").foreach(_.tf(actor))
 		assertEquals(actor.state, 1)
+	}
+
+	test("retrieving a total behavior with wrong type parameters should return None") {
+		val tf: TF[String, Int] = a => a.state += 1
+		val tbeh = "spec-tbeh" -> tf
+
+		assert(registerTBeh(tbeh))
+		val tfOpt = getTBeh[Int, Int]("spec-tbeh")
+		assertEquals(tfOpt, None)
+	}
+
+	test("retrieving a partial behavior with wrong type parameters should return None") {
+		val pf: PF[String, Int] = { case (msg, a) if msg == "foo" => Some(a.id) }
+		val pbeh = "spec-pbeh" -> pf
+
+		assert(registerPBeh(pbeh))
+		val pfOpt = getPBeh[Int, Int]("spec-pbeh")
+		assertEquals(pfOpt, None)
 	}
 
 	test("registering a total behavior with a taken id fails and keeps the original") {

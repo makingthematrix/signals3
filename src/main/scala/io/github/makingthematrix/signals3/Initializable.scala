@@ -6,6 +6,7 @@ import io.github.makingthematrix.signals3.priv.BehaviorRegistry
 
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.ExecutionContext
+import scala.reflect.ClassTag
 import scala.util.chaining.scalaUtilChainingOps
 
 trait CanBeInitialized {
@@ -27,7 +28,7 @@ trait CanBeInitialized {
 		*/
 	inline final def onInit(f: () => Any): Unit = registry.addOneShot(f)
 
-	inline final def onInit[Msg, State](tf: TF[Msg, State]): Unit = registry.addOneShot(tf)
+	inline final def onInit[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): Unit = registry.addOneShot(tf)
 	
 	/**
 		* Registers an already registered initialization behavior by its id.
@@ -39,7 +40,7 @@ trait CanBeInitialized {
 
 	protected def runOnInit(): Boolean = registry.run()
 
-	protected def runOnInit[Msg, State](actor: MutableActor[Msg, State]): Boolean = registry.run(actor)
+	protected def runOnInit[Msg : ClassTag, State : ClassTag](actor: MutableActor[Msg, State]): Boolean = registry.run(actor)
 
 	protected def resetOnInit(): Unit = registry.reset()
 	

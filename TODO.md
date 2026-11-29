@@ -3,7 +3,6 @@
 ## Open
 
 ### To do
-- [ ] Try out opaque types for PBeh / TBeh / Beh and their ids
 - [ ] LogActor as a special subclass of ActorImpl
 - [ ] When an actor receives a reference of LogActor, it starts to gather logging and debugging data (not before)
 - [ ] PersistenceActor as a special subclass of ActorImpl
@@ -65,3 +64,4 @@
       // loop: implement -> test -> refactor
 - [x] Refactor partial behaviors to only one behavior at once allowed + behaviors folding in Behaviors
 - [x] Go through usages of onInit and onClose and think if some of them can be turned to one-shots. Or: any inline lambda can be one-shot?
+- [x] Try out opaque types for PBeh / TBeh / Beh and their ids -- did not work out

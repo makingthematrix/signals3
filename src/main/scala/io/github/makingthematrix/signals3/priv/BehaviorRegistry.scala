@@ -6,7 +6,9 @@ import io.github.makingthematrix.signals3.actors.MutableActor
 
 import java.util.concurrent.ConcurrentHashMap
 import scala.jdk.CollectionConverters.*
+import scala.reflect.ClassTag
 import scala.util.chaining.scalaUtilChainingOps
+import scala.util.control.NonFatal
 
 /**
 	* A registry of behaviors of a single lifecycle event, with their failure counterparts.
@@ -74,9 +76,10 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		oneshots.add(id)
 	}
 
-	def add[Msg, State](tf: TF[Msg, State]): String = Behaviors.registerTF(tf, s"on$name").tap { id => behs.add(id) }
+	def add[Msg, State](tf: TF[Msg, State])(using msgTag: ClassTag[Msg], stateTag: ClassTag[State]): String =
+		Behaviors.registerTF(tf, s"on$name").tap { id => behs.add(id) }
 
-	def addOneShot[Msg, State](tf: TF[Msg, State]): Unit = {
+	def addOneShot[Msg, State](tf: TF[Msg, State])(using msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Unit = {
 		val id = Behaviors.registerTF(tf, s"on$name")
 		behs.add(id)
 		oneshots.add(id)
@@ -141,15 +144,21 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		* of the run; an id whose function is no longer registered is silently skipped. The first behavior
 		* that throws prevents the remaining ones from running.
 		*
-		* @return `true` if all the behaviors run successfully; `false` if one of them threw an exception -
-		*         in that case all the failure behaviors of the registry are run with the exception
-		*         (and an unregistered failure id is, again, silently skipped).
+		* Only ''non-fatal'' exceptions count as a failed run: they are passed to all the failure behaviors
+		* of the registry (each guarded individually - a failing failure handler is reported and does not
+		* stop the remaining ones). A fatal exception (`OutOfMemoryError`, `LinkageError`, ...) is not
+		* caught: it propagates to the caller, the failure behaviors are not run, and the one-shot ids are
+		* left untouched, so the event can be retried once the JVM is healthy.
+		*
+		* @return `true` if all the behaviors run successfully; `false` if one of them threw a non-fatal
+		*         exception - in that case all the failure behaviors of the registry are run with the
+		*         exception (and an unregistered failure id is, again, silently skipped).
 		*/
 	def run(): Boolean = {
 		val res = try {
 			behs.asScala.foreach(id => Behaviors.getBeh(id).foreach(_.f())); true
 		} catch {
-			case t: Throwable => fails.asScala.foreach(id => Behaviors.getFail(id).foreach(_.f(t))); false
+			case NonFatal(t) => runFails(t); false
 		}
 		if (res && !oneshots.isEmpty) {
 			oneshots.asScala.foreach(Behaviors.unregister)
@@ -158,7 +167,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		res
 	}
 
-	def run[Msg, State](actor: MutableActor[Msg, State]): Boolean = {
+	def run[Msg, State](actor: MutableActor[Msg, State])(using msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Boolean = {
 		val res = try {
 			behs.asScala.foreach { id =>
 				val tf = Behaviors.getTBeh[Msg, State](id)
@@ -166,7 +175,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 			}
 			true
 		} catch {
-			case t: Throwable => fails.asScala.foreach(id => Behaviors.getFail(id).foreach(_.f(t))); false
+			case NonFatal(t) => runFails(t); false
 		}
 		if (res && !oneshots.isEmpty) {
 			oneshots.asScala.foreach(Behaviors.unregister)
@@ -175,6 +184,18 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		res
 	}
 
+	// Runs every failure behavior with the given exception. Each invocation is guarded individually:
+	// a failure handler which throws a non-fatal exception is reported and does not stop the remaining
+	// handlers - they are the last line of defense and must all get their chance. A fatal exception
+	// from a handler propagates, like from the behaviors themselves.
+	private def runFails(t: Throwable): Unit = fails.asScala.foreach { id =>
+		Behaviors.getFail(id).foreach { fail =>
+			try fail.f(t) catch {
+				case NonFatal(t2) => println(s"$name failure handler with id $id failed: $t2")
+				case t2           => throw t2
+			}
+		}
+	}
 
 	/**
 		* Removes all behavior and failure ids from this registry. The functions registered in [[Behaviors]]

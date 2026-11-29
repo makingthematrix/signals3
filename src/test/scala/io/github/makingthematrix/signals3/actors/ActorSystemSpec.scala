@@ -774,7 +774,7 @@ class ActorSystemSpec extends FunSuite {
 
   test("AskForSystem by tags returns the tagged system") {
     val a = newSystem[String]("A")
-    val b = newSystem("B")
+    val b = newSystem[String]("B")
     awaitCF(a ? RegisterSystem(b.toRemote, Set(ActorTag.Stats)))
     val ref = systemRef(a, AskForSystem(tags = Set(ActorTag.Stats)))
     assert(!ref.isLocal)
@@ -834,9 +834,9 @@ class ActorSystemSpec extends FunSuite {
   }
 
   test("AskForSystemAsync by tags delivers the tagged system's ref to the sender") {
-    val a        = newSystem("A")
-    val b        = newSystem("B")
-    val capturer = new CapturingActor(a)
+    val a        = newSystem[String]("A")
+    val b        = newSystem[String]("B")
+    val capturer = new CapturingActor[String](a)
     capturer.initialize()
 
     awaitCF(a ? RegisterSystem(b.toRemote, Set(ActorTag.Stats)))

@@ -14,7 +14,7 @@ import scala.collection.mutable
 import scala.collection.mutable.Queue as MQueue
 import scala.concurrent.duration.{DurationLong, FiniteDuration}
 import scala.concurrent.{Await, ExecutionContext, Future, Promise}
-import scala.reflect.TypeTest
+import scala.reflect.{ClassTag, TypeTest}
 import scala.util.chaining.*
 import scala.util.{Failure, Success, Try}
 
@@ -24,7 +24,7 @@ import scala.util.{Failure, Success, Try}
 	* @tparam Msg   The type of messages processed by this actor.
 	* @tparam State The type representing the internal state of the actor.
 	*/
-private[actors] class ActorImpl[Msg, State](override val id: String,
+private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val id: String,
                                             protected var _state: State,
                                             protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
                                             override val tags: Set[ActorTag] = Set.empty,
@@ -50,8 +50,8 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 	// the id of the actor's behavior - a partial function which tries to process an
 	// incoming message; the functions live in `Behaviors` and are retrieved by the id at the moment
 	// a message is processed; see the processMessages method.
-	private val behaviorStack = mutable.Stack[String]("")
-	protected def currentBehavior: String = behaviorStack.head
+	private val behaviorStack = mutable.Stack[String]()
+	protected final inline def currentBehavior: Option[String] = behaviorStack.headOption
 
 	// the "beating heart" of the actor; depending on the strategy, accumulated messages are processed at each beat or when the message appears (reactive).
 	private lazy val beat = GeneratorStream.heartbeat(() => interval())
@@ -103,8 +103,10 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 		*
 		* @param id The id of a behavior registered in [[Behaviors]].
 		*/
-	private[actors] def setBehavior(id: String, p: Option[Promise[SystemMsg]] = None): Unit =
-		if (id == currentBehavior) respond(p, Done)
+	override protected[actors] def setBehavior(id: String): Unit = setBehavior(id, None)
+	
+	protected def setBehavior(id: String, p: Option[Promise[SystemMsg]]): Unit =
+		if (currentBehavior.contains(id)) respond(p, Done)
 		else Behaviors.getPBeh[Msg, State](id) match {
 			case Some(_) =>
 				behaviorStack.push(id)
@@ -114,10 +116,12 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 
 	/**
 		* Unwinds the actor's behavior stack: the current behavior is popped and the previously set
-		* one becomes current again. The bottom of the stack is the empty-id sentinel - an actor with
-		* no behavior - which cannot be unwound: unwinding it is a silent no-op.
+		* one becomes current again. An actor with an empty stack has no current behavior and receives
+		* no message processing until a behavior is set again; unwinding an empty stack is a silent no-op.
 		*/
-	private def unwindBehavior(p: Option[Promise[SystemMsg]]): Unit = {
+	override protected[actors] def unwindBehavior(): Unit = unwindBehavior(None)
+	
+	protected def unwindBehavior(p: Option[Promise[SystemMsg]]): Unit = {
 		if (currentBehavior.nonEmpty) behaviorStack.pop()
 		respond(p, Done)
 	}
@@ -251,9 +255,12 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 		else respond(p, invalidId(behId))
 	}
 
-	private def processMsgEntry(entry: MsgEntry): Unit = {
+	private def processMsgEntry(entry: MsgEntry)(using onMessage: PF[Msg, State]): Unit = {
 		val (msg, pOpt) = entry
-		val res = Try(onMessage(msg)).flatten
+		val res = Try {
+			if (isSerial) onMessage(msg, this)
+			else Await.result(Future { onMessage(msg, this) }, heartbeat.timeout)
+		}
 		pOpt.foreach(p => try {
 			res match {
 				case Success(Some(rsp)) => p.tryComplete(Try(rsp))
@@ -264,19 +271,7 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 			case _: IllegalStateException => // Promise already completed
 		})
 	}
-
-	protected def onMessage(msg: Msg): Try[Option[Msg]] = {
-		// The functions are retrieved from Behaviors by the stored ids at the moment of the processing;
-		// an id whose function is no longer registered is a silent no-op (the message ends up unhandled).
-		// Every message is handled by the current behavior - the top of the behavior stack.
-		val pfOpt: Option[PF[Msg, State]] = Behaviors.getPBeh[Msg, State](currentBehavior).map(_.pf)
-		pfOpt match {
-			case Some(pf) if isSerial => Try(pf(msg, this))
-			case Some(pf)             => Try(Await.result(Future {pf(msg, this)}, heartbeat.timeout))
-			case _                    => NoResponse[Msg]
-		}
-	}
-
+	
 	protected def removeChild(id: String, p: Option[Promise[SystemMsg]] = None): Unit =
 		if (children.contains(id)) {
 			children = children - id
@@ -287,7 +282,6 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 		if (children.contains(data.actorId)) respond(p, invalidId(data.actorId)) else {
 			val b1 = ActorBuilder[Msg, State](data.state.getOrElse(this.state))
 				.withIdIf(data.actorId.nonEmpty, data.actorId)
-				.setBehaviorIf(data.behavior.nonEmpty, data.behavior, this.currentBehavior)
 				.withHeartbeat(data.heartbeat.getOrElse(this.heartbeat))
 				.withTags(tags + ActorTag.Child)
 				.withParent(this)
@@ -299,7 +293,12 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 				.addOnCloses(data.onClose)
 			val b2 = data.executionContext.fold(b1)(b1.withParallelDispatch)
 			val b3 = if (data.useSerialDispatch) b2.withSerialDispatch() else b2
-			val child = LocalActorRef(b3.build())
+			val b4 = {
+				if (data.behavior.nonEmpty && Behaviors.isRegistered(data.behavior)) b3.setBehavior(data.behavior)
+				else if (currentBehavior.nonEmpty && Behaviors.isRegistered(currentBehavior.get)) b3.setBehavior(currentBehavior.get)
+				else b3
+			}
+			val child = LocalActorRef(b4.build())
 			children = children + (child.id -> child)
 			respond(p, NewChild(child))
 		}
@@ -311,8 +310,14 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 	// processed before regular ones, so at the beginning of the next processing the stack will be changed and its new top
 	// will be used for that processing of regular messages.
 	private def processRegularMessages(): Unit = {
-		val entries = flushMsgEntries()
-		while (!isPaused && !isClosed && entries.nonEmpty) processMsgEntry(entries.dequeue())
+		// The functions are retrieved from Behaviors by the stored ids at the moment of the processing.
+		// Every message is handled by the current behavior - the top of the behavior stack. An actor with
+		// no current behavior - empty stack, or an id no longer registered in Behaviors - is dormant: its
+		// incoming messages stay in the queue until a behavior is available to process them.
+		currentBehavior.flatMap(Behaviors.getPBeh[Msg, State]).map(_.pf).foreach { onMessage =>
+			val entries = flushMsgEntries()
+			while (!isPaused && !isClosed && entries.nonEmpty) processMsgEntry(entries.dequeue())(using onMessage)
+		}
 	}
 
 	onInit { () => 
@@ -389,9 +394,11 @@ private[actors] class ActorImpl[Msg, State](override val id: String,
 			flushSystemEntries().collect { case (_, Some(p)) => p }.foreach(_.tryFailure(actorIsClosed))
 			parent.foreach(_ ! ActorClosed(id))
 			system.foreach(_ ! ActorClosed(id))
+			resetOnInit()
 			resetOnPause()
 			resetOnUnpause()
 			resetOnBeat()
+			resetOnClose()
 			beat.isClosedSignal.onTrue.map(_ => ActorClosed(id))
 		}
 	}

@@ -6,6 +6,7 @@ import io.github.makingthematrix.signals3.priv.BehaviorRegistry
 
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.ExecutionContext
+import scala.reflect.ClassTag
 import scala.util.chaining.scalaUtilChainingOps
 
 trait CanBePaused {
@@ -20,7 +21,7 @@ trait CanBePaused {
 
 	protected def runOnPause(): Boolean = pauseRegistry.run()
 
-	protected def runOnPause[Msg, State](actor: MutableActor[Msg, State]): Boolean = pauseRegistry.run(actor)
+	protected def runOnPause[Msg : ClassTag, State : ClassTag](actor: MutableActor[Msg, State]): Boolean = pauseRegistry.run(actor)
 	
 	protected def resetOnPause(): Unit = pauseRegistry.reset()
 
@@ -34,7 +35,7 @@ trait CanBePaused {
 		*/
 	inline final def onPause(f: () => Any): String = pauseRegistry.add(f)
 
-	inline final def onPause[Msg, State](tf: TF[Msg, State]): String = pauseRegistry.add(tf)
+	inline final def onPause[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): String = pauseRegistry.add(tf)
 
 	/**
 		* Registers an already registered pause behavior by its id.
@@ -63,7 +64,7 @@ trait CanBePaused {
 
 	protected def runOnUnpause(): Boolean = unpauseRegistry.run()
 
-	protected def runOnUnpause[Msg, State](actor: MutableActor[Msg, State]): Boolean = unpauseRegistry.run(actor)
+	protected def runOnUnpause[Msg : ClassTag, State : ClassTag](actor: MutableActor[Msg, State]): Boolean = unpauseRegistry.run(actor)
 	
 	protected def resetOnUnpause(): Unit = unpauseRegistry.reset()
 	
@@ -77,7 +78,7 @@ trait CanBePaused {
 		*/
 	inline final def onUnpause(f: () => Any): String = unpauseRegistry.add(f)
 
-	inline final def onUnpause[Msg, State](tf: TF[Msg, State]): String = unpauseRegistry.add(tf)
+	inline final def onUnpause[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): String = unpauseRegistry.add(tf)
 
 	/**
 		* Registers an already registered unpause behavior by its id.

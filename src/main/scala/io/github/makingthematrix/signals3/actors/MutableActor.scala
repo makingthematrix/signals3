@@ -111,4 +111,23 @@ trait MutableActor[Msg, State] extends Actor[Msg, State]{
 	inline final def resetOnBeat(): Unit = registry.reset()
 	
 	inline final def removeOnBeat(id: String): Unit = registry.remove(id)
+
+	/**
+		* Sets the partial behavior which handles the incoming messages.
+		* The behavior - a partial function registered in [[Behaviors]] - is not stored here:
+		* the actor keeps only the id, and the function is retrieved from `Behaviors` at the moment
+		* a message is given to it. Setting a behavior pushes its id onto the actor's behavior stack;
+		* the top of the stack is the current behavior. The previous behaviors stay on the stack -
+		* they can be returned to with [[unwindBehavior]]. Setting the current behavior again is a no-op.
+		*
+		* @param id The id of a behavior registered in [[Behaviors]].
+		*/
+	protected[actors] def setBehavior(id: String): Unit
+
+	/**
+		* Unwinds the actor's behavior stack: the current behavior is popped and the previously set
+		* one becomes current again. An actor with an empty stack has no current behavior and receives
+		* no message processing until a behavior is set again; unwinding an empty stack is a silent no-op.
+		*/
+	protected[actors] def unwindBehavior(): Unit
 }

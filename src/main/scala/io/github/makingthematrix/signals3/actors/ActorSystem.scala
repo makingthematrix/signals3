@@ -1,11 +1,11 @@
 package io.github.makingthematrix.signals3.actors
 
-import io.github.makingthematrix.signals3.{CloseableFuture, IdGenerator}
+import io.github.makingthematrix.signals3.{Behaviors, CloseableFuture, IdGenerator}
 import io.github.makingthematrix.signals3.actors.Actor.*
 
 import scala.Conversion.into
 import scala.concurrent.{ExecutionContext, Future, Promise}
-import scala.reflect.TypeTest
+import scala.reflect.{ClassTag, TypeTest}
 import scala.util.chaining.scalaUtilChainingOps
 import scala.util.{Failure, Success}
 import scala.collection.mutable
@@ -15,7 +15,7 @@ final class ActorSystem[Msg, State] private (
   state: State,
   override protected val heartbeat: HeartBeatStrategy,
   override val tags: Set[ActorTag]
-)(using ExecutionContext)
+)(using ec: ExecutionContext, msgTag: ClassTag[Msg], stateTag: ClassTag[State])
 	extends ActorImpl[Msg, State](id, state, heartbeat, tags) { self =>
 	import ActorPath.*
 	import SystemMsg.*
@@ -172,7 +172,6 @@ final class ActorSystem[Msg, State] private (
 		if (children.contains(data.actorId)) respond(p, invalidId(data.actorId)) else {
 			val b1 = ActorBuilder[Msg, State](data.state.getOrElse(this.state))
 				.withIdIf(data.actorId.nonEmpty, data.actorId)
-				.setBehaviorIf(data.behavior.nonEmpty, data.behavior, this.currentBehavior)
 				.withHeartbeat(data.heartbeat.getOrElse(this.heartbeat))
 				.withTags(tags + ActorTag.Child)
 				.withParent(this)
@@ -184,7 +183,12 @@ final class ActorSystem[Msg, State] private (
 				.addOnCloses(data.onClose)
 			val b2 = data.executionContext.fold(b1)(b1.withParallelDispatch)
 			val b3 = if (data.useSerialDispatch) b2.withSerialDispatch() else b2
-			val child = LocalActorRef(b3.build())
+			val b4 = {
+				if (data.behavior.nonEmpty && Behaviors.isRegistered(data.behavior)) b3.setBehavior(data.behavior)
+				else if (currentBehavior.nonEmpty && Behaviors.isRegistered(currentBehavior.get)) b3.setBehavior(currentBehavior.get)
+				else b3
+			}
+			val child = LocalActorRef(b4.build())
 			children = children + (child.id -> child)
 			respond(p, NewChild(child))
 		}
@@ -238,10 +242,12 @@ final class ActorSystem[Msg, State] private (
 			case Local(`id`)           => sendToStream()
 			case Remote("", `id`)      => sendToStream()
 			case Remote(`id`, `id`)    => sendToStream()
-			case Local(actorId)        => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.ask(msg) else sendToStream()
-			case Remote("", actorId)   => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.ask(msg) else sendToStream()
-			case Remote(`id`, actorId) => if (actorRefs.contains(actorId)) actorRefs(actorId)._1.ask(msg) else sendToStream()
-			case Remote(systemId, _)   => if (systemId != id && systems.contains(systemId)) systems(systemId)._1.ask(msg, path) else invalidId(systemId)
+			case Local(actorId)        if actorRefs.contains(actorId) => actorRefs(actorId)._1.ask(msg)
+			case Local(actorId)        => invalidId(actorId)
+			case Remote(systemId, actorId) if (systemId == "" || systemId == id) && actorRefs.contains(actorId) => actorRefs(actorId)._1.ask(msg)
+			case Remote(systemId, actorId) if (systemId == "" || systemId == id) => invalidId(actorId)
+			case Remote(systemId, _)   if systemId != id && systems.contains(systemId) => systems(systemId)._1.ask(msg, path)
+			case Remote(systemId, _) => invalidId(systemId)
 		}
 	} else ActorIsClosed[Msg]
 	
@@ -270,16 +276,16 @@ final class ActorSystem[Msg, State] private (
 
 object ActorSystem {
 	def apply[Msg, State](id: String, state: State, heartbeat: HeartBeatStrategy, tags: Set[ActorTag])
-	                     (using ExecutionContext): ActorSystem[Msg, State] = {
+	                     (using ec: ExecutionContext, msgTag: ClassTag[Msg], stateTag: ClassTag[State]): ActorSystem[Msg, State] = {
 		assert(id != "")
-		new ActorSystem(id, state, heartbeat, tags + ActorTag.System).tap { _.initialize() }
+		new ActorSystem[Msg, State](id, state, heartbeat, tags + ActorTag.System).tap { _.initialize() }
 	}
 
 	inline def apply[Msg, State](id: String, state: State, heartbeat: HeartBeatStrategy)
-	                        (using ExecutionContext): ActorSystem[Msg, State] =
+	                        (using ec: ExecutionContext, msgTag: ClassTag[Msg], stateTag: ClassTag[State]): ActorSystem[Msg, State] =
 		apply(id, state, heartbeat, Set.empty)
 
 	inline def apply[Msg, State](state: State, heartbeat: HeartBeatStrategy)
-	                            (using ExecutionContext): ActorSystem[Msg, State] =
+	                            (using ec: ExecutionContext, msgTag: ClassTag[Msg], stateTag: ClassTag[State]): ActorSystem[Msg, State] =
 		apply(IdGenerator.generate("system"), state, heartbeat)
 }

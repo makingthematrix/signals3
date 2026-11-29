@@ -10,7 +10,7 @@ import munit.FunSuite
 
 import scala.concurrent.Future
 import scala.concurrent.duration.*
-import scala.util.{Failure, Success}
+import scala.util.Success
 
 /**
  * Unit tests for cross-system actor communication: message routing through
@@ -234,7 +234,7 @@ class ActorSystemRemoteSpec extends FunSuite {
   // ============================================================================
 
   test("asking a system with an unhandled RemoteSystemMsg fails") {
-    val sys = newSystem("sys")
+    val sys = newSystem[String]("sys")
     expectFailureCF(sys ? Done, UnhandledMsgException(Done.toString))
     close(sys)
   }
@@ -262,12 +262,11 @@ class ActorSystemRemoteSpec extends FunSuite {
     close(sys)
   }
 
-  test("ask to a missing actor on the own system fails without hanging") {
+  test("ask to a missing actor on the own system fails with invalid id") {
     val sys = newSystem[String]("sys")
     // the ask falls through to the system's own message stream, which ignores it - hence the "No response" failure
-    expectFailureCF(sys.ask("42", ActorPath.Remote("sys", "missing")), Actor.FailToRespond[String].failed.get)
-    expectFailureCF(sys.ask("42", ActorPath.Local("missing")), Actor.FailToRespond[String].failed.get)
-
+    expectFailureCF(sys.ask("42", ActorPath.Remote("sys", "missing")), Actor.InvalidIdException("missing"))
+    expectFailureCF(sys.ask("42", ActorPath.Local("missing")), Actor.InvalidIdException("missing"))
     close(sys)
   }
 
