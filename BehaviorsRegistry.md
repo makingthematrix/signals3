@@ -140,8 +140,20 @@ or namespace ids per actor system.
 
 3. **Silent no-op on missing ids + remote dispatch = unobservable misconfiguration.** A stale or mistyped id
    referenced from a behavior stack, lifecycle set, or remote message produces no observable failure. At
-   minimum a debug-level reporting hook would make these diagnosable in production. (Related: the only
-   diagnostics that exist are `println`s — see LOW 2.)
+   minimum a debug-level reporting hook would make these diagnosable in production.
+
+   **ADDRESSED (lifecycle sets):** `BehaviorRegistry.run` now reports an attached id which resolves to
+   nothing at event time (`println`, the library's current logging channel) and removes it from the
+   registry - the report fires once and the dead id does not linger. Exposed by a unit test
+   ("a close behavior whose id is no longer registered at close time is reported (MEDIUM 3)" in ActorSpec)
+   which failed while the bug was present. Two companion fixes: the one-shot cleanup now also removes the
+   consumed ids from the registry sets (they used to linger in `behs`/`fails` and trigger spurious stale-id
+   reports on the second run of the event), and the registry class scaladoc documents the policy.
+   Remaining silent no-ops: none in the lifecycle path. The actor-variant report distinguishes the two
+   causes ("was either wrong-typed or unregistered"), a stale `Fail` id is reported and removed by
+   `runFails` with the same self-healing, and the double `runOnClose(this)` in `ActorImpl.shutdown`
+   (close behaviors ran twice on a successful close - pre-existing) was removed. `run`'s scaladoc
+   documents the report-and-remove policy.
 
 ---
 
@@ -155,7 +167,8 @@ or namespace ids per actor system.
 2. **println-only diagnostics.** Collisions, invalid ids in composition, and similar conditions are reported
    only to stdout — invisible under production logging setups, no stack traces. (Also a typo in the current
    message: `PBeh.getvalidPBeh, invalid PBeh ids: ...`.) A tiny logging hook or returning richer failures
-   would cover this.
+   would cover this. **DEFERRED by decision:** the project stays on println for now; all error/warning
+   reporting will move to `LogActor` when it is implemented - until then new diagnostics keep using println.
 
 3. **Memory gaps in the (otherwise well-built) one-shot cleanup.** The new scheme is safe by construction:
    only generated, UUID-based ids are ever auto-unregistered, and `remove()` checks `oneshots` membership

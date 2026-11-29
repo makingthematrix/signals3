@@ -104,7 +104,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		* @param id The id of a behavior registered in [[Behaviors]].
 		*/
 	override protected[actors] def setBehavior(id: String): Unit = setBehavior(id, None)
-	
+
 	protected def setBehavior(id: String, p: Option[Promise[SystemMsg]]): Unit =
 		if (currentBehavior.contains(id)) respond(p, Done)
 		else Behaviors.getPBeh[Msg, State](id) match {
@@ -120,7 +120,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		* no message processing until a behavior is set again; unwinding an empty stack is a silent no-op.
 		*/
 	override protected[actors] def unwindBehavior(): Unit = unwindBehavior(None)
-	
+
 	protected def unwindBehavior(p: Option[Promise[SystemMsg]]): Unit = {
 		if (currentBehavior.nonEmpty) behaviorStack.pop()
 		respond(p, Done)
@@ -309,12 +309,14 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	// This is actually consistent with sending a system message for altering the behavior stack, as system messages are
 	// processed before regular ones, so at the beginning of the next processing the stack will be changed and its new top
 	// will be used for that processing of regular messages.
-	private def processRegularMessages(): Unit = {
-		// The functions are retrieved from Behaviors by the stored ids at the moment of the processing.
-		// Every message is handled by the current behavior - the top of the behavior stack. An actor with
-		// no current behavior - empty stack, or an id no longer registered in Behaviors - is dormant: its
-		// incoming messages stay in the queue until a behavior is available to process them.
-		currentBehavior.flatMap(Behaviors.getPBeh[Msg, State]).map(_.pf).foreach { onMessage =>
+	// Every message is handled by the current behavior - the top of the behavior stack. An actor with
+	// no current behavior - empty stack, or an id no longer registered in Behaviors - is dormant: its
+	// incoming messages stay in the queue until a behavior is available to process them.
+	private def processRegularMessages(): Unit = currentBehavior.foreach { pbehId =>
+		val pf = Behaviors.getPBeh[Msg, State](pbehId).map(_.pf)
+		if (pf.isEmpty) {
+			println(s"The partial behavior $pbehId was unregistered but not removed from the registry stack of the actor $id.")
+		} else pf.foreach { onMessage =>
 			val entries = flushMsgEntries()
 			while (!isPaused && !isClosed && entries.nonEmpty) processMsgEntry(entries.dequeue())(using onMessage)
 		}
@@ -385,7 +387,6 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 			closed.set(false)
 			Future.failed(CloseFailedException(id))
 		} else {
-			runOnClose(this)
 			children.values.foreach(child => child ! SystemMsg.Close)
 			in.close()
 			out.close()

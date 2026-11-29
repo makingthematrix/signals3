@@ -25,6 +25,10 @@ import scala.util.control.NonFatal
 	* of the behaviors throws an exception, the remaining behaviors are not run and all the `Fail` behaviors
 	* are invoked with the exception instead.
 	*
+	* A behavior id attached to the registry but no longer registered in [[Behaviors]] when the event fires
+	* is reported and removed from the registry: it is dead weight - the function is gone - and its silent
+	* skipping would be an invisible misconfiguration.
+	*
 	* The ids of the behaviors are kept in concurrent sets (`ConcurrentHashMap.newKeySet`): an id is present
 	* at most once (attaching it again is silently ignored), an event can fire - iterate the sets - while
 	* other threads register, and there is ''no guaranteed run order'' of the behaviors
@@ -61,7 +65,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		* @param f The code to run when the lifecycle event fires.
 		* @return The generated id of the registered function.
 		*/
-	def add(f: () => Any): String = Behaviors.registerF(f, s"on$name").tap { id => behs.add(id) }
+	def add(f: () => Any): String = Behaviors.registerF(f, s"on$name-").tap { id => behs.add(id) }
 	
 	/**
 		* Registers the given block of code in [[Behaviors]] under a newly generated id, adds that id to
@@ -71,16 +75,16 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		* @param f The code to run when the lifecycle event fires.
 		*/
 	def addOneShot(f: () => Any): Unit = {
-		val id = Behaviors.registerF(f, s"on$name")
+		val id = Behaviors.registerF(f, s"on$name-")
 		behs.add(id)
 		oneshots.add(id)
 	}
 
-	def add[Msg, State](tf: TF[Msg, State])(using msgTag: ClassTag[Msg], stateTag: ClassTag[State]): String =
-		Behaviors.registerTF(tf, s"on$name").tap { id => behs.add(id) }
+	def add[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): String =
+		Behaviors.registerTF(tf, s"on$name-").tap { id => behs.add(id) }
 
-	def addOneShot[Msg, State](tf: TF[Msg, State])(using msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Unit = {
-		val id = Behaviors.registerTF(tf, s"on$name")
+	def addOneShot[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): Unit = {
+		val id = Behaviors.registerTF(tf, s"on$name-")
 		behs.add(id)
 		oneshots.add(id)
 	}
@@ -111,7 +115,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		* @return The generated id of the registered function.
 		*/
 	def addFail(f: Throwable => Any): String =
-		Behaviors.registerFailCase(f, s"on${name}Failed").tap { id => fails.add(id) }
+		Behaviors.registerFailCase(f, s"on${name}Failed-").tap { id => fails.add(id) }
 
 	/**
 		* Registers the given function in [[Behaviors]] under a newly generated id, adds that id to the
@@ -121,7 +125,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		* @param f The function to run if the lifecycle event fails.
 		*/
 	def addFailOneShot(f: Throwable => Any): Unit = {
-		val id = Behaviors.registerFailCase(f, s"on${name}Failed")
+		val id = Behaviors.registerFailCase(f, s"on${name}Failed-")
 		fails.add(id)
 		oneshots.add(id)
 	}
@@ -141,8 +145,9 @@ private[signals3] final class BehaviorRegistry(name: String) {
 	/**
 		* Runs all the behaviors of this registry, in no particular order, inside a single
 		* try-catch. Each behavior's function is fetched from [[Behaviors]] by the stored id at the moment
-		* of the run; an id whose function is no longer registered is silently skipped. The first behavior
-		* that throws prevents the remaining ones from running.
+		* of the run; an id whose function is no longer registered (or, for an actor's event, was registered
+		* with different message and state types) is reported and removed from the registry. The first
+		* behavior that throws prevents the remaining ones from running.
 		*
 		* Only ''non-fatal'' exceptions count as a failed run: they are passed to all the failure behaviors
 		* of the registry (each guarded individually - a failing failure handler is reported and does not
@@ -152,33 +157,48 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		*
 		* @return `true` if all the behaviors run successfully; `false` if one of them threw a non-fatal
 		*         exception - in that case all the failure behaviors of the registry are run with the
-		*         exception (and an unregistered failure id is, again, silently skipped).
+		*         exception (a failure id no longer registered in [[Behaviors]] is, again, reported
+		*         and removed).
 		*/
 	def run(): Boolean = {
 		val res = try {
-			behs.asScala.foreach(id => Behaviors.getBeh(id).foreach(_.f())); true
-		} catch {
-			case NonFatal(t) => runFails(t); false
-		}
-		if (res && !oneshots.isEmpty) {
-			oneshots.asScala.foreach(Behaviors.unregister)
-			oneshots.clear()
-		}
-		res
-	}
-
-	def run[Msg, State](actor: MutableActor[Msg, State])(using msgTag: ClassTag[Msg], stateTag: ClassTag[State]): Boolean = {
-		val res = try {
-			behs.asScala.foreach { id =>
-				val tf = Behaviors.getTBeh[Msg, State](id)
-				if (tf.isDefined) tf.foreach(_.tf(actor)) else Behaviors.getBeh(id).foreach(_.f())
+			behs.asScala.foreach { id => 
+				val beh = Behaviors.getBeh(id)
+				if (beh.isDefined) beh.foreach(_.f()) else {
+					println(s"Behavior $id was unregistered but not removed from the registry $name.")
+					remove(id)
+				}
 			}
 			true
 		} catch {
 			case NonFatal(t) => runFails(t); false
 		}
 		if (res && !oneshots.isEmpty) {
-			oneshots.asScala.foreach(Behaviors.unregister)
+			oneshots.asScala.foreach { id => Behaviors.unregister(id); behs.remove(id); fails.remove(id) }
+			oneshots.clear()
+		}
+		res
+	}
+
+	def run[Msg : ClassTag, State : ClassTag](actor: MutableActor[Msg, State]): Boolean = {
+		val res = try {
+			behs.asScala.foreach { id =>
+				val tf = Behaviors.getTBeh[Msg, State](id)
+				if (tf.isDefined) tf.foreach(_.tf(actor)) 
+				else {
+					val beh = Behaviors.getBeh(id)
+					if (beh.isDefined) beh.foreach(_.f()) else {
+						println(s"Behavior $id was either wrong-typed or unregistered but not removed from the registry $name of the actor ${actor.id}.")
+						remove(id)
+					}
+				}
+			}
+			true
+		} catch {
+			case NonFatal(t) => runFails(t); false
+		}
+		if (res && !oneshots.isEmpty) {
+			oneshots.asScala.foreach { id => Behaviors.unregister(id); behs.remove(id); fails.remove(id) }
 			oneshots.clear()
 		}
 		res
@@ -189,11 +209,15 @@ private[signals3] final class BehaviorRegistry(name: String) {
 	// handlers - they are the last line of defense and must all get their chance. A fatal exception
 	// from a handler propagates, like from the behaviors themselves.
 	private def runFails(t: Throwable): Unit = fails.asScala.foreach { id =>
-		Behaviors.getFail(id).foreach { fail =>
+		val failOpt = Behaviors.getFail(id)
+		if (failOpt.isDefined) failOpt.foreach { fail =>
 			try fail.f(t) catch {
 				case NonFatal(t2) => println(s"$name failure handler with id $id failed: $t2")
 				case t2           => throw t2
 			}
+		} else {
+			println(s"Fail $id was unregistered but not removed from the registry $name.")
+			remove(id)
 		}
 	}
 

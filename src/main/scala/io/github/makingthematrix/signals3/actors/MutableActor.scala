@@ -4,6 +4,8 @@ import io.github.makingthematrix.signals3.Behaviors.TF
 import io.github.makingthematrix.signals3.priv.BehaviorRegistry
 import io.github.makingthematrix.signals3.SourceStream
 
+import scala.reflect.ClassTag
+
 /**
 	* A trait representing a mutable actor, which is an extension of the `Actor` trait. This actor
 	* allows dynamic modification of its internal state and behavior at runtime. It introduces methods
@@ -15,7 +17,7 @@ import io.github.makingthematrix.signals3.SourceStream
 	* @tparam Msg   The type of the incoming message
 	* @tparam State The type of the internal state
 	*/
-trait MutableActor[Msg, State] extends Actor[Msg, State]{
+trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 	/**
 		* Enables the behavior method to alter the actor's state
 		*
