@@ -11,6 +11,9 @@
 - [ ] The `Restart` system message and logic
 - [ ] The ability to register actors from another actor system
 - [ ] Make constants configurable through environment variables
+- [ ] Look into a possibility to rewrite Behaviors without class tags: 
+  - https://dev.to/raquo/existential-crisis-implementing-mapk-in-scala-3-2fo1
+  - https://typelevel.org/vault/
 - [ ] Write specs and Scaladoc
 - [ ] Refactor for safety and performance
 - [ ] ReadWriteUpdate rewritten in signals3 with actors

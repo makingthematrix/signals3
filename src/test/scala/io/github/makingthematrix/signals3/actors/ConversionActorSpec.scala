@@ -73,12 +73,12 @@ class ConversionActorSpec extends FunSuite {
 		Behaviors.reset()
 	}
 
-  private def newActor[Msg](sys: ActorSystem[Msg, Int], id: String, behaviors: (String, PF[Msg, Int])*)(using msgTag: ClassTag[Msg]): Actor[Msg, Int] & Closeable = {
+  private def newActor[Msg: ClassTag](sys: ActorSystem[Msg, Int], id: String, behaviors: (String, PF[Msg, Int])*): Actor[Msg, Int] & Closeable = {
     behaviors.foreach(beh => assert(Behaviors.registerPBeh(beh)))
 	  ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviors.map(_._1).last).build()
   }
 
-	private def newActorWithBehavior[Msg](sys: ActorSystem[Msg, Int], id: String, behaviorId: String)(using msgTag: ClassTag[Msg]): Actor[Msg, Int] & Closeable = {
+	private def newActorWithBehavior[Msg : ClassTag](sys: ActorSystem[Msg, Int], id: String, behaviorId: String): Actor[Msg, Int] & Closeable = {
 		ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviorId).build()
 	}
 
