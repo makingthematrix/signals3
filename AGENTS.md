@@ -28,12 +28,15 @@ errors and warnings together.
   pass munit output-mode flags on top of it - they make every suite report 0 tests.
   `--seq` runs the suites sequentially instead of in parallel - see "Testing Notes" below for
   when that matters.
-- `scripts/mk-smoke <Name> [main|actors|priv]` - scaffold a temporary smoke-test main object
-  into the main tree (the flavors differ in the package and the imports).
-- `scripts/smoke [-k] <Name>` - compile and run a smoke created with `mk-smoke`, print the
-  `PASS`/`FAIL`/`SMOKE` lines, and then delete the smoke file - even if the run failed
-  (add `-k` to keep it). This is the way to verify changes when the test suite can't run,
-  e.g. in the middle of a refactoring.
+- `scripts/mk-smoke <Name> [main|actors|priv|stress]` - scaffold a temporary smoke-test main object
+  into the main tree (the flavors differ in the package, the imports, and the baked-in lessons;
+  `stress` generates the threads skeleton for concurrency verification).
+- `scripts/smoke [-k] [-v] <Name>` - compile and run a smoke created with `mk-smoke`, print the
+  `PASS`/`FAIL`/`SMOKE` lines, and then delete the smoke file - but only after it actually ran:
+  a compile failure keeps the file, so a typo does not cost the whole smoke. `-k` keeps the file
+  unconditionally, `-v` prints the full sbt output instead of only the harness and error lines -
+  the way to see the library's `println` diagnostics in a smoke. This is the way to verify changes
+  when the test suite can't run, e.g. in the middle of a refactoring.
 - `scripts/probe [-p <package>] [-f <file>]` - a one-shot compile probe: takes a Scala snippet
   from stdin (or a file), drops it into the main compile scope, reports the diagnostics, and
   cleans up. Use it to check how a snippet compiles without touching the sources.
@@ -69,6 +72,18 @@ These are behaviors of the test infrastructure which have cost real debugging ti
   run the suite alone (`scripts/spec <Suite>`), or several suites with `scripts/spec --seq`.
 - `waitFor` and `awaitCF` in the test `Utils` return their result instead of asserting:
   wrap `waitFor` in `assert(...)`, or the test passes even when the expectation never arrives.
+- To assert on the library's `println` diagnostics in a test: capture with `scala.Console.withOut` /
+  `withErr`, not `System.setOut` - `Predef.println` goes through `scala.Console`, whose fallback
+  caches `System.out` at class init, and sbt redirects `Console` anyway. The redirection is
+  thread-local, so the logged code must run synchronously on the test thread (e.g. `actor.close()`
+  instead of `actor ? Close`, which processes on the actor's beat thread). See the MEDIUM 3 test
+  in `ActorSpec` for the working pattern.
+- The `ClassTag` context bounds on `Actor`/`ActorImpl`/`ActorBuilder` propagate into test code:
+  generic helpers that build actors need `(using ClassTag[Msg], ClassTag[State])` (auto-summoned
+  at concrete call sites), and a lambda passed directly to `Behaviors.registerPF`/`registerTF`
+  needs explicit type application (`registerPF[String, Int] { ... }`) - otherwise `State` is
+  inferred arbitrarily from the pattern, the stored ClassTag does not match the actor's, and the
+  behavior silently never runs.
 - Some tests use the persistent global registry deliberately; their order within a suite can
   matter. If removing or moving a test changes which tests fail in a suite, suspect registry
   pollution first before suspecting the production code.

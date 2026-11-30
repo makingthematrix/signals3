@@ -2,20 +2,32 @@
 # Runs a smoke-test object created with scripts/mk-smoke (or any temporary
 # main object written into the main tree): compiles and runs it via runMain,
 # prints the harness lines (PASS/FAIL/SMOKE) or the compile errors, and then
-# DELETES the smoke file - even if the run failed. The working tree stays
-# exactly as it was, which for temporary verification code is the point.
+# DELETES the smoke file - but only after the main actually ran. A compile
+# failure keeps the file, so a typo does not cost the whole smoke: fix it and
+# run the script again.
 #
-# Usage: scripts/smoke [-k] <Name>
+# Usage: scripts/smoke [-k] [-v] <Name>
 #   -k keeps the smoke file instead of deleting it (for debugging).
+#   -v prints the full sbt output instead of only the PASS/FAIL/SMOKE and
+#      error lines - the way to see the library's println diagnostics.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 
 KEEP=0
-if [ "${1:-}" = "-k" ]; then KEEP=1; shift; fi
+VERBOSE=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -k) KEEP=1 ;;
+    -v) VERBOSE=1 ;;
+    -*) echo "Unknown option: $1" >&2; exit 1 ;;
+    *) break ;;
+  esac
+  shift
+done
 NAME="${1:-}"
 if [ -z "$NAME" ]; then
-  echo "Usage: scripts/smoke [-k] <Name>" >&2
+  echo "Usage: scripts/smoke [-k] [-v] <Name>" >&2
   exit 1
 fi
 
@@ -28,13 +40,29 @@ fi
 PKG_PATH="$(dirname "$FILE" | sed "s|$REPO_ROOT/src/main/scala/||; s|/|.|g")"
 MAIN_CLASS="$PKG_PATH.$NAME"
 
+# The smoke gets deleted (unless -k) only if it actually ran: harness lines
+# in the output, or sbt's "nonzero exit code returned from runner" for a main
+# that crashed before printing anything. A compile failure leaves no such
+# markers, and the file stays for fixing.
+RAN=0
 cleanup() {
-  if [ "$KEEP" = "0" ] && [ -f "$FILE" ]; then rm "$FILE"; fi
+  if [ "$KEEP" = "0" ] && [ "$RAN" = "1" ] && [ -f "$FILE" ]; then rm "$FILE"; fi
 }
 trap cleanup EXIT
 
 OUT="$(sbt_out "runMain $MAIN_CLASS")"
-printf '%s\n' "$OUT" | grep -aE "PASS |FAIL |SMOKE|\[error\]" || true
+
+if printf '%s\n' "$OUT" | grep -aqE "PASS |FAIL |SMOKE|nonzero exit code"; then
+  RAN=1
+else
+  echo "The smoke did not run (compile failure or sbt error) - kept $FILE" >&2
+fi
+
+if [ "$VERBOSE" = "1" ]; then
+  printf '%s\n' "$OUT"
+else
+  printf '%s\n' "$OUT" | grep -aE "PASS |FAIL |SMOKE|\[error\]" || true
+fi
 
 if printf '%s\n' "$OUT" | grep -aq "SMOKE OK"; then
   exit 0

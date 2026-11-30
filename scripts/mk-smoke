@@ -9,10 +9,13 @@
 # - for actors: query actors BEFORE closing them (ask on a closed actor
 #   just fails), and mind the erased SystemMsg type parameters.
 #
-# Usage: scripts/mk-smoke <Name> [main|actors|priv]
+# Usage: scripts/mk-smoke <Name> [main|actors|priv|stress]
 #   main   - package io.github.makingthematrix.signals3        (default)
 #   actors - package io.github.makingthematrix.signals3.actors (actor model smoke)
 #   priv   - package io.github.makingthematrix.signals3.priv   (access to priv classes)
+#   stress - the threads skeleton for concurrency verification:
+#            N mutating threads + M reading threads, every exception
+#            collected, the final state checked after all threads join
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
@@ -25,7 +28,8 @@ case "$FLAVOR" in
   main)   PKG="io.github.makingthematrix.signals3";         DIR="src/main/scala/io/github/makingthematrix/signals3" ;;
   actors) PKG="io.github.makingthematrix.signals3.actors";  DIR="src/main/scala/io/github/makingthematrix/signals3/actors" ;;
   priv)   PKG="io.github.makingthematrix.signals3.priv";    DIR="src/main/scala/io/github/makingthematrix/signals3/priv" ;;
-  *) echo "Unknown flavor: $FLAVOR (use main, actors, or priv)" >&2; exit 1 ;;
+  stress) PKG="io.github.makingthematrix.signals3";         DIR="src/main/scala/io/github/makingthematrix/signals3" ;;
+  *) echo "Unknown flavor: $FLAVOR (use main, actors, priv, or stress)" >&2; exit 1 ;;
 esac
 
 FILE="$REPO_ROOT/$DIR/$NAME.scala"
@@ -127,6 +131,60 @@ object $NAME {
 
 	def main(args: Array[String]): Unit = {
 		// TODO: the checks of the smoke
+
+		if (failures.nonEmpty) println("SMOKE FAILED: " + failures.reverse.mkString(", "))
+		else println("SMOKE OK")
+	}
+}
+EOF
+;;
+stress) cat > "$FILE" <<EOF
+package $PKG
+
+/** TEMPORARY stress smoke - run with scripts/smoke, which deletes this file afterwards.
+  * The skeleton for concurrency verification: mutating threads + reading threads,
+  * every exception collected, the final state checked only after all threads join.
+  * The lessons baked in below:
+  *  - a Thread lambda must end with \`()\` - a body returning a value is not a Runnable,
+  *  - build the thread list with explicit parens: \`adders ++ (extra +: runners)\`,
+  *  - ConcurrentHashMap-backed sets and maps have no iteration order - never assert on it,
+  *  - Try.apply rethrows fatals - catch OutOfMemoryError and friends by hand.
+  */
+object $NAME {
+	var failures = List.empty[String]
+	def check(name: String)(cond: Boolean): Unit =
+		if (cond) println("PASS " + name) else { failures ::= name; println("FAIL " + name) }
+
+	def main(args: Array[String]): Unit = {
+		val errors = java.util.Collections.synchronizedList(new java.util.ArrayList[String]())
+
+		val workers = (1 to 4).map { _ =>
+			new Thread(() => {
+				try {
+					// TODO: the mutating part of the storm
+				} catch {
+					case t: Throwable => errors.add(t.toString)
+				}
+				()
+			})
+		}
+		val readers = (1 to 2).map { _ =>
+			new Thread(() => {
+				try {
+					// TODO: the reading part of the storm, if any
+				} catch {
+					case t: Throwable => errors.add(t.toString)
+				}
+				()
+			})
+		}
+
+		val all = workers ++ readers
+		all.foreach(_.start())
+		all.foreach(_.join())
+
+		check("no exceptions during the storm")(errors.isEmpty)
+		// TODO: the checks of the final state
 
 		if (failures.nonEmpty) println("SMOKE FAILED: " + failures.reverse.mkString(", "))
 		else println("SMOKE OK")

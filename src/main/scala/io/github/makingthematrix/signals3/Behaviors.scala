@@ -93,7 +93,7 @@ object Behaviors {
 				}
 			} else Some(registerF(f) -> f)
 
-		inline def register[Msg, State](f: () => Any): Beh = register("", f).get
+		inline def register(f: () => Any): Beh = register("", f).get
 
 		inline def unregister(id: String): Boolean = behs.remove(id) != null
 	}
@@ -110,7 +110,7 @@ object Behaviors {
 				}
 			} else Some(registerFailCase(t) -> t)
 
-		inline def register[Msg, State](t: Throwable => Any): Fail = register("", t).get
+		inline def register(t: Throwable => Any): Fail = register("", t).get
 
 		inline def unregister(id: String): Boolean = fails.remove(id) != null
 	}

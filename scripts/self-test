@@ -126,6 +126,31 @@ tc_smoke_fail_keep() {
   file_absent "$F"
 }
 
+tc_smoke_compile_keep() {
+  local F="$MAIN_SRC/StdSelfTestCompile.scala"
+  run scripts/mk-smoke StdSelfTestCompile main
+  rc_is 0
+  sed -i 's|\t\t// TODO: the checks of the smoke|\t\tthisMethodDoesNotExistAtAll()|' "$F"
+  run scripts/smoke StdSelfTestCompile
+  rc_is 1
+  out_has "did not run"     # a compile failure is reported as such
+  file_exists "$F"         # ...and keeps the smoke file for fixing
+  rm -f "$F"
+  file_absent "$F"
+}
+
+tc_mk_smoke_stress() {
+  local F="$MAIN_SRC/StdSelfTestStress.scala"
+  run scripts/mk-smoke StdSelfTestStress stress
+  rc_is 0
+  file_exists "$F"
+  out_has "created:"
+  run scripts/check      # the generated stress skeleton must compile cleanly
+  rc_is 0
+  rm -f "$F"
+  file_absent "$F"
+}
+
 tc_mk_smoke_duplicate() {
   local F="$MAIN_SRC/StdSelfTestDup.scala"
   run scripts/mk-smoke StdSelfTestDup main
@@ -165,10 +190,11 @@ tc_tree_clean() {
 
 # ------------------------------------------------------------------ dispatch
 ALL_CASES="check-ok check-broken probe-neg probe-pos smoke-roundtrip smoke-fail-keep \
-mk-smoke-duplicate git-guard-safe git-guard-refuse spec-seq tree-clean"
+smoke-compile-keep mk-smoke-stress mk-smoke-duplicate git-guard-safe git-guard-refuse spec-seq tree-clean"
 
 cleanup() {
   rm -f "$BROKEN_FILE" "$MAIN_SRC/StdSelfTestSmoke.scala" "$MAIN_SRC/StdSelfTestFail.scala" \
+        "$MAIN_SRC/StdSelfTestCompile.scala" "$MAIN_SRC/StdSelfTestStress.scala" \
         "$MAIN_SRC/StdSelfTestDup.scala"
 }
 trap cleanup EXIT
