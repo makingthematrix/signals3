@@ -11,11 +11,15 @@
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[1]}")/.." && pwd)"
 
 # Runs sbt (batch mode) with a safe timeout, strips the ANSI colors and the CR
-# characters, and never fails the pipeline on sbt's exit status alone -
-# the callers judge the result by the diagnostics in the output, not by the
+# characters, and never fails the pipeline on sbt's exit status alone - the
+# callers judge the result by the diagnostics in the output, not by the
 # exit code. Use grep -a on the results: sbt output can look binary to grep.
+# The -D flags normalize the output at the source: noformat kills the ANSI
+# painting (the sed below stays as a second line of defense), supershell kills
+# the interactive progress layer - both can corrupt piped output.
 sbt_out() {
-  timeout 280 sbt -batch "$@" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr '\r' '\n'
+  timeout 280 sbt -Dsbt.log.noformat=true -Dsbt.supershell=false -batch "$@" 2>&1 \
+    | sed 's/\x1b\[[0-9;]*m//g' | tr '\r' '\n'
   return 0
 }
 

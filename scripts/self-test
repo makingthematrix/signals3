@@ -67,13 +67,16 @@ class StdSelfTestBroken {
 	def t(a: io.github.makingthematrix.signals3.actors.ActorImpl[String, Int]): Unit = {
 		a.onBeatNoSuchMethod1(42)
 		a.onBeatNoSuchMethod2(43)
+		a.onBeatNoSuchMethod3(44)
 	}
 }
 EOF
   run scripts/check --dump /tmp/StdSelfTest.dump
   rc_is 1
   out_has "FAILED"
-  out_has "two errors found"
+  out_has "3 errors"     # counted from the diagnostic headers - the compiler's
+                         # own summary spells it out ("three errors found") and
+                         # used to be missed by the old prose-based counting
   out_has "StdSelfTestBroken.scala"
   [ -s /tmp/StdSelfTest.dump ] || CASE_FAIL+="--dump file empty"$'\n'
   rm -f "$BROKEN_FILE"

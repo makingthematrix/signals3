@@ -31,12 +31,15 @@ OUT="$(sbt_out "$TASK")"
 
 if printf '%s\n' "$OUT" | grep -aq "^\[error\]"; then STATUS="FAILED"; else STATUS="OK"; fi
 
-ERRORS=$(printf '%s\n' "$OUT" | grep -aoE "(one|two|[0-9]+) errors? found" | tail -1 || true)
-[ -z "$ERRORS" ] && ERRORS="0 errors"
-WARNINGS=$(printf '%s\n' "$OUT" | grep -aoE "(one|two|[0-9]+) warnings? found" | tail -1 || true)
-[ -z "$WARNINGS" ] && WARNINGS="0 warnings"
+# The counts come from the rendered compiler diagnostic headers - the same
+# '-- [Exxx] ... Error:/Warning: file:line:col' lines the tables below are
+# built from. The compiler's own summary line is NOT parsed: it spells the
+# numbers out ("one", "two", "three errors found"), which broke the counting
+# for three or more errors (see the check-broken self-test case).
+ERRN=$(printf '%s\n' "$OUT" | { grep -aoE '\-\- \[E[0-9]+\] [A-Za-z ]+Error:' || true; } | wc -l)
+WARNN=$(printf '%s\n' "$OUT" | { grep -aoE '\-\- \[E[0-9]+\] [A-Za-z ]+Warning:' || true; } | wc -l)
 
-echo "compile (main + test): $STATUS   |   $ERRORS, $WARNINGS"
+echo "compile (main + test): $STATUS   |   $ERRN errors, $WARNN warnings"
 
 # Error and warning diagnostics are kept apart: warnings in a broken build
 # distract from the errors, and in a green build the errors are gone anyway.
