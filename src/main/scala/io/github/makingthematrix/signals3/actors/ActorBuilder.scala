@@ -501,20 +501,20 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (val id: String,
     // relative run order - the actor also doesn't attach them in any particular order.
 	  val (validInits, invalidInits) = onInitIds.partition(Behaviors.isRegistered)
 	  if (invalidInits.nonEmpty) {
-		  println(s"Invalid onInit ids found when building Actor ${id}: $invalidInits")
+		  Logger.error(s"Invalid onInit ids found when building Actor ${id}: $invalidInits")
 	  }
     validInits.foreach(actor.onInit)
 
 	  if (pbehId.nonEmpty) {
 		  if (Behaviors.isRegistered(pbehId)) actor.setBehavior(pbehId)
 		  else {
-			  println(s"Invalid behavior id found when building Actor ${id}: $pbehId")
+			  Logger.error(s"Invalid behavior id found when building Actor ${id}: $pbehId")
 		  }
 	  }
 
 	  val (validBeats, invalidBeats) = onBeatIds.partition(Behaviors.isRegistered)
 	  if (invalidBeats.nonEmpty) {
-		  println(s"Invalid onBeat ids found when building Actor ${id}: $invalidBeats")
+		  Logger.error(s"Invalid onBeat ids found when building Actor ${id}: $invalidBeats")
 	  }
 	  validBeats.foreach(actor.onBeat)
 	  // the beat TFs are adapted with the built actor now - the functions close over it
@@ -522,19 +522,19 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (val id: String,
 
     val (validPauses, invalidPauses) = onPauseIds.partition(Behaviors.isRegistered)
 	  if (invalidPauses.nonEmpty) {
-		  println(s"Invalid onPause ids found when building Actor ${id}: $invalidPauses")
+		  Logger.error(s"Invalid onPause ids found when building Actor ${id}: $invalidPauses")
 	  }
 	  validPauses.foreach(actor.onPause)
 
 	  val (validUnpauses, invalidUnpauses) = onUnpauseIds.partition(Behaviors.isRegistered)
 	  if (invalidUnpauses.nonEmpty) {
-		  println(s"Invalid onUnpause ids found when building Actor ${id}: $invalidUnpauses")
+		  Logger.error(s"Invalid onUnpause ids found when building Actor ${id}: $invalidUnpauses")
 	  }
 	  validUnpauses.foreach(actor.onUnpause)
 
 	  val (validCloses, invalidCloses) = onCloseIds.partition(Behaviors.isRegistered)
 	  if (invalidCloses.nonEmpty) {
-		  println(s"Invalid onClose ids found when building Actor ${id}: $invalidCloses")
+		  Logger.error(s"Invalid onClose ids found when building Actor ${id}: $invalidCloses")
 	  }
 	  validCloses.foreach(actor.onClose)
 

@@ -2,7 +2,7 @@ package io.github.makingthematrix.signals3.generators
 
 import io.github.makingthematrix.signals3.Closeable.CloseableSignal
 import io.github.makingthematrix.signals3.priv.EventSource.NoAutowiring
-import io.github.makingthematrix.signals3.{Closeable, CloseableFuture, Initializable, RepeatableFuture, Signal}
+import io.github.makingthematrix.signals3.{Closeable, CloseableFuture, Initializable, Logger, RepeatableFuture, Signal}
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.FiniteDuration
@@ -40,7 +40,7 @@ abstract class GeneratorSignal[V] protected[signals3] (init: V, interval: Finite
   protected def onBeat(): Unit = if (!isInitialized) initialize()
 
 	onInit { () => beat }
-	onInitFailed { t => println(s"GeneratorStream initialization failed: ${t.getMessage}") }
+	onInitFailed { t => Logger.error(s"GeneratorSignal initialization failed: ${t.getMessage}") }
 
   /**
     * Calls `onBeat` immediately and resets the beat so that the next call to `onBeat` planned by the beat logic

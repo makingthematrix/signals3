@@ -6,7 +6,7 @@ import java.util.TimerTask
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.{ExecutionContext, Promise}
 import scala.concurrent.duration.FiniteDuration
-import scala.util.Try
+import scala.util.{Failure, Try}
 
 /** The `CloseableFuture[Unit]` returned by [[repeat]] and [[repeatVariant]]. It repeatedly executes the given
 	* `body` in intervals returned by the `interval` function, until it is closed.
@@ -30,7 +30,10 @@ final class RepeatableFuture(interval: () => FiniteDuration)(body: => Unit)(usin
 	private var task = sched(interval())
 
 	private def onRepeat(): Unit = if (!alreadyRunning.getAndSet(true)){
-		Try(body)
+		Try(body) match {
+			case Failure(exception) => Logger.error("RepeatableFuture.onRepeat, Exception thrown inside repeat", exception)
+			case _ =>
+		}
 		if (!isClosed && !isPaused) task = sched(interval())
 		alreadyRunning.set(false)
 	}

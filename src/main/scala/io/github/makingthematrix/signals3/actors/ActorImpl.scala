@@ -3,7 +3,7 @@ package io.github.makingthematrix.signals3.actors
 import io.github.makingthematrix.signals3.actors.Actor.*
 import io.github.makingthematrix.signals3.actors.HeartBeatStrategy.*
 import io.github.makingthematrix.signals3.generators.GeneratorStream
-import io.github.makingthematrix.signals3.{Behaviors, Closeable, CloseableFuture, CloseableSourceStream, Initializable, Pausable, SerialDispatchQueue, SourceStream, Stream}
+import io.github.makingthematrix.signals3.{Behaviors, Closeable, CloseableFuture, CloseableSourceStream, Initializable, Logger, Pausable, SerialDispatchQueue, SourceStream, Stream}
 import io.github.makingthematrix.signals3.Behaviors.*
 import io.github.makingthematrix.signals3.actors.SystemMsg.Done
 
@@ -106,12 +106,12 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	override protected[actors] def setBehavior(id: String): Unit = setBehavior(id, None)
 
 	protected def setBehavior(id: String, p: Option[Promise[SystemMsg]]): Unit =
-		if (currentBehavior.contains(id)) respond(p, Done)
+		if (currentBehavior.contains(id)) respondDone(p)
 		else Behaviors.getPBeh[Msg, State](id) match {
 			case Some(_) =>
 				behaviorStack.push(id)
-				respond(p, Done)
-			case _ => respond(p, invalidId(id))
+				respondDone(p)
+			case _ => respondInvalidId(p, id)
 		}
 
 	/**
@@ -123,7 +123,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 
 	protected def unwindBehavior(p: Option[Promise[SystemMsg]]): Unit = {
 		if (currentBehavior.nonEmpty) behaviorStack.pop()
-		respond(p, Done)
+		respondDone(p)
 	}
 
 	override def ask(msg: SystemMsg): CloseableFuture[SystemMsg] =
@@ -156,7 +156,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 			case Remote("", `id`)                                => msgStream ! (msg, None)
 			case Remote(sId, `id`) if system.exists(_.id == sId) => msgStream ! (msg, None)
 			case _ if system.nonEmpty                            => system.get.tell(msg, path)
-			case _ => // wrong path
+			case _ => Logger.error(s"ActorImpl.tell, wrong path: $path")
 		}
 	}
 
@@ -176,14 +176,38 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		}
 	}
 
-	inline final protected def respond(pOpt: Option[Promise[SystemMsg]], rsp: SystemMsg): Unit =
+	final protected def respond(pOpt: Option[Promise[SystemMsg]], rsp: SystemMsg): Unit = {
 		pOpt.foreach(p => Try(p.tryComplete(Success(rsp))))
+	}
 
-	inline final protected def respond(pOpt: Option[Promise[SystemMsg]], rsp: Future[SystemMsg]): Unit =
+	final protected def respond(pOpt: Option[Promise[SystemMsg]], rsp: Future[SystemMsg]): Unit = {
 		pOpt.foreach(_.completeWith(rsp))
+	}
 
 	inline final protected def respond(pOpt: Option[Promise[SystemMsg]], rsp: CloseableFuture[SystemMsg]): Unit =
 		respond(pOpt, rsp.future)
+		
+	inline final protected def respondDone(pOpt: Option[Promise[SystemMsg]]): Unit = respond(pOpt, Done)
+	
+	final protected def respondInvalidId(pOpt: Option[Promise[SystemMsg]], id: String): Unit = {
+		respond(pOpt, invalidId(id)); if (pOpt.isEmpty) Logger.error(s"Invalid ID: $id.")
+	}
+
+	final protected def respondUnhandledMsg(pOpt: Option[Promise[SystemMsg]], msg: String): Unit = {
+		respond(pOpt, unhandledMsg(msg)); if (pOpt.isEmpty) Logger.error(s"Unhandled msg: $msg")
+	}
+
+	final protected def respondActorIsClosed(pOpt: Option[Promise[SystemMsg]]): Unit = {
+		respond(pOpt, ActorIsClosed[SystemMsg]); if (pOpt.isEmpty) Logger.error(s"Actor is closed: $id.")
+	}
+
+	final protected def respondActorIsInit(pOpt: Option[Promise[SystemMsg]]): Unit = {
+		respond(pOpt, ActorIsInit[SystemMsg]);  if (pOpt.isEmpty) Logger.error(s"Actor is already initialized: $id.")
+	}
+
+	final protected def respondNoRefFoundForTags(pOpt: Option[Promise[SystemMsg]], tags: Set[ActorTag]): Unit = {
+		respond(pOpt, noRefFound(tags)); if (pOpt.isEmpty) Logger.error(s"No valid actor ref found for tags: $tags.")
+	}
 
 	// Processes system messages; should NOT be called directly - always from `processMessages`
 	private def processSystemMessages(): Unit = {
@@ -200,8 +224,8 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	private given SpawnT: TypeTest[SystemMsg, Spawn[State]] = trusted[SystemMsg, Spawn[State]]
 
 	protected def processSysEntry(msg: SysEntry): Unit = msg match {
-		case (Pause, p)              => pause(); respond(p, Done)
-		case (Unpause, p)            => unpause(); respond(p, Done)
+		case (Pause, p)              => pause(); respondDone(p)
+		case (Unpause, p)            => unpause(); respondDone(p)
 		case (Close, p)              => if (p.isEmpty) close() else respond(p, shutdown().map(_ => Done))
 		case (SetBehavior(pbehId), p) => setBehavior(pbehId, p)
 		case (UnwindBehavior, p)     => unwindBehavior(p)
@@ -212,47 +236,47 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		case (AddOnPause(behId), p)     => addOnPause(behId, p)
 		case (AddOnUnpause(behId), p)   => addOnUnpause(behId, p)
 		case (AddOnClose(behId), p)     => addOnClose(behId, p)
-		case (RemoveOnBeat(tbehId), p) => removeOnBeat(tbehId); respond(p, Done)
-		case (RemoveOnInit(behId), p)   => removeOnInit(behId); respond(p, Done)
-		case (RemoveOnPause(behId), p)  => removeOnPause(behId); respond(p, Done)
-		case (RemoveOnUnpause(behId), p) => removeOnUnpause(behId); respond(p, Done)
-		case (RemoveOnClose(behId), p)  => removeOnClose(behId); respond(p, Done)
-		case (ResetOnBeat, p)        => resetOnBeat(); respond(p, Done)
-		case (ResetOnInit, p)           => resetOnInit(); respond(p, Done)
-		case (ResetOnPause, p)          => resetOnPause(); respond(p, Done)
-		case (ResetOnUnpause, p)        => resetOnUnpause(); respond(p, Done)
-		case (ResetOnClose, p)          => resetOnClose(); respond(p, Done)
-		case (other, p)              => respond(p, unhandledMsg(other.toString))
+		case (RemoveOnBeat(tbehId), p) => removeOnBeat(tbehId); respondDone(p)
+		case (RemoveOnInit(behId), p)   => removeOnInit(behId); respondDone(p)
+		case (RemoveOnPause(behId), p)  => removeOnPause(behId); respondDone(p)
+		case (RemoveOnUnpause(behId), p) => removeOnUnpause(behId); respondDone(p)
+		case (RemoveOnClose(behId), p)  => removeOnClose(behId); respondDone(p)
+		case (ResetOnBeat, p)        => resetOnBeat(); respondDone(p)
+		case (ResetOnInit, p)           => resetOnInit(); respondDone(p)
+		case (ResetOnPause, p)          => resetOnPause(); respondDone(p)
+		case (ResetOnUnpause, p)        => resetOnUnpause(); respondDone(p)
+		case (ResetOnClose, p)          => resetOnClose(); respondDone(p)
+		case (other, p)              => respondUnhandledMsg(p, other.toString)
 	}
 
 	private def addOnBeat(tbehId: String, p: Option[Promise[SystemMsg]]): Unit = {
-		if (isClosed) respond(p, ActorIsClosed[SystemMsg])
-		else if (onBeat(tbehId)) respond(p, Done)
-		else respond(p, invalidId(tbehId))
+		if (isClosed) respondActorIsClosed(p)
+		else if (onBeat(tbehId)) respondDone(p)
+		else respondInvalidId(p, tbehId)
 	}
 
 	private def addOnInit(behId: String, p: Option[Promise[SystemMsg]]): Unit = {
-		if (isInitialized) respond(p, ActorIsInit[SystemMsg])
-		else if (onInit(behId)) respond(p, Done)
-		else respond(p, invalidId(behId))
+		if (isInitialized) respondActorIsInit(p)
+		else if (onInit(behId)) respondDone(p)
+		else respondInvalidId(p, behId)
 	}
 
 	private def addOnPause(behId: String, p: Option[Promise[SystemMsg]]): Unit = {
-		if (isClosed) respond(p, ActorIsClosed[SystemMsg])
-		else if (onPause(behId)) respond(p, Done)
-		else respond(p, invalidId(behId))
+		if (isClosed) respondActorIsClosed(p)
+		else if (onPause(behId)) respondDone(p)
+		else respondInvalidId(p, behId)
 	}
 
 	private def addOnUnpause(behId: String, p: Option[Promise[SystemMsg]]): Unit = {
-		if (isClosed) respond(p, ActorIsClosed[SystemMsg])
-		else if (onUnpause(behId)) respond(p, Done)
-		else respond(p, invalidId(behId))
+		if (isClosed) respondActorIsClosed(p)
+		else if (onUnpause(behId)) respondDone(p)
+		else respondInvalidId(p, behId)
 	}
 
 	private def addOnClose(behId: String, p: Option[Promise[SystemMsg]]): Unit = {
-		if (isClosed) respond(p, ActorIsClosed[SystemMsg])
-		else if (onClose(behId)) respond(p, Done)
-		else respond(p, invalidId(behId))
+		if (isClosed) respondActorIsClosed(p)
+		else if (onClose(behId)) respondDone(p)
+		else respondInvalidId(p, behId)
 	}
 
 	private def processMsgEntry(entry: MsgEntry)(using onMessage: PF[Msg, State]): Unit = {
@@ -261,25 +285,23 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 			if (isSerial) onMessage(msg, this)
 			else Await.result(Future { onMessage(msg, this) }, heartbeat.timeout)
 		}
-		pOpt.foreach(p => try {
+		pOpt.foreach(p =>
 			res match {
 				case Success(Some(rsp)) => p.tryComplete(Try(rsp))
 				case Success(None)      => p.tryComplete(FailToRespond[Msg])
 				case Failure(t)         => p.tryComplete(Failure(t))
 			}
-		} catch {
-			case _: IllegalStateException => // Promise already completed
-		})
+		)
 	}
 	
 	protected def removeChild(id: String, p: Option[Promise[SystemMsg]] = None): Unit =
 		if (children.contains(id)) {
 			children = children - id
-			respond(p, Done)
-		} else respond(p, invalidId(id))
+			respondDone(p)
+		} else respondInvalidId(p, id)
 
 	protected def spawn(data: SystemMsg.Spawn[State], p: Option[Promise[SystemMsg]] = None): Unit = {
-		if (children.contains(data.actorId)) respond(p, invalidId(data.actorId)) else {
+		if (children.contains(data.actorId)) respondInvalidId(p, data.actorId) else {
 			val b1 = ActorBuilder[Msg, State](data.state.getOrElse(this.state))
 				.withIdIf(data.actorId.nonEmpty, data.actorId)
 				.withHeartbeat(data.heartbeat.getOrElse(this.heartbeat))
@@ -312,15 +334,17 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	// Every message is handled by the current behavior - the top of the behavior stack. An actor with
 	// no current behavior - empty stack, or an id no longer registered in Behaviors - is dormant: its
 	// incoming messages stay in the queue until a behavior is available to process them.
-	private def processRegularMessages(): Unit = currentBehavior.foreach { pbehId =>
-		val pf = Behaviors.getPBeh[Msg, State](pbehId).map(_.pf)
-		if (pf.isEmpty) {
-			println(s"The partial behavior $pbehId was unregistered but not removed from the registry stack of the actor $id.")
-		} else pf.foreach { onMessage =>
-			val entries = flushMsgEntries()
-			while (!isPaused && !isClosed && entries.nonEmpty) processMsgEntry(entries.dequeue())(using onMessage)
+	private def processRegularMessages(): Unit =
+		currentBehavior.foreach { pbehId =>
+			val pf = Behaviors.getPBeh[Msg, State](pbehId).map(_.pf)
+			if (pf.isEmpty) {
+				Logger.error(s"The partial behavior $pbehId was unregistered but not removed from the registry stack of the actor $id.")
+				unwindBehavior()
+			} else pf.foreach { onMessage =>
+				val entries = flushMsgEntries()
+				while (!isPaused && !isClosed && entries.nonEmpty) processMsgEntry(entries.dequeue())(using onMessage)
+			}
 		}
-	}
 
 	onInit { () => 
 		beat.foreach { _ =>
@@ -331,12 +355,12 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	}
 
 	onInitFailed { t =>
-		println(s"Failed to initialize actor $id: ${t.getMessage}")
+		Logger.error(s"Failed to initialize actor $id: ${t.getMessage}")
 		close()
 	}
 
-	onPauseFailed { t => println(s"Failed to pause actor $id: ${t.getMessage}") }
-	onCloseFailed { t =>  println(s"Failed to close actor $id: ${t.getMessage}") }
+	onPauseFailed { t => Logger.error(s"Failed to pause actor $id: ${t.getMessage}") }
+	onCloseFailed { t =>  Logger.error(s"Failed to close actor $id: ${t.getMessage}") }
 
 	override def initialize(): Boolean = if (!initialized.getAndSet(true)) {
 		if (runOnInit(this)) true else {

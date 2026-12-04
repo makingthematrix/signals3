@@ -1,6 +1,6 @@
 package io.github.makingthematrix.signals3.priv
 
-import io.github.makingthematrix.signals3.Behaviors
+import io.github.makingthematrix.signals3.{Behaviors, Logger}
 import io.github.makingthematrix.signals3.Behaviors.TF
 import io.github.makingthematrix.signals3.actors.MutableActor
 
@@ -165,7 +165,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 			behs.asScala.foreach { id => 
 				val beh = Behaviors.getBeh(id)
 				if (beh.isDefined) beh.foreach(_.f()) else {
-					println(s"Behavior $id was unregistered but not removed from the registry $name.")
+					Logger.error(s"Behavior $id was unregistered but not removed from the registry $name.")
 					remove(id)
 				}
 			}
@@ -188,7 +188,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 				else {
 					val beh = Behaviors.getBeh(id)
 					if (beh.isDefined) beh.foreach(_.f()) else {
-						println(s"Behavior $id was either wrong-typed or unregistered but not removed from the registry $name of the actor ${actor.id}.")
+						Logger.error(s"Behavior $id was either wrong-typed or unregistered but not removed from the registry $name of the actor ${actor.id}.")
 						remove(id)
 					}
 				}
@@ -212,11 +212,11 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		val failOpt = Behaviors.getFail(id)
 		if (failOpt.isDefined) failOpt.foreach { fail =>
 			try fail.f(t) catch {
-				case NonFatal(t2) => println(s"$name failure handler with id $id failed: $t2")
+				case NonFatal(t2) => Logger.error(s"$name failure handler with id $id failed", t2)
 				case t2           => throw t2
 			}
 		} else {
-			println(s"Fail $id was unregistered but not removed from the registry $name.")
+			Logger.error(s"Fail $id was unregistered but not removed from the registry $name.")
 			remove(id)
 		}
 	}

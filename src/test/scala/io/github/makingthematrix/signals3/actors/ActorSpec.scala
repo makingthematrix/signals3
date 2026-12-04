@@ -1,7 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.Utils.*
-import io.github.makingthematrix.signals3.{Behaviors, Closeable, CloseableFuture, EventContext, Signal, SourceSignal, SourceStream, Stream, Threading}
+import io.github.makingthematrix.signals3.{Behaviors, Closeable, CloseableFuture, EventContext, Logger, Signal, SourceSignal, SourceStream, Stream, Threading}
 import munit.FunSuite
 import io.github.makingthematrix.signals3.Behaviors.*
 import io.github.makingthematrix.signals3.actors.SystemMsg.*
@@ -865,6 +865,19 @@ class ActorSpec extends FunSuite{
 	}
 
 	test("a close behavior whose id is no longer registered at close time is reported (MEDIUM 3)") {
+		 class TestLogger extends Logger {
+			private val sb = StringBuilder()
+			override def debug(msg: String): Unit = sb.append(s"DEBUG $msg")
+			override def info(msg: String): Unit = sb.append(s"INFO $msg")
+			override def warn(msg: String): Unit = sb.append(s"WARN $msg")
+			override def error(msg: String): Unit = sb.append(s"ERROR $msg")
+			override def error(msg: String, throwable: Throwable): Unit = sb.append(s"ERROR $msg: ${throwable.getMessage}")
+
+			def result(): String = sb.result()
+		}
+
+		val logger = TestLogger()
+		Logger.set(logger)
 		// MEDIUM 3 from BehaviorsRegistry.md: a stale id in a lifecycle set is a silent no-op today -
 		// the event runs as if the behavior never existed, and nothing the user can observe says otherwise.
 		// This test demands a report of the skipped id, so it FAILS while the bug is present.
@@ -874,23 +887,17 @@ class ActorSpec extends FunSuite{
 		expectSuccessCF(actor ? SystemMsg.AddOnClose("spec-stale-close-m3"), Done)
 		assert(Behaviors.unregister("spec-stale-close-m3")) // the id goes stale after it was attached
 
-		val captured = new java.io.ByteArrayOutputStream()
-		// The library reports through println, which goes through scala.Console - sbt redirects it,
-		// so swapping System.out captures nothing. The synchronous `close()` runs the close behaviors
-		// on this thread, so the thread-local Console redirection of `withOut`/`withErr` sees the report.
-		scala.Console.withOut(new java.io.PrintStream(captured, true, java.nio.charset.StandardCharsets.UTF_8)) {
-			scala.Console.withErr(new java.io.PrintStream(captured, true, java.nio.charset.StandardCharsets.UTF_8)) {
-				actor.close()
-			}
-		}
+		actor.close()
+
 		waitFor(actor.isClosedSignal, true)
 		// the close itself must still succeed, and the stale behavior must not run -
 		// the demanded remedy is a report, not a failed event
 		assert(!closed)
-		val reported = captured.toString(java.nio.charset.StandardCharsets.UTF_8).contains("spec-stale-close-m3")
+		val reported = logger.result().contains("spec-stale-close-m3")
 		assert(reported,
 			"the close event silently skipped a behavior whose id is no longer registered in Behaviors - " +
 			"this must be reported somewhere the user can see")
+		Logger.reset()
 	}
 
 	// ==================== Spawn and onBeat ====================
