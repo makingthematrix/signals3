@@ -73,17 +73,17 @@ class ConversionActorSpec extends FunSuite {
 		Behaviors.reset()
 	}
 
-  private def newActor[Msg: ClassTag](sys: ActorSystem[Msg, Int], id: String, behaviors: (String, PF[Msg, Int])*): Actor[Msg, Int] & Closeable = {
+  private def newActor[Msg: ClassTag](sys: ActorSystem[Msg], id: String, behaviors: (String, PF[Msg, Int])*): Actor[Msg, Int] & Closeable = {
     behaviors.foreach(beh => assert(Behaviors.registerPBeh(beh)))
 	  ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviors.map(_._1).last).build()
   }
 
-	private def newActorWithBehavior[Msg : ClassTag](sys: ActorSystem[Msg, Int], id: String, behaviorId: String): Actor[Msg, Int] & Closeable = {
+	private def newActorWithBehavior[Msg : ClassTag](sys: ActorSystem[Msg], id: String, behaviorId: String): Actor[Msg, Int] & Closeable = {
 		ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviorId).build()
 	}
 
   /** Two actor systems with different message types: B is registered on A through a conversion bridge. */
-  private def convertedBridge(): (ActorSystem[MsgA, Int], ActorSystem[MsgB, Int]) = {
+  private def convertedBridge(): (ActorSystem[MsgA], ActorSystem[MsgB]) = {
     val a = newSystem[MsgA]("A")
     val b = newSystem[MsgB]("B")
     awaitCF(a ? RegisterSystem(ConversionRemoteSystem[MsgA, MsgB](b.toRemote)))

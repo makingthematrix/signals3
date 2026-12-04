@@ -5,7 +5,7 @@ import io.github.makingthematrix.signals3.actors.HeartBeatStrategy.*
 import io.github.makingthematrix.signals3.generators.GeneratorStream
 import io.github.makingthematrix.signals3.{Behaviors, Closeable, CloseableFuture, CloseableSourceStream, Initializable, Logger, Pausable, SerialDispatchQueue, SourceStream, Stream}
 import io.github.makingthematrix.signals3.Behaviors.*
-import io.github.makingthematrix.signals3.actors.SystemMsg.Done
+import io.github.makingthematrix.signals3.actors.SystemMsg.{Done, Ref}
 
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.Conversion.into
@@ -29,7 +29,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
                                             protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
                                             override val tags: Set[ActorTag] = Set.empty,
                                             override val parent: Option[ActorRef[Msg]] = None,
-                                            override val system: Option[ActorSystem[Msg, ?]] = None
+                                            override val system: Option[ActorSystem[Msg]] = None
                                            )(using ec: ExecutionContext)
 	extends MutableActor[Msg, State] with Closeable with Pausable with Initializable {
 	import ActorImpl.*
@@ -193,6 +193,10 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		respond(pOpt, invalidId(id)); if (pOpt.isEmpty) Logger.error(s"Invalid ID: $id.")
 	}
 
+	final protected def respondInvalidState[S](pOpt: Option[Promise[SystemMsg]], id: String, state: Option[S]): Unit = {
+		respond(pOpt, invalidState(id, state)); if (pOpt.isEmpty) Logger.error(s"Invalid state: $id, $state")
+	}
+
 	final protected def respondUnhandledMsg(pOpt: Option[Promise[SystemMsg]], msg: String): Unit = {
 		respond(pOpt, unhandledMsg(msg)); if (pOpt.isEmpty) Logger.error(s"Unhandled msg: $msg")
 	}
@@ -209,6 +213,12 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		respond(pOpt, noRefFound(tags)); if (pOpt.isEmpty) Logger.error(s"No valid actor ref found for tags: $tags.")
 	}
 
+	private def registerAsChild(ref: ActorRef[Msg], p: Option[Promise[SystemMsg]]): Unit =
+		if (!children.contains(ref.id)) {
+			children += (ref.id -> ref)
+			respond(p, Ref(ref))
+		} else respondInvalidId(p, ref.id)
+
 	// Processes system messages; should NOT be called directly - always from `processMessages`
 	private def processSystemMessages(): Unit = {
 		val entries = flushSystemEntries()
@@ -217,11 +227,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 
 	import SystemMsg.*
 
-	// The type arguments of `SystemMsg` cases like `Spawn[State]` are erased at runtime,
-	// so instead of unchecked type patterns - which the compiler reports as warnings - these cases are matched
-	// through trusted `TypeTest` instances created by `SystemMsg.trusted`. Each test verifies only the runtime
-	// class of the message and takes the type arguments on trust - see `SystemMsg.trusted` for the details.
-	private given SpawnT: TypeTest[SystemMsg, Spawn[State]] = trusted[SystemMsg, Spawn[State]]
+	protected given RegisterAsChildT: TypeTest[SystemMsg, RegisterAsChild[Msg]] = trusted[SystemMsg, RegisterAsChild[Msg]]
 
 	protected def processSysEntry(msg: SysEntry): Unit = msg match {
 		case (Pause, p)              => pause(); respondDone(p)
@@ -229,8 +235,9 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		case (Close, p)              => if (p.isEmpty) close() else respond(p, shutdown().map(_ => Done))
 		case (SetBehavior(pbehId), p) => setBehavior(pbehId, p)
 		case (UnwindBehavior, p)     => unwindBehavior(p)
-		case (SpawnT(data), p)       => spawn(data, p)
+		case (data: Spawn, p)       => spawn(data, p)
 		case (ActorClosed(id), p)    => removeChild(id, p)
+		case (Unregister(id), p)        => removeChild(id, p)
 		case (AddOnBeat(tbehId), p)  => addOnBeat(tbehId, p)
 		case (AddOnInit(behId), p)       => addOnInit(behId, p)
 		case (AddOnPause(behId), p)     => addOnPause(behId, p)
@@ -246,6 +253,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		case (ResetOnPause, p)          => resetOnPause(); respondDone(p)
 		case (ResetOnUnpause, p)        => resetOnUnpause(); respondDone(p)
 		case (ResetOnClose, p)          => resetOnClose(); respondDone(p)
+		case (RegisterAsChildT(reg), p) => registerAsChild(reg.actor, p)
 		case (other, p)              => respondUnhandledMsg(p, other.toString)
 	}
 
@@ -300,9 +308,9 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 			respondDone(p)
 		} else respondInvalidId(p, id)
 
-	protected def spawn(data: SystemMsg.Spawn[State], p: Option[Promise[SystemMsg]] = None): Unit = {
+	protected def spawn(data: SystemMsg.Spawn, p: Option[Promise[SystemMsg]]): Unit = {
 		if (children.contains(data.actorId)) respondInvalidId(p, data.actorId) else {
-			val b1 = ActorBuilder[Msg, State](data.state.getOrElse(this.state))
+			val b1 = ActorBuilder[Msg, State](this.state)
 				.withIdIf(data.actorId.nonEmpty, data.actorId)
 				.withHeartbeat(data.heartbeat.getOrElse(this.heartbeat))
 				.withTags(tags + ActorTag.Child)
@@ -322,7 +330,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 			}
 			val child = LocalActorRef(b4.build())
 			children = children + (child.id -> child)
-			respond(p, NewChild(child))
+			respond(p, Ref(child))
 		}
 	}
 
@@ -351,7 +359,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 			processMessages()
 			if (!isPaused) runOnBeat()
 		}
-		system.foreach(_.tell(Register(this, tags)))
+		system.foreach(_.tell(Register(LocalActorRef(this), tags)))
 	}
 
 	onInitFailed { t =>

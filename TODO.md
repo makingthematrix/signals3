@@ -3,6 +3,8 @@
 ## Open
 
 ### To do
+- [ ] Simplify ActorSystem and maybe unite it with ActorRef
+- [ ] Make it easier to create children who use different type of messages
 - [ ] LogActor as a special subclass of ActorImpl
 - [ ] When an actor receives a reference of LogActor, it starts to gather logging and debugging data (not before)
 - [ ] PersistenceActor as a special subclass of ActorImpl

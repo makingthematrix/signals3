@@ -41,7 +41,8 @@ import scala.reflect.ClassTag
   * @tparam Msg   The type of incoming messages the actor will process
   * @tparam State The type of internal state maintained by the actor
   */
-final class ActorBuilder[Msg : ClassTag, State : ClassTag] (val id: String,
+final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
+	                                    val id: String,
                                       val state: State,
                                       val pbehId: String = "",
                                       val heartbeat: HeartBeatStrategy = defBeat,
@@ -51,7 +52,7 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (val id: String,
                                       val tags: Set[ActorTag] = Set.empty,
                                       val onBeatIds: Set[String] = Set.empty,
                                       val parent: Option[ActorRef[Msg]] = None,
-                                      val system: Option[ActorSystem[Msg, ?]] = None,
+                                      val system: Option[ActorSystem[Msg]] = None,
                                       val onPauseIds: Set[String] = Set.empty,
                                       val onUnpauseIds: Set[String] = Set.empty,
                                       val onCloseIds: Set[String] = Set.empty,
@@ -70,7 +71,7 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (val id: String,
                    tags: Set[ActorTag] = tags,
                    onBeatIds: Set[String] = onBeatIds,
                    parent: Option[ActorRef[Msg]] = parent,
-                   system: Option[ActorSystem[Msg, ?]] = system,
+                   system: Option[ActorSystem[Msg]] = system,
                    onPauseIds: Set[String] = onPauseIds,
                    onUnpauseIds: Set[String] = onUnpauseIds,
                    onCloseIds: Set[String] = onCloseIds,
@@ -459,7 +460,7 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (val id: String,
 
   inline def withNoBeatIf(p: => Boolean): ActorBuilder[Msg, State] = if (p) withNoBeat() else this
 
-  inline def withParent(parent: Actor[Msg, State]): ActorBuilder[Msg, State] =
+  inline def withParent(parent: Actor[Msg, ?]): ActorBuilder[Msg, State] =
     withParent(LocalActorRef[Msg](parent))
 
   inline def withParent(parent: ActorRef[Msg]): ActorBuilder[Msg, State] = copy(parent = Some(parent))
@@ -475,12 +476,12 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (val id: String,
   inline def withNoParentIf(p: => Boolean): ActorBuilder[Msg, State] =
     if (p) withNoParent() else this
 
-  inline def withSystem(system: ActorSystem[Msg, ?]): ActorBuilder[Msg, State] = copy(system = Some(system))
+  inline def withSystem(system: ActorSystem[Msg]): ActorBuilder[Msg, State] = copy(system = Some(system))
 
-  inline def withSystemIf(p: => Boolean, system: => ActorSystem[Msg, ?]): ActorBuilder[Msg, State] =
+  inline def withSystemIf(p: => Boolean, system: => ActorSystem[Msg]): ActorBuilder[Msg, State] =
     if (p) withSystem(system) else this
 
-  inline def withSystemIf(p: => Boolean, system: => ActorSystem[Msg, ?], orElse: => ActorSystem[Msg, ?]): ActorBuilder[Msg, State] =
+  inline def withSystemIf(p: => Boolean, system: => ActorSystem[Msg], orElse: => ActorSystem[Msg]): ActorBuilder[Msg, State] =
     withSystem(if (p) system else orElse)
 
   inline def withNoSystem(): ActorBuilder[Msg, State] = copy(system = None)
@@ -558,4 +559,16 @@ object ActorBuilder {
   def apply[Msg : ClassTag, State : ClassTag](id: String, state: State): ActorBuilder[Msg, State] = new ActorBuilder(id = id, state = state)
   inline def apply[Msg : ClassTag, State : ClassTag](state: State): ActorBuilder[Msg, State] = apply(id = IdGenerator.generate(), state = state)
   inline def apply[Msg : ClassTag](): ActorBuilder[Msg, Unit] = ActorBuilder[Msg, Unit](state = ())
+
+	def apply[Msg : ClassTag, State : ClassTag](state: State, spawn: SystemMsg.Spawn): ActorBuilder[Msg, State] = {
+		ActorBuilder[Msg, State](spawn.actorId, state)
+			.setBehaviorIf(spawn.behavior.nonEmpty, spawn.behavior)
+			.withHeartbeatIf(spawn.heartbeat.nonEmpty, spawn.heartbeat.get)
+			.addOnInitsIf(spawn.onInit.nonEmpty, spawn.onInit)
+			.addOnBeatsIf(spawn.onBeat.nonEmpty, spawn.onBeat)
+			.addOnPausesIf(spawn.onPause.nonEmpty, spawn.onPause)
+			.addOnUnpausesIf(spawn.onUnpause.nonEmpty, spawn.onUnpause)
+			.addOnClosesIf(spawn.onClose.nonEmpty, spawn.onClose)
+			.withSerialDispatchIf(spawn.useSerialDispatch)
+	}
 }

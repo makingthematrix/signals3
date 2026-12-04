@@ -55,9 +55,7 @@ class ActorSystemRemoteSpec extends FunSuite {
     val sys = newSystem[String]("sys")
     val received = SourceSignal(0)
     val behavior: PF[String, Int] = { case (msg, _) => received.mutate(_ + 1); Some(s"C: $msg") }
-
-    Behaviors.registerPBeh("default" -> behavior)
-    val child = spawn(sys)(Spawn(actorId = "c", behavior = "default"))
+    val child = newActor(sys, "c", behavior)
     resultCF(sys ? AskForRef("c")) match {
       case Ref(ref) =>
         ref.asInstanceOf[ActorRef[String]] ! "42"
@@ -130,8 +128,7 @@ class ActorSystemRemoteSpec extends FunSuite {
   test("a child spawned on the peer is immediately discoverable via cross-system AskForRef") {
     val (a, b) = crossRegistered()
     val behavior: PF[String, Int] = { case (msg, _) => Some(s"B: $msg") }
-    Behaviors.registerPBeh("default" -> behavior)
-    val child = spawn(b)(Spawn(actorId = "spawned", behavior = "default"))
+    val child = newActor(b, "spawned", behavior)
     resultCF(a ? AskForRef("spawned", "B")) match {
       case Ref(ref) => expectSuccessCF(ref.asInstanceOf[ActorRef[String]] ? "1", "B: 1")
       case other    => fail(s"Unexpected AskForRef response: $other")
@@ -300,7 +297,7 @@ class ActorSystemRemoteSpec extends FunSuite {
   test("a grandchild spawned on the peer is discoverable through the cross-system registry") {
     val (a, b) = crossRegistered()
     val behavior: PF[String, Int] = { case (msg, _) => Some(s"G:$msg") }
-    val child = spawn(b)(Spawn(actorId = "kid"))
+    val child = newActor(b, "kid")
     Behaviors.registerPBeh("default" -> behavior)
     val grandchild = spawn(child)(Spawn(actorId = "grandkid", behavior = "default"))
     // no awaitRef here: the lookup must queue behind the pending Register

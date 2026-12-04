@@ -127,7 +127,7 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 	/**
 		* Returns the actor system that this actor belongs to, if any.
 		*/
-	def system: Option[ActorSystem[Msg, ?]]
+	def system: Option[ActorSystem[Msg]]
 	
 	val tags: Set[ActorTag] = Set.empty
 }
@@ -180,8 +180,22 @@ object Actor {
 		*/
 	inline def invalidId[Msg](id: String)(using ExecutionContext): CloseableFuture[Msg] =
 		CloseableFuture.failed(InvalidIdException(id))
+
+	/**
+		* A special type of failure indicating that the actor ID is invalid
+		*/
+	final case class InvalidStateException[State](actorId: String, state: Option[State]) 
+		extends IllegalStateException(s"Actor $actorId, invalid state: $state")
+
+	/**
+		* A special type of response, indicating that the actor entered an invalid state or no state / invalid state was 
+		* assigned to it.
+		*
+		* @return a failed `CloseableFuture` with an `InvalidStateException`.
+		*/
+	inline def invalidState[Msg, State](id: String, state: Option[State])(using ExecutionContext): CloseableFuture[Msg] =
+		CloseableFuture.failed(InvalidStateException(id, state))
 	
-		
 	/**
 		* A special type of failure indicating that an unhandled message was received.
 		*/

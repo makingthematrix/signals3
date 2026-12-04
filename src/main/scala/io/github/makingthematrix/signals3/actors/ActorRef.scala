@@ -22,8 +22,7 @@ trait ActorRef[Msg] {
 }
 
 // Local actor reference - direct to Actor instance
-final class LocalActorRef[Msg] private[actors] (private val actor: Actor[Msg, ?])
-	extends ActorRef[Msg] {
+class LocalActorRef[Msg] private[actors] (private val actor: Actor[Msg, ?]) extends ActorRef[Msg] {
 	override def ask(msg: SystemMsg): CloseableFuture[SystemMsg] = actor.ask(msg)
 	override def tell(msg: SystemMsg): Unit = actor.tell(msg)
 	
@@ -40,9 +39,7 @@ object LocalActorRef {
 }
 
 // Remote actor reference - proxies to remote actor
-final class RemoteActorRef[Msg] private[actors](val path: ActorPath.Remote,
-                                                private val system: RemoteSystem[Msg])
-	extends ActorRef[Msg]{
+class RemoteActorRef[Msg] private[actors](val path: ActorPath.Remote, private val system: RemoteSystem[Msg]) extends ActorRef[Msg]{
 	override def ask(msg: SystemMsg): CloseableFuture[SystemMsg] = system.ask(msg, path)
 	override def tell(msg: SystemMsg): Unit = system.tell(msg, path)
 	

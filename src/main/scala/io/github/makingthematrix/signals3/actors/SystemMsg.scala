@@ -43,7 +43,7 @@ import scala.reflect.{ClassTag, TypeTest}
 	* - `Requeue(actorId, msg, tryNumber)` - requeues a message so it will be processed again
 	*/
 enum SystemMsg {
-	case Pause, Unpause, Close, Done, InvalidId
+	case Pause, Unpause, Close, Done, InvalidId, InvalidState
 	case SetBehavior(pbehId: String)
 	case UnwindBehavior
 	case AddOnBeat(tbehId: String)
@@ -61,21 +61,20 @@ enum SystemMsg {
 	case ResetOnPause
 	case ResetOnUnpause
 	case ResetOnClose
-	case Spawn[State](actorId: String = "",
-	                       state: Option[State] = None,
-	                       behavior: String = "",
-	                       heartbeat: Option[HeartBeatStrategy] = None,
-	                       onInit: Set[String] = Set.empty,
-	                       onBeat: Set[String] = Set.empty,
-	                       onPause: Set[String] = Set.empty,
-	                       onUnpause: Set[String] = Set.empty,
-	                       onClose: Set[String] = Set.empty,
-	                       useSerialDispatch: Boolean = false,
-	                       executionContext: Option[ExecutionContext] = None
-	                      )
-	case NewChild[Msg](child: ActorRef[Msg])
+	case Spawn(actorId: String = "",
+	           behavior: String = "",
+	           heartbeat: Option[HeartBeatStrategy] = None,
+	           onInit: Set[String] = Set.empty,
+	           onBeat: Set[String] = Set.empty,
+	           onPause: Set[String] = Set.empty,
+	           onUnpause: Set[String] = Set.empty,
+	           onClose: Set[String] = Set.empty,
+	           useSerialDispatch: Boolean = false,
+	           executionContext: Option[ExecutionContext] = None
+	          )
 	case ActorClosed(actorId: String)
-	case Register[Msg, State](actor: Actor[Msg, ?], tags: Set[ActorTag] = Set.empty)
+	case Register[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty, asChild: Boolean = false)
+	case RegisterAsChild[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty)
 	case Unregister(actorId: String)
 	case AskForRef(actorId: String = "", systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case AskForRefAsync[Msg](sender: Actor[Msg, ?], actorId: String = "", systemId: String = "", tags: Set[ActorTag] = Set.empty)

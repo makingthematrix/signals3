@@ -23,8 +23,7 @@ trait RemoteSystem[Msg] {
 	inline def !(msg: SystemMsg): Unit = tell(msg)
 }
 
-final class ConversionRemoteSystem[Msg, Rsp](system: RemoteSystem[Rsp])
-                                            (using cMsg: Conversion[Msg, Rsp], cRsp: Conversion[Rsp, Msg])
+class ConversionRemoteSystem[Msg, Rsp](system: RemoteSystem[Rsp])(using cMsg: Conversion[Msg, Rsp], cRsp: Conversion[Rsp, Msg])
 	extends RemoteSystem[Msg] {
 	override val id: String = system.id
 

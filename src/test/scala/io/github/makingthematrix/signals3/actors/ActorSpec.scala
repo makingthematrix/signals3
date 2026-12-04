@@ -199,8 +199,8 @@ class ActorSpec extends FunSuite{
 	test("Spawn with a custom heartbeat strategy") {
 		val beats = Signal(0)
 		val parent = create[Unit, Int](0, { case _ => None })
-		val child = spawn[Unit, Int](parent) {
-			SystemMsg.Spawn(actorId = "custom-beat-child", state = Some(0),
+		val child = spawn[Unit](parent) {
+			SystemMsg.Spawn(actorId = "custom-beat-child",
 				heartbeat = Some(HeartBeatStrategy.CustomLinear(() => 20.millis)),
 				onBeat = Set(Behaviors.registerTF[Unit, Int] { _ => beats.mutate(_ + 1) }))
 		}
@@ -905,8 +905,8 @@ class ActorSpec extends FunSuite{
 	test("Spawn with onBeat creates a child that calls the callback") {
 		val beats = Signal(0)
 		val parent = create[Unit, Int](0, { case _ => None })
-		val child = spawn[Unit, Int](parent) {
-			SystemMsg.Spawn(actorId = "beating-child", state = Some(0),
+		val child = spawn[Unit](parent) {
+			SystemMsg.Spawn(actorId = "beating-child",
 				heartbeat = Some(HeartBeatStrategy.Linear(20L.millis)),
 				onBeat = Set(Behaviors.registerTF[Unit, Int] { _ => beats.mutate(_ + 1) }))
 		}
@@ -918,8 +918,8 @@ class ActorSpec extends FunSuite{
 	test("Spawn without onBeat; the child can get one later via AddOnBeat") {
 		val beats = Signal(0)
 		val parent = create[Unit, Int](0, { case _ => None })
-		val child = spawn[Unit, Int](parent) {
-			SystemMsg.Spawn(actorId = "boring-child", state = Some(0))
+		val child = spawn[Unit](parent) {
+			SystemMsg.Spawn(actorId = "boring-child")
 		}
 		val cf = child ? AddOnBeat(Behaviors.registerTF[Unit, Int] { _ => beats.mutate(_ + 1) })
 		assertEquals(resultCF(cf), Done)
@@ -935,8 +935,8 @@ class ActorSpec extends FunSuite{
 			.withLinearHeartbeat(20L)
 			.addOnBeatTF { a => beatenIds.mutate(_ + a.id) }
 			.build()
-		val child = spawn[Unit, Int](parent) {
-			SystemMsg.Spawn(actorId = "child-no-onbeat", state = Some(0))
+		val child = spawn[Unit](parent) {
+			SystemMsg.Spawn(actorId = "child-no-onbeat")
 		}
 		assert(waitFor(beatenIds.map(_.nonEmpty), true))
 		Thread.sleep(300L) // at 20ms beats an inherited callback would have fired multiple times
