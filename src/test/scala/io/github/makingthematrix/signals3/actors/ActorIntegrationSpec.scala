@@ -121,8 +121,8 @@ class ActorIntegrationSpec extends FunSuite {
   test("Spawn with a duplicate explicit id is rejected with InvalidId") {
     val parent = create[String] { case (msg, _) => Some(s"P: $msg") }
     val first = spawn(parent)(Spawn(actorId = "dup"))
-    expectFailureCF(parent ? Spawn(actorId = "dup"), InvalidIdException("dup"))
     expectSuccessCF(first ? "1", "P: 1")
+    expectFailureCF(parent ? Spawn(actorId = "dup"), InvalidIdException("dup"))
     close(first)
     close(parent)
   }

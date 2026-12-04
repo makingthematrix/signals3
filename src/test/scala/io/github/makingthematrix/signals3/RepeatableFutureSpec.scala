@@ -209,4 +209,28 @@ class RepeatableFutureSpec extends munit.FunSuite {
     cf.close()
     assert(cf.isClosed)
   }
+
+  test("a throwing body is reported and does not kill the schedule") {
+    val logger = new io.github.makingthematrix.signals3.actors.Utils.CapturingLogger()
+    Logger.set(logger)
+    val ranAfterFailure = new CountDownLatch(3)
+    var failedOnce = false
+    val cf = CloseableFuture.repeat(HeartBeatMs) {
+      if (!failedOnce) {
+        failedOnce = true
+        throw new RuntimeException("boom on the first beat")
+      }
+      ranAfterFailure.countDown()
+    }
+
+    // the failing beat is reported once and the repetitions continue
+    assert(await(ranAfterFailure), "the repeat should keep ticking after a failing beat")
+    assertEquals(logger.all.count(m => m.startsWith("ERROR") && m.contains("boom on the first beat")), 1,
+      "the failing beat should be reported exactly once")
+
+    Thread.sleep(20L) // let the last beat finish rescheduling itself before closing
+    cf.close()
+    assert(cf.isClosed)
+    Logger.reset()
+  }
 }

@@ -261,12 +261,50 @@ class ActorSpec extends FunSuite{
 		Behaviors.registerPBeh("unwind_outer" -> outer)
 		val actor = ActorBuilder[String]().setBehavior("unwind_outer").build()
 
-		// unwinding the only behavior leaves the empty-id sentinel - an actor with no current behavior
+		// unwinding the only behavior empties the stack - the actor is dormant
 		expectSuccessCF(actor ? UnwindBehavior, Done)
 		assert(tryResultCF(actor ? "1").isFailure, "a message should not be handled with no current behavior")
 
-		// unwinding the sentinel itself is a silent no-op
+		// unwinding the empty stack itself is a silent no-op
 		expectSuccessCF(actor ? UnwindBehavior, Done)
+
+		close(actor)
+	}
+
+	test("an actor without a behavior buffers messages until one is set") {
+		val actor = ActorBuilder[String, Int](0).build()
+
+		// the ask stays pending - a dormant actor buffers its messages, it has no behavior to fail with
+		val cf = actor.ask("hello")
+		Thread.sleep(200)
+		assert(!cf.isCompleted, "the ask should stay pending while the actor has no behavior")
+
+		// once a behavior is set, the buffered message is processed by it (system messages go first)
+		Behaviors.registerPBeh("dormant-spec-pbeh" -> ({ case (m, _) => Some("got:" + m) }: PF[String, Int]))
+		expectSuccessCF(actor ? SetBehavior("dormant-spec-pbeh"), Done)
+		assertEquals(resultCF(cf), "got:hello")
+
+		close(actor)
+	}
+
+	test("a message arriving after the current behavior was unregistered is handled by the previous behavior") {
+		val logger = CapturingLogger()
+		Logger.set(logger)
+		val actor = ActorBuilder[String, Int](0)
+			.setBehaviorPF { case (m, _) => Some(s"Outer:$m") }
+			.build()
+		val inner: PF[String, Int] = { case (m, _) => Some(s"Inner:$m") }
+		Behaviors.registerPBeh("dead-inner-spec" -> inner)
+		expectSuccessCF(actor ? SetBehavior("dead-inner-spec"), Done)
+		assertEquals(resultCF(actor ? "1"), "Inner:1")
+
+		assert(Behaviors.unregister("dead-inner-spec")) // the current behavior dies
+
+		// the dead behavior is reported, unwound from the stack, and the previous one takes over
+		assertEquals(resultCF(actor ? "2"), "Outer:2")
+		assert(logger.errorsMentioning("dead-inner-spec") == 1,
+			"the dead current behavior should be reported exactly once")
+		Logger.reset()
 
 		close(actor)
 	}

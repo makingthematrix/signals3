@@ -7,6 +7,7 @@ import io.github.makingthematrix.signals3.{Behaviors, Closeable, CloseableFuture
 import io.github.makingthematrix.signals3.Behaviors.*
 import io.github.makingthematrix.signals3.actors.SystemMsg.{Done, Ref}
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
 import scala.Conversion.into
 import scala.annotation.static
@@ -17,6 +18,7 @@ import scala.concurrent.{Await, ExecutionContext, Future, Promise}
 import scala.reflect.{ClassTag, TypeTest}
 import scala.util.chaining.*
 import scala.util.{Failure, Success, Try}
+import scala.jdk.CollectionConverters.*
 
 /**
 	* Represents an implementation of a mutable actor with a customizable state, behaviors, and heartbeat strategy.
@@ -37,7 +39,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	protected type MsgEntry = (msg: Msg, rsp: Option[Promise[Msg]])
 	protected type SysEntry = (msg: SystemMsg, rsp: Option[Promise[SystemMsg]])
 
-	protected var children: Map[String, ActorRef[Msg]] = Map.empty
+	protected val children: ConcurrentHashMap[String, ActorRef[Msg]] = new ConcurrentHashMap[String, ActorRef[Msg]]()
 
 	// a mutable queue of messages incoming from other actors and other sources; see the ! operator.
 	private val msgs = new AtomicReference[MQueue[MsgEntry]](emptyQueue)
@@ -51,7 +53,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	// incoming message; the functions live in `Behaviors` and are retrieved by the id at the moment
 	// a message is processed; see the processMessages method.
 	private val behaviorStack = mutable.Stack[String]()
-	protected final inline def currentBehavior: Option[String] = behaviorStack.headOption
+	private final inline def currentBehavior: Option[String] = behaviorStack.headOption
 
 	// the "beating heart" of the actor; depending on the strategy, accumulated messages are processed at each beat or when the message appears (reactive).
 	private lazy val beat = GeneratorStream.heartbeat(() => interval())
@@ -214,8 +216,8 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	}
 
 	private def registerAsChild(ref: ActorRef[Msg], p: Option[Promise[SystemMsg]]): Unit =
-		if (!children.contains(ref.id)) {
-			children += (ref.id -> ref)
+		if (!children.containsKey(ref.id)) {
+			children.put(ref.id, ref)
 			respond(p, Ref(ref))
 		} else respondInvalidId(p, ref.id)
 
@@ -303,13 +305,13 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	}
 	
 	protected def removeChild(id: String, p: Option[Promise[SystemMsg]] = None): Unit =
-		if (children.contains(id)) {
-			children = children - id
+		if (children.containsKey(id)) {
+			children.remove(id)
 			respondDone(p)
 		} else respondInvalidId(p, id)
 
 	protected def spawn(data: SystemMsg.Spawn, p: Option[Promise[SystemMsg]]): Unit = {
-		if (children.contains(data.actorId)) respondInvalidId(p, data.actorId) else {
+		if (children.containsKey(data.actorId)) respondInvalidId(p, data.actorId) else {
 			val b1 = ActorBuilder[Msg, State](this.state)
 				.withIdIf(data.actorId.nonEmpty, data.actorId)
 				.withHeartbeat(data.heartbeat.getOrElse(this.heartbeat))
@@ -329,7 +331,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 				else b3
 			}
 			val child = LocalActorRef(b4.build())
-			children = children + (child.id -> child)
+			children.put(child.id, child)
 			respond(p, Ref(child))
 		}
 	}
@@ -419,7 +421,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 			closed.set(false)
 			Future.failed(CloseFailedException(id))
 		} else {
-			children.values.foreach(child => child ! SystemMsg.Close)
+			children.values.asScala.foreach(child => child ! SystemMsg.Close)
 			in.close()
 			out.close()
 			beat.closeAndCheck()

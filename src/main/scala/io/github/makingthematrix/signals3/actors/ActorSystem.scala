@@ -1,12 +1,11 @@
 package io.github.makingthematrix.signals3.actors
 
-import io.github.makingthematrix.signals3.{Closeable, CloseableFuture, IdGenerator, Logger, Pausable}
+import io.github.makingthematrix.signals3.{CloseableFuture, IdGenerator, Logger}
 import io.github.makingthematrix.signals3.actors.Actor.*
 
 import java.util.concurrent.ConcurrentHashMap
 import scala.Conversion.into
-import scala.concurrent.{Await, ExecutionContext, Future, Promise}
-import scala.concurrent.duration.*
+import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.jdk.CollectionConverters.*
 import scala.reflect.{ClassTag, TypeTest}
 import scala.util.chaining.scalaUtilChainingOps
@@ -46,13 +45,13 @@ class ActorSystem[Msg : ClassTag] private (
 	private def register(ref: ActorRef[Msg], tags: Set[ActorTag], asChild: Boolean, p: Option[Promise[SystemMsg]]): Unit =
 		Option(actorRefs.get(ref.id)) match {
 			case Some(_) if asChild =>
-				children += (ref.id -> ref)
+				children.put(ref.id, ref)
 				respond(p, Ref(ref))
 			case Some(_) =>
 				respondInvalidId(p, ref.id)
 			case None =>
 				actorRefs.put(ref.id, (ref, tags))
-				if (asChild) children += (ref.id -> ref)
+				if (asChild) children.put(ref.id, ref)
 				respond(p, Ref(ref))
 		}
 

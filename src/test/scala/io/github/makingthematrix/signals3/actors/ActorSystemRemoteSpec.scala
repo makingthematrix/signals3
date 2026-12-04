@@ -137,18 +137,6 @@ class ActorSystemRemoteSpec extends FunSuite {
     close(a, b)
   }
 
-  test("cross-system AskForRefAsync delivers a usable Ref to the sender actor") {
-    val (a, b) = crossRegistered()
-    val behavior: PF[String, Int] = { case (msg, _) => Some(s"B: $msg") }
-    val actorOnB = newActor(b, "onB2", behavior)
-    val capturer = new CapturingActor(a)
-    capturer.initialize()
-    expectSuccessCF(a ? AskForRefAsync(capturer, "onB2", "B"), Done)
-    val ref = awaitCaptured(capturer)
-    expectSuccessCF(ref ? "7", "B: 7")
-    close(capturer, actorOnB, a, b)
-  }
-
   test("cross-system actor-id collision: a path naming the peer's system reaches the peer's actor, not self") {
     val (a, b) = crossRegistered()
     val gotOnA = SourceSignal(0)

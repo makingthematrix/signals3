@@ -208,16 +208,20 @@ private[signals3] final class BehaviorRegistry(name: String) {
 	// a failure handler which throws a non-fatal exception is reported and does not stop the remaining
 	// handlers - they are the last line of defense and must all get their chance. A fatal exception
 	// from a handler propagates, like from the behaviors themselves.
-	private def runFails(t: Throwable): Unit = fails.asScala.foreach { id =>
-		val failOpt = Behaviors.getFail(id)
-		if (failOpt.isDefined) failOpt.foreach { fail =>
-			try fail.f(t) catch {
-				case NonFatal(t2) => Logger.error(s"$name failure handler with id $id failed", t2)
-				case t2           => throw t2
+	private def runFails(t: Throwable): Unit = {
+		// with no failure handler at all the exception would be invisible - report it
+		if (fails.isEmpty) Logger.error(s"The event $name failed and no failure handler is registered in its registry", t)
+		fails.asScala.foreach { id =>
+			val failOpt = Behaviors.getFail(id)
+			if (failOpt.isDefined) failOpt.foreach { fail =>
+				try fail.f(t) catch {
+					case NonFatal(t2) => Logger.error(s"$name failure handler with id $id failed", t2)
+					case t2           => throw t2
+				}
+			} else {
+				Logger.error(s"Fail $id was unregistered but not removed from the registry $name.")
+				remove(id)
 			}
-		} else {
-			Logger.error(s"Fail $id was unregistered but not removed from the registry $name.")
-			remove(id)
 		}
 	}
 

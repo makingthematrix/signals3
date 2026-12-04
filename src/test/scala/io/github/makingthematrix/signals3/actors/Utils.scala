@@ -3,7 +3,7 @@ package io.github.makingthematrix.signals3.actors
 import Actor.InvalidIdException
 import io.github.makingthematrix.signals3.Behaviors.PF
 import SystemMsg.*
-import io.github.makingthematrix.signals3.{Behaviors, Closeable, Pausable}
+import io.github.makingthematrix.signals3.{Behaviors, Closeable, Logger, Pausable}
 import io.github.makingthematrix.signals3.Utils.*
 
 import scala.concurrent.{ExecutionContext, TimeoutException}
@@ -25,6 +25,24 @@ object Utils {
 
 	/** A user-defined tag - verifies that `ActorTag` is genuinely extensible. */
 	case object Custom extends ActorTag("custom")
+
+	/** A [[Logger]] for tests: collects the reported messages per level, so a test can assert
+	  * on what was (or wasn't) reported. Use through `Logger.set(logger)` and always `Logger.reset()`
+	  * at the end - the logger instance is JVM-global while it is set.
+	  */
+	class CapturingLogger extends Logger {
+		private val msgs = scala.collection.mutable.ArrayBuffer.empty[String]
+		private def add(level: String, msg: String): Unit = msgs.synchronized { msgs += s"$level $msg" }
+
+		override def debug(msg: String): Unit = add("DEBUG", msg)
+		override def info(msg: String): Unit = add("INFO", msg)
+		override def warn(msg: String): Unit = add("WARN", msg)
+		override def error(msg: String): Unit = add("ERROR", msg)
+		override def error(msg: String, throwable: Throwable): Unit = add("ERROR", s"$msg: ${throwable.getMessage}")
+
+		def all: List[String] = msgs.synchronized { msgs.toList }
+		def errorsMentioning(id: String): Int = all.count(m => m.startsWith("ERROR") && m.contains(id))
+	}
 
 	/** An actor that captures the Ref delivered by AskForRefAsync in a system message. */
 	class CapturingActor[Msg : ClassTag](sys: ActorSystem[Msg])(using ExecutionContext)

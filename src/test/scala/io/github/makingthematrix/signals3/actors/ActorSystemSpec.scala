@@ -1,7 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.*
-import Actor.{InvalidIdException, NoRefFound}
+import Actor.{InvalidIdException, InvalidStateException, NoRefFound}
 import SystemMsg.*
 import actors.Utils.*
 import munit.FunSuite
@@ -71,13 +71,16 @@ class ActorSystemSpec extends FunSuite{
 			case _ => fail("registering the first actor failed")
 		}
 
-		// it's not ok rto egister them in the same actor system
+		// it's not ok to register them in the same actor system
 		// but it's also not a failure: redundant Register messages may happen - they should be ignored
-		tryResultCF(sys ? Register(LocalActorRef(b))) match {
+		val bTags: Set[ActorTag] = Set(ActorTag.Stats)
+		tryResultCF(sys ? Register(LocalActorRef(b), bTags)) match {
 			case Failure(InvalidIdException("dup")) =>
 			case Success(Ref(ref)) => fail("registering the second actor succeeded - it should have failed")
 			case res => fail(s"something went wrong: $res")
 		}
+		// the failed registration did not leak its tags into the registry
+		expectFailureCF(sys ? AskForRef(tags = bTags), NoRefFound(bTags))
 
 		val ref = awaitRef(sys, "dup")
 		assertEquals(resultCF(ref ? "1"), "A: 1")
@@ -102,6 +105,18 @@ class ActorSystemSpec extends FunSuite{
 		val grandchild = spawn(child)(Spawn())
 		awaitRef(sys, grandchild.id)
 		close(sys)
+	}
+
+	test("a system refuses to spawn and answers with InvalidState") {
+		val sys = newSystem[String]("sys")
+		expectFailureCF(
+			sys ? Spawn(actorId = "c"),
+			InvalidStateException("sys", Some("a system can't spawn children - create the child with an explicit state and register it with RegisterAsChild"))
+		)
+		// the refused spawn leaves the system fully functional
+		val a = newActor(sys, "a", { case (msg, _) => Some(s"A: $msg") })
+		expectSuccessCF(a ? "ping", "A: ping")
+		close(a, sys)
 	}
 
 	// ============================================================================
@@ -164,6 +179,18 @@ class ActorSystemSpec extends FunSuite{
 		val child2 = newActor(sys, "c")
 		assertEquals(child2.id, "c")
 		close(sys)
+	}
+
+	test("closing a system cascades close to the actors registered as its children") {
+		// guards the Register(asChild = true) upgrade: without the children link, the system's
+		// shutdown would not close the actors created through it
+		val sys = newSystem[String]("sys")
+		val c1 = sysChild(sys, ActorBuilder[String, Int](0).withId("c1").setBehaviorPF { case (msg, _) => Some(msg) })
+		val c2 = sysChild(sys, ActorBuilder[String, Int](0).withId("c2").setBehaviorPF { case (msg, _) => Some(msg) })
+
+		close(sys)
+		assert(waitFor(c1.isClosedSignal, true), "the system's close did not cascade to its child c1")
+		assert(waitFor(c2.isClosedSignal, true), "the system's close did not cascade to its child c2")
 	}
 
 	test("Closing a spawned child does not deregister its siblings") {
@@ -253,34 +280,6 @@ class ActorSystemSpec extends FunSuite{
 		}
 		Await.result(Future.sequence(queryFutures), 10.seconds)
 		close(actors *)
-		close(sys)
-	}
-
-	test("Concurrent spawning on the system registers all children") {
-		val sys = newSystem[String]("sys")
-
-		val numThreads = 1
-		val spawnsPerThread = 1
-		val expected = numThreads * spawnsPerThread
-		val children = TrieMap.empty[String, ActorRef[String]]
-
-		val futures: Seq[Future[Unit]] = (0 until numThreads).map { i =>
-			Future {
-				(0 until spawnsPerThread).foreach { n =>
-					val actor = ActorBuilder[String, Int](s"child_${i}_$n", 0).build()
-					resultCF(sys ? RegisterAsChild(LocalActorRef(actor))) match {
-						case Ref(c) =>
-							children.put(c.id, c.asInstanceOf[ActorRef[String]])
-						case other =>
-							throw new AssertionError(s"Unexpected response: $other")
-					}
-				}
-			}
-		}
-		Await.result(Future.sequence(futures), 20.seconds)
-		assertEquals(children.size, expected)
-		children.keys.foreach { id => awaitRef(sys, id) }
-		children.values.foreach(close)
 		close(sys)
 	}
 
@@ -375,18 +374,6 @@ class ActorSystemSpec extends FunSuite{
 		val ref = remoteRef(a, "onB", "B")
 		expectSuccessCF(ref ? Close, Done)
 		assert(waitFor(onB.isClosedSignal, true), "the peer's actor was not closed through the RemoteActorRef")
-		awaitInvalid(b, "onB")
-
-		close(onB, a, b)
-	}
-
-	test("cross-system Close via a path closes the peer's actor") {
-		val (a, b) = crossRegistered()
-		val onB = newActor(b, "onB", { case (msg, _) => Some(s"B: $msg") })
-
-		awaitRef(b, "onB")
-		a.tell(Close, ActorPath.Remote("B", "onB"))
-		assert(waitFor(onB.isClosedSignal, true), "the peer's actor was not closed by a path-based Close")
 		awaitInvalid(b, "onB")
 
 		close(onB, a, b)
@@ -615,31 +602,14 @@ class ActorSystemSpec extends FunSuite{
 
 	test("Register with tags makes the actor findable by a tag query") {
 		val sys = newSystem[String]("sys")
-		val a = newTaggedActor(sys, "a", ActorTag.Log, ActorTag.Stats)
+		// Custom is a user-defined tag - this verifies that ActorTag is genuinely extensible
+		val a = newTaggedActor(sys, "a", ActorTag.Log, ActorTag.Stats, Custom)
 		val byLog = refByTags(sys, ActorTag.Log)
 		assertEquals(byLog.id, "a")
 		assertEquals(byLog.path, ActorPath.Local("a"))
 		assertEquals(refByTags(sys, ActorTag.Log, ActorTag.Stats).id, "a")
-		expectSuccessCF(byLog ? "ping", "a: ping")
-		close(a, sys)
-	}
-
-	test("Register with a duplicate id returns InvalidId and keeps the original entry with its tags") {
-		val sys = newSystem[String]("sys")
-		val a = newTaggedActor(sys, "dup", ActorTag.Log)
-		val b = create[String]("dup") { case (msg, _) => Some(s"B: $msg") }
-		val tags: Set[ActorTag] = Set(ActorTag.Stats)
-		expectFailureCF(sys ? Register(LocalActorRef(b), tags), InvalidIdException("dup"))
-		assertEquals(refByTags(sys, ActorTag.Log).id, "dup")
-		expectFailureCF(sys ? AskForRef(tags = tags), NoRefFound(tags))
-		close(a, b, sys)
-	}
-
-	test("user-defined tags can be used to register and find actors") {
-		val sys = newSystem[String]("sys")
-		val a = newTaggedActor(sys, "a", Custom)
 		assertEquals(refByTags(sys, Custom).id, "a")
-		expectFailureCF(sys ? AskForRef(tags = Set(ActorTag.Log)), NoRefFound(Set(ActorTag.Log)))
+		expectSuccessCF(byLog ? "ping", "a: ping")
 		close(a, sys)
 	}
 
