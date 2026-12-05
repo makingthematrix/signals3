@@ -3,7 +3,9 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: analysis only - no source file was changed.** The whole plan was prototyped in a throwaway
+**Status: a plan - of everything below, only bugs 1 and 3 are fixed in the sources** (ahead of the plan,
+each with a regression test in `ActorSystemSpec`; the suite counts in this document predate those
+tests). The whole plan was prototyped in a throwaway
 copy of the repository under `/tmp`, so every step below is known to compile and pass. The prototype
 diff is saved (git-ignored) in `.thinkrail/context/different-message-types-prototype.patch`; it
 applies cleanly to the current sources and can serve as a reference while implementing. It is
@@ -78,42 +80,75 @@ are system messages. That is why the refactoring is mostly mechanical.
 
 ### Bugs found during analysis
 
-1. **`ActorSystem` uses `children.contains(id)`** (l.73 in `removeChild`, l.185 in `spawn`).
+1. **FIXED.** **`ActorSystem` uses `children.contains(id)`** (l.73 in `removeChild`, l.185 in `spawn`).
    `children` is a `ConcurrentHashMap`, whose `contains(x)` is the legacy `containsValue` - with an id
    it is always `false`. Two consequences:
    - `sys ? Spawn(actorId = <id of an existing child>)` answers `InvalidState` instead of the intended
      `InvalidId` - reproduced against the compiled baseline;
    - a system never removes a closed child from `children`: `super.removeChild` is unreachable, so the
-     entry leaks and gets a redundant `Close` when the system shuts down - this one follows from the
-     code, I did not observe it directly (`children` is not visible from outside).
+     entry leaks and gets a redundant `Close` when the system shuts down - observed while fixing:
+     with only the `spawn` site fixed, the id of a closed child stayed taken.
 
    `ActorImpl` uses `containsKey` correctly; these two were missed when `children` became a
-   `ConcurrentHashMap` in `e23654a`. Fixed in P4, with a regression test.
+   `ConcurrentHashMap` in `e23654a`. Both sites now use `containsKey`; the test "a system knows its
+   children by id: Spawn with a child's id is InvalidId until the child closes" in `ActorSystemSpec`
+   covers both.
 2. Stale docs in `SystemMsg.scala`: the scaladoc still lists `NewChild(child)`, and the `trusted`
    scaladoc explains itself with `Spawn[State]`, which has no type parameter any more. Fixed in P7.
 
-### Observations (not fixed by this plan)
+Bugs 4-8 are **open**: recorded here, not fixed, and not scheduled in any phase below. Where a phase
+touches the same code, the entry says so.
 
-- `ActorSystem` handles `Unregister(id)` by removing the actor from `actorRefs` only; if it was also
-  a child, it stays in `children`, and its later `ActorClosed` is answered with `InvalidId` and the
-  `children` entry is never removed.
-- `Register(ref, tags, asChild = true)` for an already self-registered actor (the "upgrade") drops the
-  `tags` of the explicit message - the tags of the self-registration win. `Utils.sysChild(sys, builder, tags)`
-  in the tests is affected whenever the self-registration arrives first.
-- `SysRequeueT` is a trusted `TypeTest` for `SysRequeue`, which has no type parameters - a plain
-  `case (rq: SysRequeue, p)` would do.
-- `ConversionActorSpec` has `waitFor(...)` calls not wrapped in `assert`, and some tests take exactly
-  the 5 s timeout while passing: "path-based tell and ask convert the argument" in every run I looked
-  at, three or four others in some runs - most likely when two consecutive `!` are reordered
-  (`Issues.md` #1). The suite takes 12-31 s depending on how many do. It looks like a slowdown caused
-  by the change, but it is there at the baseline as well.
-- Flaky under load, each seen once in a parallel run of all actor suites and passing in two reruns:
-  `ActorSpec` "AddOnUnpause and RemoveOnUnpause via system messages" and `ActorSystemSpec` "closing a
-  system cascades close to the actors registered as its children" (a possible cause: `sysChild`
-  swallows the result of its `Register` with `awaitCF` and a 1 s timeout).
-- One baseline run of `ActorSystemSpec` took 638 s because "a tag query returns NoRefFound after the
-  tagged actor is unregistered" took 593 s. It ran in 3 s alone and normally in every later run, so I
-  could not tell what it was (possibly the machine going to sleep).
+3. **FIXED.** **`Unregister` of a child left it in the system's `children`.** `ActorSystem` handled
+   `Unregister(id)` in a case of its own (`unregisterActor`), removing the actor from `actorRefs` only.
+   If the actor was also a child, it stayed in `children`; its later `ActorClosed` was answered with
+   `InvalidId` (the id was gone from `actorRefs`) and the `children` entry was never removed. The same
+   family as bug 1; it became visible only after bug 1 was fixed.
+
+   The fix (by the maintainer): the special case and `unregisterActor` are removed, so `Unregister`
+   falls through to `ActorImpl.processSysEntry`, which treats it as `ActorClosed` - both end in the
+   system's `removeChild`, which removes the id from `actorRefs` and from `children`. Consequences:
+   - `Unregister` severs the child link at once: the system does not close an unregistered child
+     when it shuts down;
+   - when an unregistered actor closes later, its `ActorClosed` finds nothing and is logged as
+     an invalid id - harmless, and it was the same before for unregistered actors which were not children.
+
+   Covered by the test "Unregister removes a child from the children of the system at once" in
+   `ActorSystemSpec`. Its first version - asserting only that the id is free after the child closes -
+   failed before the fix; the assertion right after the `Unregister` was added after it.
+4. **OPEN. The tags of a `Register(asChild = true)` upgrade are dropped.** For an already
+   self-registered actor the upgrade branch only adds the `children` link - the `tags` of the explicit
+   message are ignored and the tags of the self-registration stay. Reproduced: after the upgrade with
+   `Set(ActorTag.Stats)`, `AskForRef(tags = Set(ActorTag.Stats))` fails with `NoRefFound`. Whether
+   the tags arrive depends on which of the two registrations is processed first; the test helper
+   `Utils.sysChild(sys, builder, tags)` is affected whenever the self-registration wins. P4.2 edits
+   this branch (the type guard) but does not change the tags.
+5. **OPEN. `SysRequeueT` is an unnecessary trusted `TypeTest`.** `SysRequeue` has no type
+   parameters, so a plain `case (rq: SysRequeue, p)` is fully checked. No wrong behavior - a leftover
+   which keeps the "trusted" machinery alive for a case that does not need it. P4.9 only updates the
+   comment above it.
+6. **OPEN (tests). Un-asserted `waitFor`s in `ConversionActorSpec` hide timeouts.** The suite has
+   `waitFor(...)` calls not wrapped in `assert`, and some tests take exactly the 5 s timeout while
+   passing: "path-based tell and ask convert the argument" in every run I looked at, three or four
+   others in some runs. So an expectation is not met and the test passes anyway. The likely cause of
+   the misses is the reordering of two consecutive `!` (`Issues.md` #1) - not confirmed. The suite
+   takes 12-31 s depending on how many time out; it looks like a slowdown caused by a change, but it
+   is there at the baseline as well.
+7. **OPEN (tests). Two tests are flaky.** Both fail now and then and pass when rerun:
+   - `ActorSpec` "AddOnUnpause and RemoveOnUnpause via system messages" - failed twice, both times in
+     a parallel run of all the actor suites;
+   - `ActorSystemSpec` "closing a system cascades close to the actors registered as its children" -
+     failed three times: once in a parallel run of all the actor suites, once in a run of two suites
+     (in the prototype copy), once with `ActorSystemSpec` running alone. Run as the only test, it
+     passed 10 times out of 10, which suggests - on a small sample - that it needs the rest of its
+     suite to fail. The first failure predates the fixes of bugs 1 and 3.
+
+   Causes not established; a candidate for the second one is `sysChild` swallowing the result of its
+   `Register` with `awaitCF` and a 1 s timeout.
+8. **OPEN, not reproduced. One test took 593 s once.** In one baseline run `ActorSystemSpec` took
+   638 s because "a tag query returns NoRefFound after the tagged actor is unregistered" took 593 s.
+   It ran in 3 s alone and normally in every later run. It may be a hang in the library, in the test,
+   or the machine going to sleep - I could not tell, and there is nothing to fix until it shows again.
 
 ---
 
@@ -282,7 +317,7 @@ Notes for the wording:
 
 Every phase ends with `scripts/check --clean` at 0 errors / 0 warnings and the listed suites green.
 Suites below are in `io.github.makingthematrix.signals3.actors`; the unrelated-flaky rule of AGENTS.md
-applies (one rerun) - see the two flaky tests under "Observations".
+applies (one rerun) - see bug 7 for the two tests known to be flaky.
 
 ### P0. Baseline
 
@@ -386,7 +421,8 @@ Verify: `scripts/check --clean`; `DifferentMessageTypesSpec`, `ActorSpec`, `Acto
    `SysRequeue` and the `SystemMsg` overloads of `tell`/`ask`: `entry.ref.tell(msg)` / `entry.ref.ask(msg)`,
    no check - every actor takes system messages.
 7. The system's self-registration: `actorRefs.put(id, (AnyActorRef(LocalActorRef(this)), tags))`.
-8. Bug 1: `children.contains` -> `children.containsKey` in `removeChild` and `spawn`.
+8. ~~Bug 1: `children.contains` -> `children.containsKey` in `removeChild` and `spawn`.~~ Done ahead
+   of the plan.
 9. Update the comment above the remaining trusted `TypeTest`s.
 
 Tests, added to `DifferentMessageTypesSpec`:
@@ -405,7 +441,8 @@ Tests, added to `DifferentMessageTypesSpec`:
 - A system of a primitive type (`Int`) routes `ask(41, Local(id))` - primitives are among the
   preferred types (D7).
 - The upgrade guard: `Register(asChild = true)` with a taken id and another type fails with `InvalidId`.
-- Bug 1: `sys ? Spawn(actorId = <existing child>)` fails with `InvalidIdException`.
+- ~~Bug 1: `sys ? Spawn(actorId = <existing child>)` fails with `InvalidIdException`.~~ Already in
+  `ActorSystemSpec`.
 - `AskForRefAsync` delivers a `Ref` with the right tag (extend `CapturingActor`, see P7).
 
 Verify: `scripts/check --clean`; all actor suites.
@@ -516,7 +553,7 @@ exercise the typed wrappers over `route`/`routeAsk`, including the conversion br
 | `Ref.as[M]`, `Actor.WrongMsgTypeException`, `Actor.wrongMsgType`, `MutableActor.child[M]` (C3) | new |
 | A path send or a `Requeue` to an actor of another declared message type is rejected instead of delivered blindly | behaviour |
 | An asked `Requeue` answers `Done` when delivered (C4) | behaviour |
-| `sys ? Spawn(<existing child id>)` answers `InvalidId`; a system drops its closed children | bug fix |
+| `sys ? Spawn(<existing child id>)` answers `InvalidId`; a system drops its closed children | bug fix - already in the sources |
 | `Actor.parent`/`system`, `ActorBuilder.withParent`/`withSystem` take any message type (P6) | source-breaking only for code which sends *regular* messages through `actor.parent`/`actor.system`; nothing in the repository does |
 | The preferred message types are documented (E2) | docs |
 
@@ -548,8 +585,7 @@ exercise the typed wrappers over `route`/`routeAsk`, including the conversion br
 - A typed view of the parent (`parentAs[M]`), which needs the parent's tag in the child - the same
   tuple once more.
 - A public generic send by path (`tellTo[M](msg, path)`) on top of `route`.
-- The observations above (`Unregister` vs `children`, tags dropped on upgrade, `SysRequeueT`, the
-  un-asserted `waitFor`s).
+- The open bugs 4-8.
 
 ## Verification record of the prototype
 

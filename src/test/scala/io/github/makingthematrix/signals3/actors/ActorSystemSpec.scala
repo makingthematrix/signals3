@@ -9,7 +9,7 @@ import io.github.makingthematrix.signals3.Behaviors.*
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, Future}
-import scala.util.{Failure, Success}
+import scala.util.{Failure, Success, Try}
 
 /**
  * Unit tests for ActorSystem functionality: registration, lookup, deregistration,
@@ -117,6 +117,64 @@ class ActorSystemSpec extends FunSuite{
 		val a = newActor(sys, "a", { case (msg, _) => Some(s"A: $msg") })
 		expectSuccessCF(a ? "ping", "A: ping")
 		close(a, sys)
+	}
+
+	test("a system knows its children by id: Spawn with a child's id is InvalidId until the child closes") {
+		// regression: the system looked its children up with `ConcurrentHashMap.contains`, which checks
+		// the values, not the keys - so it never recognized the id of a child
+		val sys = newSystem[String]("sys")
+		val child = ActorBuilder[String, Int](0).withId("taken-child").withSystem(sys).build()
+		resultCF(sys ? Register(LocalActorRef(child), asChild = true)) match {
+			case Ref(ref) => assertEquals(ref.id, "taken-child")
+			case other    => fail(s"Expected Ref, got $other")
+		}
+
+		// the id belongs to a child of the system
+		expectFailureCF(sys ? Spawn(actorId = "taken-child"), InvalidIdException("taken-child"))
+
+		// a closed child is removed from the children of the system: its id is not taken anymore,
+		// so the same Spawn gets the regular refusal of a system
+		close(child)
+		awaitInvalid(sys, "taken-child")
+		tryResultCF(sys ? Spawn(actorId = "taken-child")) match {
+			case Failure(InvalidStateException("sys", _)) =>
+			case other => fail(s"Expected InvalidState after the child closed, got $other")
+		}
+		close(sys)
+	}
+
+	test("Unregister removes a child from the children of the system at once") {
+		// regression: `Unregister` removed a child from the registry of the system but not from its
+		// children, and the later `ActorClosed` of that child was refused with InvalidId (the id was
+		// not in the registry anymore) before it got to the children - the id stayed taken forever
+		val sys = newSystem[String]("sys")
+		val child = ActorBuilder[String, Int](0).withId("unregistered-child").withSystem(sys).build()
+		// wait for the self-registration first, so it can't arrive after the Unregister and undo it
+		awaitRef(sys, "unregistered-child")
+		resultCF(sys ? Register(LocalActorRef(child), asChild = true)) match {
+			case Ref(ref) => assertEquals(ref.id, "unregistered-child")
+			case other    => fail(s"Expected Ref, got $other")
+		}
+		// a Spawn with the id of a child is refused with InvalidId, any other with InvalidState -
+		// the regular refusal of a system - so the answer tells if the id is taken by a child
+		def isFree(answer: Try[SystemMsg]) = answer match {
+			case Failure(InvalidStateException("sys", _)) => true
+			case _                                        => false
+		}
+		def spawnAnswer() = tryResultCF(sys ? Spawn(actorId = "unregistered-child"))
+		expectFailureCF(sys ? Spawn(actorId = "unregistered-child"), InvalidIdException("unregistered-child"))
+
+		expectSuccessCF(sys ? Unregister("unregistered-child"), Done)
+		// the child is gone from the registry and from the children right after the Unregister...
+		expectFailureCF(sys ? AskForRef("unregistered-child"), InvalidIdException("unregistered-child"))
+		val afterUnregister = spawnAnswer()
+		assert(isFree(afterUnregister), s"the unregistered child is still among the children of the system: $afterUnregister")
+
+		// ... and its close does not bring it back
+		close(child)
+		val afterClose = spawnAnswer()
+		assert(isFree(afterClose), s"the unregistered and closed child is among the children of the system: $afterClose")
+		close(sys)
 	}
 
 	// ============================================================================

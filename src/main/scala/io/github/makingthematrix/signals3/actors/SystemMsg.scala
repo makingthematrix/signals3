@@ -33,7 +33,6 @@ import scala.reflect.{ClassTag, TypeTest}
 	* - `Spawn(...)` - the actor should spawn a new sub-actor with the specified parameters: id, initial
 	*   state, the id of its behavior, heartbeat, and the ids of the behaviors for all five lifecycle events
 	*   (`onInit`, `onBeat`, `onPause`, `onUnpause`, `onClose`).
-	* - `NewChild(child)` - the response for `Spawn` with the new actor's JVM reference (todo: change to ActorRef?)
 	* - `ActorClosed(actorId)` - informs that another actor has closed
 	* - `Register(actor)` - used to register a new actor with the system or another actor dictionary
 	* - `Unregister(actorId)` - used to unregister an actor from the system or another actor dictionary

@@ -60,17 +60,11 @@ class ActorSystem[Msg : ClassTag] private (
       systems.remove(systemId)
       respondDone(p)
     } else respondInvalidId(p, systemId)
-
-	private def unregisterActor(actorId: String, p: Option[Promise[SystemMsg]]): Unit =
-		if (actorRefs.containsKey(actorId)) {
-      actorRefs.remove(actorId)
-      respondDone(p)
-	} else respondInvalidId(p, actorId)
-
+	
 	override protected def removeChild(actorId: String, p: Option[Promise[SystemMsg]]): Unit = {
 		if (actorRefs.containsKey(actorId)) {
 			actorRefs.remove(actorId)
-			if (children.contains(actorId)) super.removeChild(actorId, p) else respondDone(p)
+			if (children.containsKey(actorId)) super.removeChild(actorId, p) else respondDone(p)
 		} else respondInvalidId(p, actorId)
 	}
 
@@ -88,7 +82,6 @@ class ActorSystem[Msg : ClassTag] private (
 		case (RegisterSystemT(reg), p)       => register(reg.system, reg.tags, p)
 		case (RegisterT(reg), p)             => register(reg.actor, reg.tags, reg.asChild, p)
 		case (RegisterAsChildT(reg), p)      => register(reg.actor, reg.tags, true, p)
-		case (Unregister(actorId), p)        => unregisterActor(actorId, p)
 		case (AskForRef(actorId, systemId, _), p) if (systemId == "" || systemId == id) && actorId.nonEmpty =>
 			Option(actorRefs.get(actorId)) match {
 			case Some((ref, _)) => respond(p, Ref(ref))
@@ -182,7 +175,7 @@ class ActorSystem[Msg : ClassTag] private (
 	}
 
 	override protected def spawn(data: Spawn, p: Option[Promise[SystemMsg]]): Unit =
-		if (children.contains(data.actorId)) respondInvalidId(p, data.actorId)
+		if (children.containsKey(data.actorId)) respondInvalidId(p, data.actorId)
 		else respondInvalidState(p, id, Some("a system can't spawn children - create the child with an explicit state and register it with RegisterAsChild"))
 
 	def tell(msg: SystemMsg, path: ActorPath): Unit = if (!isClosed) path match {
