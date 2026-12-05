@@ -3,7 +3,7 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: a plan - of everything below, only bugs 1-5 are fixed in the sources** (ahead of the plan;
+**Status: a plan - of everything below, only bugs 1-6 are fixed in the sources** (ahead of the plan;
 bugs 1, 3, and 4 each with a regression test in `ActorSystemSpec`), and the `WrappedMsg` case exists
 in `SystemMsg` in its first form (see C5). The whole plan was prototyped in a throwaway copy of the
 repository under `/tmp`, so it is known to compile and pass as a whole - see the verification record
@@ -161,13 +161,11 @@ touches the same code, the entry says so.
 5. **FIXED.** **`SysRequeueT` was an unnecessary trusted `TypeTest`.** `SysRequeue` has no type
    parameters, so a plain `case (rq: SysRequeue, p)` is fully checked. The given is removed and the
    case is matched with the plain type pattern (by the maintainer).
-6. **OPEN (tests). Un-asserted `waitFor`s in `ConversionActorSpec` hide timeouts.** The suite has
-   `waitFor(...)` calls not wrapped in `assert`, and some tests take exactly the 5 s timeout while
-   passing: "path-based tell and ask convert the argument" in every run I looked at, three or four
-   others in some runs. So an expectation is not met and the test passes anyway. The likely cause of
-   the misses is the reordering of two consecutive `!` (`Issues.md` #1) - not confirmed. The suite
-   takes 12-31 s depending on how many time out; it looks like a slowdown caused by a change, but it
-   is there at the baseline as well.
+6. **FIXED (tests). Un-asserted `waitFor`s in `ConversionActorSpec` hid timeouts.** Asserting the
+   original waits exposed four failures in one run: the expected values arrived, but in a different
+   order (`Issues.md` #1). The suite now asserts every wait and checks converted values and their
+   counts without requiring independent sends to arrive in order. The piped ask reply is awaited
+   separately; observing the request does not mean its reply callback has run.
 7. **OPEN (tests). Two tests are flaky.** Both fail now and then and pass when rerun:
    - `ActorSpec` "AddOnUnpause and RemoveOnUnpause via system messages" - failed three times, each
      time in a parallel run of all the actor suites;
@@ -399,8 +397,7 @@ applies (one rerun) - see bug 7 for the two tests known to be flaky.
 ### P0. Baseline
 
 `scripts/check --clean`, then `scripts/spec 'io.github.makingthematrix.signals3.actors.*'`: 206 tests
-(the 203 of `e23654a` and the three regression tests of the bugs 1, 3, and 4), about 2 minutes. Note how long `ConversionActorSpec` takes, so its silent timeouts are not mistaken
-for a regression later.
+(the 203 of `e23654a` and the three regression tests of the bugs 1, 3, and 4), about 2 minutes.
 
 ### P1. `SystemMsg`: the tagged cases
 
@@ -707,7 +704,7 @@ included.
   mechanism, and `Requeue`, its tag, and its handler could go. Not prototyped.
 - A send of a message of *another* type from inside a behavior - `a.tellTo[M](msg, path)`, sugar for
   `a.system.foreach(_.tell(WrappedMsg[M](msg), path))`.
-- The open bugs 6 and 7, and the gap left in bug 4.
+- The open bug 7 and the gap left in bug 4.
 
 ## Verification record of the prototype
 

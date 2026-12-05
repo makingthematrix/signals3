@@ -82,6 +82,12 @@ class ConversionActorSpec extends FunSuite {
 		ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviorId).build()
 	}
 
+  // Independent sends can arrive in either order. Check the converted values and their multiplicities.
+  private def assertDelivered[M](got: Signal[Seq[M]], expected: M*)(using munit.Location): Unit = {
+    def counts(messages: Seq[M]): Map[M, Int] = messages.groupMapReduce(identity)(_ => 1)(_ + _)
+    assert(waitFor(got.map(counts), counts(expected)), s"expected $expected (in any order), got ${got.currentValue}")
+  }
+
   /** Two actor systems with different message types: B is registered on A through a conversion bridge. */
   private def convertedBridge(): (ActorSystem[MsgA], ActorSystem[MsgB]) = {
     val a = newSystem[MsgA]("A")
@@ -99,7 +105,7 @@ class ConversionActorSpec extends FunSuite {
     val actor = create[Proto] { case (p, _) => got.mutate(_ :+ p); None }
     actor ! 42
     actor.tell("hello")
-    waitFor(got, Seq(Num(42), Text("hello")))
+    assertDelivered(got, Num(42), Text("hello"))
     close(actor)
   }
 
@@ -125,7 +131,7 @@ class ConversionActorSpec extends FunSuite {
     actor.tell(7, ActorPath.Direct)
     actor.tell("eight", ActorPath.Direct)
 
-    waitFor(got, Seq(Num(42), Text("hi"), Num(7), Text("eight")))
+    assertDelivered(got, Num(42), Text("hi"), Num(7), Text("eight"))
     close(actor)
   }
 
@@ -145,8 +151,8 @@ class ConversionActorSpec extends FunSuite {
       None
     }
     sender ! Num(0)
-    waitFor(got, Seq(Num(42), Num(7), Text("hello"), Text("tagged")))
-    assertEquals(asked.currentValue, Some(Text("R:7")))
+    assertDelivered(got, Num(42), Num(7), Text("hello"), Text("tagged"))
+    assert(waitFor(asked, Text("R:7")), asked.currentValue.toString)
     close(sender, receiver)
   }
 
@@ -161,7 +167,7 @@ class ConversionActorSpec extends FunSuite {
     ref ! 42
     ref.tell("hello")
     ref ! Text("hello2")
-    waitFor(got, Seq(Num(42), Text("hello"), Text("hello2")))
+    assertDelivered(got, Num(42), Text("hello"), Text("hello2"))
 
     expectSuccessCF(ref ? 7, Text("ok:Num(7)"))
     expectSuccessCF(ref.ask("asked"), Text("ok:Text(asked)"))
@@ -186,7 +192,7 @@ class ConversionActorSpec extends FunSuite {
 
         ref ! 42
         ref ! "hello"
-        waitFor(got, Seq(Num(42), Text("hello")))
+        assertDelivered(got, Num(42), Text("hello"))
         expectSuccessCF(ref ? 7, Text("ok:Num(7)"))
         expectSuccessCF(ref.ask("asked"), Text("ok:Text(asked)"))
         expectSuccessCF(ref ? Text("asked2"), Text("ok:Text(asked2)"))
@@ -245,7 +251,7 @@ class ConversionActorSpec extends FunSuite {
     val actor = create[Proto] { case (p, _) => got.mutate(_ :+ p); None }
     actor ! 42
     actor ! "text"
-    waitFor(got, Seq(Num(42), Text("text")))
+    assertDelivered(got, Num(42), Text("text"))
     close(actor)
   }
 
@@ -259,7 +265,7 @@ class ConversionActorSpec extends FunSuite {
     assert(got.currentValue.exists(_.isEmpty), s"nothing should be delivered, got ${got.currentValue}")
     // the actor itself was not affected
     actor ! 42
-    waitFor(got, Seq(Num(42)))
+    assertDelivered(got, Num(42))
     close(actor)
   }
 
@@ -274,7 +280,7 @@ class ConversionActorSpec extends FunSuite {
     awaitRef(sys, "target")
     val sender = newActor(sys, "sender", "default2" -> { case (_, a) => a.tell(42, ActorPath.Local("target")); None })
     sender ! Num(0)
-    waitFor(got, Seq(Num(42)))
+    assertDelivered(got, Num(42))
     close(sender, target, sys)
   }
 
@@ -287,7 +293,7 @@ class ConversionActorSpec extends FunSuite {
       a.ask("ping", ActorPath.Local("target")).pipeTo(rsp); None
     })
     sender ! Num(0)
-    waitFor(rsp, Text("ack:Text(ping)"))
+    assert(waitFor(rsp, Text("ack:Text(ping)")), rsp.currentValue.toString)
     close(sender, target, sys)
   }
 
@@ -302,7 +308,7 @@ class ConversionActorSpec extends FunSuite {
     awaitRef(b, "onB")
     // MsgA(21) becomes MsgB(42) on B
     a.tell(MsgA(21), ActorPath.Remote("B", "onB"))
-    waitFor(got, Seq(MsgB(42)))
+    assertDelivered(got, MsgB(42))
     close(onB, a, b)
   }
 
@@ -328,7 +334,7 @@ class ConversionActorSpec extends FunSuite {
         // the ref is bound to A, so every send re-routes through A's registry and converts
         ref ! MsgA(7) // MsgA(7) -> MsgB(14)
         expectSuccessCF(ref ? MsgA(7), MsgA(7)) // MsgB(14) -> MsgB(15) -> MsgA(7)
-        waitFor(got, Seq(MsgB(14), MsgB(14)))
+        assertDelivered(got, MsgB(14), MsgB(14))
       case other => fail(s"Unexpected AskForRef response: $other")
     }
     close(onB, a, b)
@@ -344,7 +350,7 @@ class ConversionActorSpec extends FunSuite {
     awaitRef(a, "onA")
     // MsgB(50) -> MsgA(25) -> response MsgA(26) -> MsgB(52)
     expectSuccessCF(b.ask(MsgB(50), ActorPath.Remote("A", "onA")), MsgB(52))
-    waitFor(got, Seq(MsgA(25)))
+    assertDelivered(got, MsgA(25))
     close(onA, a, b)
   }
 
@@ -352,9 +358,9 @@ class ConversionActorSpec extends FunSuite {
     val (a, b) = convertedBridge()
     val convB = ConversionRemoteSystem[MsgA, MsgB](b.toRemote)
     awaitCF(convB.ask(SystemMsg.Pause))
-    waitFor(b.isPausedSignal, true)
+    assert(waitFor(b.isPausedSignal, true))
     convB.tell(SystemMsg.Unpause)
-    waitFor(b.isPausedSignal, false)
+    assert(waitFor(b.isPausedSignal, false))
     close(a, b)
   }
 
@@ -373,7 +379,7 @@ class ConversionActorSpec extends FunSuite {
     assert(!ref.isLocal, "the sender received a local ref to an actor behind a conversion bridge")
     assertEquals(ref.path, ActorPath.Remote("B", "onB2"))
     ref ! MsgA(7) // MsgA(7) -> MsgB(14)
-    waitFor(got, Seq(MsgB(14)))
+    assertDelivered(got, MsgB(14))
     close(onB, a, b)
   }
 }
