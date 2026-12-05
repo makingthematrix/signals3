@@ -99,7 +99,7 @@ are system messages. That is why the refactoring is mostly mechanical.
    the `trusted` scaladoc still speaks of actors "parameterized with the same `Msg` and `State`
    types" (no remaining case has a `State`), and the `Spawn(...)` entry still lists an "initial state".
 
-Bugs 6-8 are **open**: recorded here, not fixed, and not scheduled in any phase below. Where a phase
+Bugs 6 and 7 are **open**: recorded here, not fixed, and not scheduled in any phase below. Where a phase
 touches the same code, the entry says so.
 
 3. **FIXED.** **`Unregister` of a child left it in the system's `children`.** `ActorSystem` handled
@@ -168,10 +168,12 @@ touches the same code, the entry says so.
 
    Causes not established; a candidate for the second one is `sysChild` swallowing the result of its
    `Register` with `awaitCF` and a 1 s timeout.
-8. **OPEN, not reproduced. One test took 593 s once.** In one baseline run `ActorSystemSpec` took
+8. **EXPLAINED - not a bug.** **One test took 593 s once.** In one baseline run `ActorSystemSpec` took
    638 s because "a tag query returns NoRefFound after the tagged actor is unregistered" took 593 s.
-   It ran in 3 s alone and normally in every later run. It may be a hang in the library, in the test,
-   or the machine going to sleep - I could not tell, and there is nothing to fix until it shows again.
+   The machine was asleep: the power log (`pmset -g log`) has "Entering Sleep state due to 'Idle
+   Sleep'" at 09:35:58 of that day, lasting 595 seconds - in the middle of that run. The same thing
+   stalled later runs until they were started under `caffeinate`. Nothing to fix in the library or
+   in the test; a long unattended run on a laptop should be started with `caffeinate -is`.
 
 ---
 
@@ -338,7 +340,10 @@ Notes for the wording:
 
 ## The plan
 
-Every phase ends with `scripts/check --clean` at 0 errors / 0 warnings and the listed suites green.
+Every phase ends with `scripts/check --clean` at 0 errors and no new warnings, and the listed suites green.
+(Since the scripts were rewritten, `--clean` reports 1 warning - the feature warning at
+`ActorSpec.scala:280`, which was always there and which the bash version did not count. Read
+"0 warnings" below as "that one warning and no other".)
 Suites below are in `io.github.makingthematrix.signals3.actors`; the unrelated-flaky rule of AGENTS.md
 applies (one rerun) - see bug 7 for the two tests known to be flaky.
 
@@ -610,7 +615,7 @@ exercise the typed wrappers over `route`/`routeAsk`, including the conversion br
 - A typed view of the parent (`parentAs[M]`), which needs the parent's tag in the child - the same
   tuple once more.
 - A public generic send by path (`tellTo[M](msg, path)`) on top of `route`.
-- The open bugs 6-8, and the gap left in bug 4.
+- The open bugs 6 and 7, and the gap left in bug 4.
 
 ## Verification record of the prototype
 

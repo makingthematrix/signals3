@@ -122,8 +122,14 @@ object SelfTest {
 		}
 		val (e2e, quick) = selected.partition(_.kind == Kind.E2e)
 
-		val dirty = if (e2e.isEmpty || o.force) "" else Proc.run(Seq("git", "status", "--porcelain", "--", "src"), root).out.trim
-		if (dirty.nonEmpty) {
+		// the real-sbt cases create and delete files under src/ - they must not get entangled with real work
+		val srcStatus = if (e2e.isEmpty || o.force) None else Some(Proc.run(Seq("git", "status", "--porcelain", "--", "src"), root))
+		if (srcStatus.exists(_.exit != 0)) {
+			println(s"REFUSED: can't tell if src/ in $root has uncommitted changes - git status failed:")
+			println(srcStatus.fold("")(_.out.trim))
+			println("Run only the sandbox cases (--fast), or override with --force.")
+			2
+		} else if (srcStatus.exists(_.out.trim.nonEmpty)) {
 			println("REFUSED: src/ has uncommitted changes - the real-sbt cases create and delete files there.")
 			println("Either commit or stash them, run only the sandbox cases (--fast), or override with --force.")
 			2
@@ -160,5 +166,5 @@ object SelfTest {
 
 /** All the cases, in the order they run and are reported. */
 object Cases {
-	val all: List[Case] = ContractCases.cases ++ E2eCases.cases
+	val all: List[Case] = InternalCases.cases ++ ContractCases.cases ++ E2eCases.cases
 }

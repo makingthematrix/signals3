@@ -78,7 +78,8 @@ object Probe {
 				env.sbt.run(task)
 			} finally {
 				cleanup()
-				Runtime.getRuntime.removeShutdownHook(onKill)
+				// during a shutdown the hook can't be removed any more - and does not need to be
+				try Runtime.getRuntime.removeShutdownHook(onKill) catch { case _: IllegalStateException => }
 			}
 
 		if (Cli.timedOut(res, task, env)) Cli.TimedOut

@@ -1,0 +1,21 @@
+#!/bin/sh
+# The common part of the launchers in scripts/. The scripts are written in Scala - this directory is
+# a Scala CLI project - and a launcher only starts the main class of its script:
+#
+#   launch <Main> [args...]   runs scripts.<Main> with the arguments
+#
+# It tells the script where it lives (SCRIPTS_HOME) and which repository it works in
+# (SCRIPTS_REPO_ROOT - the one this directory belongs to, unless the caller has set another).
+src="$(cd "$(dirname "$0")" && pwd)" || exit 1
+main="$1"
+shift
+
+if ! command -v scala-cli >/dev/null 2>&1; then
+	echo "The scripts need Scala CLI - see https://scala-cli.virtuslab.org/install" >&2
+	exit 127
+fi
+
+SCRIPTS_HOME="$(dirname "$src")"
+SCRIPTS_REPO_ROOT="${SCRIPTS_REPO_ROOT:-$(dirname "$SCRIPTS_HOME")}"
+export SCRIPTS_HOME SCRIPTS_REPO_ROOT
+exec scala-cli run -q "$src" --main-class "scripts.$main" -- "$@"
