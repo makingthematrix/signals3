@@ -37,17 +37,14 @@ class ActorSystem[Msg : ClassTag] private (
 			respondDone(p)
 		} else respondInvalidId(p, system.id)
 
-	// An initialized actor auto-registers itself with its system (see `ActorImpl`), so the id of an actor
-	// built with this system in scope is usually already in `actorRefs` when an explicit `Register`
-	// arrives. A `Register` with `asChild` is therefore treated as an upgrade of that self-registration
-	// (it only adds the children link) rather than a conflict; a plain `Register` for a taken id
-	// stays a conflict.
+	// An explicit child registration can upgrade the same actor's self-registration, adding tags and a child link.
 	private def register(ref: ActorRef[Msg], tags: Set[ActorTag], asChild: Boolean, p: Option[Promise[SystemMsg]]): Unit =
 		Option(actorRefs.get(ref.id)) match {
-			case Some((_, oldTags)) if asChild =>
-				actorRefs.replace(ref.id, (ref, oldTags ++ tags))
-				children.put(ref.id, ref)
-				respond(p, Ref(ref))
+			case Some((actor, oldTags)) if asChild && !children.contains(actor.id) && (actor.registrationIdentity eq ref.registrationIdentity) =>
+				// the registration identity part is to prevent a situation when another actor with the same id tries to register as a child
+				actorRefs.replace(actor.id, (actor, oldTags ++ tags))
+				children.put(actor.id, actor)
+				respond(p, Ref(actor))
 			case Some(_) =>
 				respondInvalidId(p, ref.id)
 			case None =>

@@ -71,15 +71,21 @@ class ActorSystemSpec extends FunSuite{
 			case _ => fail("registering the first actor failed")
 		}
 
-		// it's not ok to register them in the same actor system
-		// but it's also not a failure: redundant Register messages may happen - they should be ignored
+		// The second actor cannot claim the ID, even by asking to become a child.
 		val bTags: Set[ActorTag] = Set(ActorTag.Stats)
 		tryResultCF(sys ? Register(LocalActorRef(b), bTags)) match {
 			case Failure(InvalidIdException("dup")) =>
 			case Success(Ref(ref)) => fail("registering the second actor succeeded - it should have failed")
 			case res => fail(s"something went wrong: $res")
 		}
-		// the failed registration did not leak its tags into the registry
+		expectFailureCF(sys ? Register(LocalActorRef(b), bTags, asChild = true), InvalidIdException("dup"))
+		expectFailureCF(sys ? RegisterAsChild(LocalActorRef(b), bTags), InvalidIdException("dup"))
+		// A taken child ID would yield InvalidId instead of the system's ordinary refusal to spawn.
+		tryResultCF(sys ? Spawn(actorId = "dup")) match {
+			case Failure(InvalidStateException("sys", _)) =>
+			case other => fail(s"Expected no child with ID dup, got $other")
+		}
+		// the failed registrations did not leak their tags into the registry
 		expectFailureCF(sys ? AskForRef(tags = bTags), NoRefFound(bTags))
 
 		val ref = awaitRef(sys, "dup")

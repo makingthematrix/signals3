@@ -4,6 +4,8 @@ import io.github.makingthematrix.signals3.CloseableFuture
 import scala.Conversion.into
 
 trait ActorRef[Msg] {
+	private[actors] def registrationIdentity: AnyRef = this
+
 	def ask(msg: SystemMsg): CloseableFuture[SystemMsg]
 	inline def ?(msg: SystemMsg): CloseableFuture[SystemMsg] = ask(msg)
 	
@@ -23,6 +25,8 @@ trait ActorRef[Msg] {
 
 // Local actor reference - direct to Actor instance
 class LocalActorRef[Msg] private[actors] (private val actor: Actor[Msg, ?]) extends ActorRef[Msg] {
+	private[actors] override def registrationIdentity: AnyRef = actor
+
 	override def ask(msg: SystemMsg): CloseableFuture[SystemMsg] = actor.ask(msg)
 	override def tell(msg: SystemMsg): Unit = actor.tell(msg)
 	

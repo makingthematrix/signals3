@@ -144,20 +144,19 @@ touches the same code, the entry says so.
    it does not depend on the order of the two registrations, but every upgrade without tags
    (`Register(ref, asChild = true)`, as in `Utils.sysChild`) would wipe the actor's own tags.
 
-   What is left:
-   - **The opposite order still loses tags.** If the explicit `Register(asChild = true)` is processed
+   The upgrade also checks that the registered owner and the incoming reference identify the same
+   actor. Local references compare the underlying actor by identity, so a new wrapper from an explicit
+   registration works. For opaque references, only the same reference instance can upgrade. A
+   different actor gets `InvalidId` without changing the stored reference, tags, or child link.
+
+   **Remaining gap: the opposite order still loses tags.** If the explicit `Register(asChild = true)` is processed
      *before* the self-registration, the self-registration is a plain `Register` for a taken id and is
      refused with `InvalidId` - the actor's own tags (`ActorBuilder.withTags`) never arrive. Reproduced
      by sending the two messages by hand in that order: the actor is found by the tags of the explicit
      message and not by its own. The self-registration is sent first, so this needs the two messages
      to be reordered (`Issues.md` #1); I have not seen it happen on its own.
-   - The upgrade now also replaces the stored *reference* with the one from the message. The branch
-     cannot tell "the same actor again" from "another actor with the same id", so a second actor can
-     take over a registered id with `Register(asChild = true)`. Before the fix the registry kept the
-     first reference while `children` got the second one, which was not right either.
-   - The comment above `ActorSystem.register` still says the upgrade "only adds the children link".
 
-   P4.2 rewrites this branch for the tagged entries - it must keep the union of the tags.
+   P4.2 rewrites this branch for the tagged entries; preserve the owner check and the tag union.
 5. **FIXED.** **`SysRequeueT` was an unnecessary trusted `TypeTest`.** `SysRequeue` has no type
    parameters, so a plain `case (rq: SysRequeue, p)` is fully checked. The given is removed and the
    case is matched with the plain type pattern (by the maintainer).
@@ -453,10 +452,10 @@ Verify: `scripts/check --clean`; `DifferentMessageTypesSpec`, `ActorSpec`, `Acto
 
 1. `actorRefs: ConcurrentHashMap[String, (entry: AnyActorRef, tags: Set[ActorTag])]`; the lookup helper
    returns `Option[AnyActorRef]`.
-2. `register(entry: AnyActorRef, tags, asChild, p)`: as today, answering `entry.toRef`. The upgrade
-   branch gets a guard - `case Some(existing) if asChild && existing.entry.msgTag == entry.msgTag` - so
-   an id cannot be upgraded with a reference of another type - and keeps the union of the tags of
-   bug 4: `actorRefs.replace(entry.id, (entry, existing.tags ++ tags))`.
+2. `register(entry: AnyActorRef, tags, asChild, p)`: preserve the existing actor-identity guard for
+   child upgrades and additionally require `existing.entry.msgTag == entry.msgTag`. A matching tag
+   alone does not prove identity. Retain the existing entry, merge its discovery tags with `tags`,
+   and answer with the registered entry's `toRef`.
 3. `processSysEntry`: `case (reg: Register[?], p)` and `case (reg: RegisterAsChild[?], p)`; delete
    `RegisterT` and `RequeueT` here and `RegisterAsChildT` (plus the `TypeTest` import) in `ActorImpl`.
 4. `AskForRef` / `AskForRefAsync`, by id and by tags: `respond(p, entry.toRef)`, `sender ! entry.toRef`.
