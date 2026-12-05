@@ -1,0 +1,576 @@
+# Different Message Types - Plan
+
+Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
+"Make it easier to create children who use different type of messages".
+
+**Status: analysis only - no source file was changed.** The whole plan was prototyped in a throwaway
+copy of the repository under `/tmp`, so every step below is known to compile and pass. The prototype
+diff is saved (git-ignored) in `.thinkrail/context/different-message-types-prototype.patch`; it
+applies cleanly to the current sources and can serve as a reference while implementing. It is
+a feasibility prototype, not the final code: its tests are drafts and it has no Scaladoc.
+
+Revision 2: the type check is tag equality (E1) and the preferred message types are defined (E2).
+
+## Goal
+
+1. `Register` and `RegisterAsChild` register a child whose message type differs from the parent's.
+2. An `ActorSystem[Msg]` registers actors of any message type; they are discoverable by id and by tags,
+   and other actors can send them messages of *their* type (the `LogActor` with `LogMsg` in a system
+   of, say, `String` actors).
+3. `ActorImpl.children` and `ActorSystem.actorRefs` store `(ActorRef[?], ClassTag[?])` tuples, in the
+   fashion of `Behaviors.AnyPF`/`AnyTF`, and the `ClassTag` is used to get the typed reference back
+   and to verify that a message sent to an actor is of the actor's type.
+
+`Spawn` stays the regular path for families sharing one message type and is not changed.
+
+## Decisions
+
+### Decided
+
+| # | Decision |
+|---|----------|
+| E1 | **The equality rule.** A typed reference is given out, and a message is delivered, only when the `ClassTag` of the requested / sender's message type is *equal* to the stored one - exactly as `Behaviors.getPBeh` does. No subtype relation is honoured and no message value is inspected. |
+| E2 | **Preferred message types.** Scaladoc and the specifications recommend, as `Msg`: an enum, a sealed trait hierarchy, or a case class - plus `String` and the primitive types in a few well-defined cases. See D7 for the text. |
+
+### To confirm
+
+The plan follows the recommended answer of each. Everything else follows from them.
+
+| # | Decision | Recommended | Alternative |
+|---|----------|-------------|-------------|
+| C1 | Where the `ClassTag` comes from | `Register`, `RegisterAsChild`, `Ref`, and `Requeue` carry it as `(using val msgTag: ClassTag[Msg])` - summoned at the call site, like `Behaviors.registerPBeh` | A `msgTag` member of `ActorRef` itself. Simpler messages, but then the tuples in the maps are redundant, which is not what you asked for |
+| C2 | Scope of the child side (P6) | Relax `parent`/`system` to `ActorRef[?]`/`ActorSystem[?]` in `Actor`, `ActorImpl`, `ActorBuilder`. Needed for a differently-typed actor to auto-register, to notify its parent/system when it closes, and to send by path. The `LogActor` skeleton already passes both to `ActorImpl` | Stop after P5: such actors are built with no parent/system and registered by hand; a closed one stays in the registries until someone sends `Unregister`/`ActorClosed` for it |
+| C3 | `MutableActor.child[M : ClassTag](id)` (P3) | Add it. Without it the tag stored in `children` is only ever used for the `Ref` response - a behavior has no way to reach a child | Skip it; the registrant keeps the typed ref it registered |
+| C4 | A delivered `Requeue` answers `Done` (P4) | Yes. Today an asked `Requeue` never completes when it is delivered; the type check needs a failure answer, so the success answer comes with it | Keep the silence on success |
+
+## Current state (verified)
+
+Baseline at `e23654a`: `scripts/check --clean` - 0 errors, 0 warnings; the seven actor suites - 203
+tests pass. The full suite has 673 tests (counted in the prototype runs; I did not run the full suite
+at the baseline separately).
+
+### How `Behaviors` does it (the pattern to mirror)
+
+- One registry for all types: `pbehs: ConcurrentHashMap[String, AnyPF]`, where
+  `AnyPF = (pf: PartialFunction[(?, MutableActor[?, ?]), Option[Any]], msgTag: ClassTag[?], stateTag: ClassTag[?])`.
+- `AnyPF.apply[Msg, State](pf, msgTag, stateTag)` is the single place which erases the types.
+- `registerPBeh[Msg, State](pbeh)(using msgTag, stateTag)` takes the tags from the call site.
+- `getPBeh[Msg, State](id)(using msgTag, stateTag)` gives the behavior back only when both tags are
+  *equal* to the stored ones, and only then casts.
+
+### Where the message type is baked in today
+
+| Site | Today | Consequence |
+|------|-------|-------------|
+| `ActorImpl.children` (l.42) | `ConcurrentHashMap[String, ActorRef[Msg]]` | children must share the parent's type |
+| `ActorImpl.registerAsChild` (l.218) + `RegisterAsChildT` (l.232) | trusted `TypeTest[SystemMsg, RegisterAsChild[Msg]]` | a `RegisterAsChild` of another type is cast blindly to `ActorRef[Msg]` |
+| `ActorSystem.actorRefs` (l.26) | `(ActorRef[Msg], Set[ActorTag])` | all registered actors must share the system's type |
+| `ActorSystem` `RegisterT`, `RequeueT` (l.80-81) | trusted `TypeTest`s | same blind cast for `Register` and `Requeue` |
+| `ActorSystem.tell/ask(msg: into[Msg], path)` (l.214, l.266), `Requeue` (l.169) | `ref.tell(msg)` on `ActorRef[Msg]` | routing assumes the destination takes `Msg` |
+| `SystemMsg.Ref[Msg](ref)` | no type information at runtime | every receiver casts: 20 `asInstanceOf[ActorRef[...]]` in the tests |
+| `Actor.parent`, `Actor.system`, `ActorImpl` ctor (l.33-34), `ActorBuilder` (l.54-55, l.463-485) | `ActorRef[Msg]`, `ActorSystem[Msg]` | a child cannot have a parent or a system of another type |
+| `ActorImpl.ask/tell(msg, path)` (l.146, l.160) | `system.get.ask/tell(msg, path)` | path sends go through the typed system API |
+| `LogActor` | `parent: ActorRef[LogMsg], system: ActorSystem[LogMsg]` | can only live among `LogMsg` actors |
+
+What does *not* depend on the message type: everything a parent or a system does to a child
+(`Close` on shutdown) and everything a child does to them (`Register` at init, `ActorClosed` at close)
+are system messages. That is why the refactoring is mostly mechanical.
+
+### Bugs found during analysis
+
+1. **`ActorSystem` uses `children.contains(id)`** (l.73 in `removeChild`, l.185 in `spawn`).
+   `children` is a `ConcurrentHashMap`, whose `contains(x)` is the legacy `containsValue` - with an id
+   it is always `false`. Two consequences:
+   - `sys ? Spawn(actorId = <id of an existing child>)` answers `InvalidState` instead of the intended
+     `InvalidId` - reproduced against the compiled baseline;
+   - a system never removes a closed child from `children`: `super.removeChild` is unreachable, so the
+     entry leaks and gets a redundant `Close` when the system shuts down - this one follows from the
+     code, I did not observe it directly (`children` is not visible from outside).
+
+   `ActorImpl` uses `containsKey` correctly; these two were missed when `children` became a
+   `ConcurrentHashMap` in `e23654a`. Fixed in P4, with a regression test.
+2. Stale docs in `SystemMsg.scala`: the scaladoc still lists `NewChild(child)`, and the `trusted`
+   scaladoc explains itself with `Spawn[State]`, which has no type parameter any more. Fixed in P7.
+
+### Observations (not fixed by this plan)
+
+- `ActorSystem` handles `Unregister(id)` by removing the actor from `actorRefs` only; if it was also
+  a child, it stays in `children`, and its later `ActorClosed` is answered with `InvalidId` and the
+  `children` entry is never removed.
+- `Register(ref, tags, asChild = true)` for an already self-registered actor (the "upgrade") drops the
+  `tags` of the explicit message - the tags of the self-registration win. `Utils.sysChild(sys, builder, tags)`
+  in the tests is affected whenever the self-registration arrives first.
+- `SysRequeueT` is a trusted `TypeTest` for `SysRequeue`, which has no type parameters - a plain
+  `case (rq: SysRequeue, p)` would do.
+- `ConversionActorSpec` has `waitFor(...)` calls not wrapped in `assert`, and some tests take exactly
+  the 5 s timeout while passing: "path-based tell and ask convert the argument" in every run I looked
+  at, three or four others in some runs - most likely when two consecutive `!` are reordered
+  (`Issues.md` #1). The suite takes 12-31 s depending on how many do. It looks like a slowdown caused
+  by the change, but it is there at the baseline as well.
+- Flaky under load, each seen once in a parallel run of all actor suites and passing in two reruns:
+  `ActorSpec` "AddOnUnpause and RemoveOnUnpause via system messages" and `ActorSystemSpec` "closing a
+  system cascades close to the actors registered as its children" (a possible cause: `sysChild`
+  swallows the result of its `Register` with `awaitCF` and a 1 s timeout).
+- One baseline run of `ActorSystemSpec` took 638 s because "a tag query returns NoRefFound after the
+  tagged actor is unregistered" took 593 s. It ran in 3 s alone and normally in every later run, so I
+  could not tell what it was (possibly the machine going to sleep).
+
+---
+
+## Design
+
+### D1. The registry entry
+
+In `ActorRef.scala`, next to the reference types:
+
+```scala
+private[actors] type AnyActorRef = (ref: ActorRef[?], msgTag: ClassTag[?])
+
+private[actors] object AnyActorRef {
+	inline def apply[Msg](ref: ActorRef[Msg])(using msgTag: ClassTag[Msg]): AnyActorRef = (ref, msgTag)
+
+	extension (entry: AnyActorRef) {
+		inline def id: String = entry.ref.id
+
+		// typed retrieval, like getPBeh: only for an equal tag
+		def as[M](using ct: ClassTag[M]): Option[ActorRef[M]] =
+			if (entry.msgTag == ct) Some(entry.ref.asInstanceOf[ActorRef[M]]) else None
+
+		// the Ref message, carrying the tag
+		def toRef: SystemMsg.Ref[?] =
+			SystemMsg.Ref[Any](entry.ref.asInstanceOf[ActorRef[Any]])(using entry.msgTag.asInstanceOf[ClassTag[Any]])
+	}
+}
+```
+
+- `children: ConcurrentHashMap[String, AnyActorRef]`.
+- `actorRefs: ConcurrentHashMap[String, (entry: AnyActorRef, tags: Set[ActorTag])]` - nested, so the
+  same entry value goes into both maps of a system and the extensions work on both. (A flat triple
+  `(ref, msgTag, tags)` is the alternative; it needs the helpers twice.)
+- The two `?` of the tuple are not connected for the compiler, exactly as in `AnyPF`. These two
+  methods hold the only casts on references; everything else goes through `as`.
+
+### D2. Two rules for the tag (E1)
+
+1. **Registration accepts any type.** The tag is stored, nothing is compared.
+2. **Everything else needs equal tags.**
+   - *Typed retrieval*: `entry.as[M]` and `Ref.as[M]` give the reference only for `M` equal to the
+     stored tag.
+   - *Delivery*: a message routed by the system (a path send, a `Requeue`) reaches its destination
+     only when the sender's message type is equal to the destination's - which is the same `as[M]`
+     with the sender's tag.
+
+What follows from the rule:
+
+- The check compares *declared* types; the message value is never inspected. No special case for
+  primitive types, no check of the `ask` response (asker and destination have one type), and the
+  cost per message is one `ClassTag` comparison.
+- Related types are different types. An actor of `Any`, or an actor whose `Msg` is one case of
+  a hierarchy (`ActorBuilder[Circle]` under `sealed trait Shape`), is not reachable by path from
+  a `Shape` sender. Actors which talk to each other declare the same `Msg` - the root of the hierarchy.
+- The tag is taken where the message container is built. `tell`/`ask` have the expected type `Msg`,
+  so any argument works. Only a site *without* an expected type infers the tag from the argument, and
+  the only such site with a message in it is `Requeue(actorId, msg)`, an internal message:
+  - an enum case is typed as its enum: `Requeue(id, Note.Text("x"))` carries the tag of `Note`;
+  - a case class of a sealed trait is typed as itself: `Requeue(id, Circle(1))` carries the tag of
+    `Circle` and is rejected by a `Shape` actor; with the root type - `Requeue(id, Circle(1): Shape)` -
+    it is delivered.
+
+  All three verified in a test. The library builds its `Requeue`s with the declared type, so this
+  concerns only hand-made ones; it goes into the `Requeue` scaladoc.
+
+### D3. `SystemMsg`
+
+```scala
+case Register[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty, asChild: Boolean = false)(using val msgTag: ClassTag[Msg])
+case RegisterAsChild[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty)(using val msgTag: ClassTag[Msg])
+case Ref[Msg](ref: ActorRef[Msg])(using val msgTag: ClassTag[Msg])
+case Requeue[Msg](actorId: String, msg: Msg, tryNumber: Int = 0)(using val msgTag: ClassTag[Msg])
+```
+
+Verified on Scala 3.9.0: the `using val` clause is legal on an enum case, the default arguments keep
+working, `case Ref(ref)` patterns keep compiling (the pattern covers the first parameter list only),
+and equality ignores the tag.
+
+- `Register`/`RegisterAsChild` are matched with `case (reg: Register[?], p)` - a wildcard type pattern
+  is fully checked at runtime. `Requeue` is matched with a type variable pattern,
+  `case (rq: Requeue[m], p) => requeue[m](rq, p)`, which gives the handler a typed `Requeue[M]` with
+  its `ClassTag[M]` and no cast (verified, no warning). The trusted `RegisterT`, `RegisterAsChildT`,
+  and `RequeueT` are deleted - three blind casts go away.
+- `Ref` gets a typed accessor in `object SystemMsg`, found without an import:
+  `extension (r: Ref[?]) def as[M](using ClassTag[M]): Option[ActorRef[M]]`.
+  This is what the next task needs: an actor receiving a `Ref` asks `r.as[LogMsg]`.
+
+### D4. The failure for a wrong-typed message
+
+Following the `InvalidIdException` / `invalidId` / `respondInvalidId` trio, in `Actor.scala` and `ActorImpl`:
+
+```scala
+final case class WrongMsgTypeException(actorId: String, expected: String, msg: String) extends IllegalArgumentException(...)
+def wrongMsgType[Msg](actorId: String, expected: ClassTag[?], msg: Any)(using ExecutionContext): CloseableFuture[Msg]
+final protected def respondWrongMsgType(pOpt: Option[Promise[SystemMsg]], entry: AnyActorRef, msg: Any): Unit
+```
+
+`tell` logs through `Logger.error` (no promise); `ask` returns the failed future; an asked `Requeue`
+fails its promise. Nothing reaches the destination's queue.
+
+### D5. The child side (P6)
+
+`parent: Option[ActorRef[?]]` and `system: Option[ActorSystem[?]]`. The only regular-message use of
+`system` inside `ActorImpl` is the path forwarding, which moves to two methods on `ActorSystem`
+generic in the sender's message type:
+
+```scala
+private[actors] def route[M : ClassTag](msg: M, path: ActorPath): Unit
+private[actors] def routeAsk[M : ClassTag](msg: M, path: ActorPath): CloseableFuture[M]
+```
+
+The typed public methods become thin wrappers (`tell(msg: into[Msg], path) = route[Msg](msg, path)`,
+`ask(...) = routeAsk[Msg](msg, path)`), so there is one implementation of the routing. With that, a
+`LogMsg` actor in a `String` system can send by path to another `LogMsg` actor, and a send to a
+`String` actor is rejected.
+
+### D6. Not changed
+
+- The `systems` map, `RemoteSystem[Msg]`, `RegisterSystem`, `ConversionRemoteSystem`. A remote ref is
+  still typed with the *local* system's `Msg` (`Ref(RemoteActorRef(..., toRemote))` gets that tag).
+  A remote actor whose type differs from its own system's cannot receive regular messages from another
+  system: the message is rejected at the destination system. This belongs to the TODO item "The ability
+  to register actors from another actor system".
+- `Spawn`, `AskForRef`, `AskForRefAsync`, `AskForSystem*` signatures.
+
+### D7. The preferred message types (E2)
+
+The type checks see only what a `ClassTag` sees - the erased class of the declared `Msg` - and compare
+it for equality. That is exact for a closed, non-generic type, so this is what the documentation
+recommends. The statement below is the source for the Scaladoc (P7) and for the specifications when
+they are written (the repository has no spec files yet; TODO item "Write specs and Scaladoc").
+
+> **Message types.** Declare the message type of an actor as one of:
+> - an **enum** - the default choice;
+> - a **sealed trait hierarchy** of case classes and case objects - `Msg` is the sealed root;
+> - a single **case class**, when the actor takes one kind of message.
+>
+> The type must not be generic. Actors which exchange messages declare the same `Msg`: for a hierarchy
+> that is always its root, never one of its cases.
+>
+> `String` and the primitive types are fine where the value is the whole message:
+> - `Unit` - a trigger: the actor is only told to act, everything else is in its state;
+> - `Int`, `Long`, `Double` - a stream of plain numbers: a counter, an accumulator, measurement samples;
+> - `Boolean` - a switch;
+> - `String` - lines of text, and prototypes and tests.
+>
+> As soon as an actor needs two kinds of messages, or the meaning of the value is not obvious from
+> its type, make it an enum.
+>
+> Not recommended: generic types (`List[X]`, `Option[X]`, `Either[A, B]`, tuples, generic case
+> classes) - their type arguments are erased, so `List[Int]` and `List[String]` count as one message
+> type; `Any`/`AnyRef` and open (non-sealed) hierarchies.
+
+Notes for the wording:
+
+- The list of the primitive cases is my proposal - adjust it to taste.
+- An enum has one advantage over a sealed trait worth a sentence: its cases are typed as the enum
+  wherever they are built (D2).
+- The existing tests fit: `String`, `Int`, `Unit` in most of them, `enum MyMsg`, `sealed trait Proto`
+  and the case classes `MsgA`/`MsgB` in `ConversionActorSpec`.
+- Nothing enforces the recommendation; a discouraged type keeps working within the limits above.
+
+---
+
+## The plan
+
+Every phase ends with `scripts/check --clean` at 0 errors / 0 warnings and the listed suites green.
+Suites below are in `io.github.makingthematrix.signals3.actors`; the unrelated-flaky rule of AGENTS.md
+applies (one rerun) - see the two flaky tests under "Observations".
+
+### P0. Baseline
+
+`scripts/check --clean`, then `scripts/spec 'io.github.makingthematrix.signals3.actors.*'`: 203 tests,
+about 2 minutes. Note how long `ConversionActorSpec` takes, so its silent timeouts are not mistaken
+for a regression later.
+
+### P1. `SystemMsg`: the tag travels with `Register`, `RegisterAsChild`, `Ref`, `Requeue`
+
+1. `SystemMsg.scala`: add `(using val msgTag: ClassTag[Msg])` to the four cases (D3).
+2. `object SystemMsg`: add the `as[M]` extension on `Ref[?]`.
+3. `src/test/.../actors/Utils.scala`: `sysChild[Msg, State]` -> `sysChild[Msg : ClassTag, State]`. It is
+   the only compile error in the whole code base: every other call site is concrete or already has a
+   `ClassTag[Msg]` in scope (`ActorImpl`, `ActorSystem`, including the two `Requeue`s the system builds).
+
+Nothing else changes yet - the old trusted `TypeTest`s still compile. Verified as a standalone step.
+Verify: `scripts/check --clean`; `ActorSpec`, `ActorSystemSpec`.
+
+### P2. `AnyActorRef` and the wrong-type failure (additive)
+
+1. `ActorRef.scala`: the `AnyActorRef` type and object, as in D1.
+2. `Actor.scala`: `WrongMsgTypeException`, `wrongMsgType`. `ActorImpl`: `respondWrongMsgType` (D4).
+3. Scaladoc for all of it, in the style of the `AnyPF` comments in `Behaviors`, stating the two rules
+   of D2.
+
+Verify: `scripts/check --clean` (nothing uses the new code yet; `private[actors]` members do not trip
+`-Wunused`).
+
+### P3. `ActorImpl.children`
+
+1. `children: ConcurrentHashMap[String, AnyActorRef]`; `import AnyActorRef.*` in the class.
+2. `registerAsChild(entry: AnyActorRef, p)`:
+   `if (children.putIfAbsent(entry.id, entry) == null) respond(p, entry.toRef) else respondInvalidId(p, entry.id)`.
+3. `processSysEntry`: `case (reg: RegisterAsChild[?], p) => registerAsChild((reg.actor, reg.msgTag), p)`.
+   **Keep the `RegisterAsChildT` given for now** - `ActorSystem` still uses it until P4.
+4. `spawn`: `children.put(child.id, AnyActorRef(child))` (the child has the parent's type).
+5. `shutdown`: `children.values.asScala.foreach(child => child.ref ! SystemMsg.Close)`.
+6. `ActorSystem`, the minimum to keep it compiling: the two `children.put(ref.id, ref)` in `register`
+   become `children.put(ref.id, AnyActorRef(ref))`.
+7. (C3) `MutableActor`: `def child[M : ClassTag](childId: String): Option[ActorRef[M]]`; in `ActorImpl`:
+   `Option(children.get(childId)).flatMap(_.as[M])`.
+
+Tests - a new suite `DifferentMessageTypesSpec` with message types of its own (an enum and a small
+sealed trait hierarchy; not `LogMsg`, so it does not depend on the next task). Per AGENTS.md: ids
+unique to the suite (`dmt-...`), no `Behaviors.reset()`, results of `Register*` asserted, `waitFor`
+wrapped in `assert`.
+- `RegisterAsChild` with a child of another type answers a `Ref` whose `msgTag` is the child's;
+  `r.as[Child]` is defined and delivers, `r.as[Parent]` is empty.
+- A second `RegisterAsChild` with the same id fails with `InvalidIdException`.
+- Closing the parent closes the child of another type.
+- `child[M]`: defined for the right type, empty for the wrong type and for an unknown id; a behavior
+  sends to the child through it; a spawned child is found under the parent's type.
+
+Verify: `scripts/check --clean`; `DifferentMessageTypesSpec`, `ActorSpec`, `ActorIntegrationSpec`,
+`ActorSystemSpec`. Until P4 a system still takes the type of a `Register`/`RegisterAsChild` on trust.
+
+### P4. `ActorSystem.actorRefs`, the checked routing, the `contains` fix
+
+1. `actorRefs: ConcurrentHashMap[String, (entry: AnyActorRef, tags: Set[ActorTag])]`; the lookup helper
+   returns `Option[AnyActorRef]`.
+2. `register(entry: AnyActorRef, tags, asChild, p)`: as today, answering `entry.toRef`. The upgrade
+   branch gets a guard - `case Some(existing) if asChild && existing.entry.msgTag == entry.msgTag` - so
+   an id cannot be upgraded with a reference of another type.
+3. `processSysEntry`: `case (reg: Register[?], p)` and `case (reg: RegisterAsChild[?], p)`; delete
+   `RegisterT` and `RequeueT` here and `RegisterAsChildT` (plus the `TypeTest` import) in `ActorImpl`.
+4. `AskForRef` / `AskForRefAsync`, by id and by tags: `respond(p, entry.toRef)`, `sender ! entry.toRef`.
+   The remote branches and `AskForSystem*` compile unchanged and pick up the system's own tag.
+5. The typed routing, local branches - the equality rule through `as`:
+   ```scala
+   private def tellLocal(actorId: String, msg: Msg): Unit = actorRef(actorId) match {
+   	case Some(entry) => entry.as[Msg] match {
+   		case Some(ref) => ref.tell(msg)
+   		case None      => respondWrongMsgType(None, entry, msg)
+   	}
+   	case None => this ! Requeue(actorId, msg)
+   }
+
+   private def askLocal(actorId: String, msg: Msg): CloseableFuture[Msg] = actorRef(actorId) match {
+   	case Some(entry) => entry.as[Msg] match {
+   		case Some(ref) => ref.ask(msg)
+   		case None      => wrongMsgType(actorId, entry.msgTag, msg)
+   	}
+   	case None => invalidId(actorId)
+   }
+   ```
+   They replace the three `tell` and the two `ask` local branches of `tell/ask(msg: into[Msg], path)`.
+6. `Requeue`: `case (rq: Requeue[m], p) => requeue[m](rq, p)` with
+   ```scala
+   private def requeue[M](rq: Requeue[M], p: Option[Promise[SystemMsg]]): Unit = {
+   	given ClassTag[M] = rq.msgTag
+   	actorRef(rq.actorId) match {
+   		case Some(entry) => entry.as[M] match {
+   			case Some(ref) => ref.tell(rq.msg); respondDone(p)          // C4
+   			case None      => respondWrongMsgType(p, entry, rq.msg)
+   		}
+   		case None if rq.tryNumber < 2 => this ! Requeue[M](rq.actorId, rq.msg, rq.tryNumber + 1)
+   		case None                     => respondInvalidId(p, rq.actorId)
+   	}
+   }
+   ```
+   `SysRequeue` and the `SystemMsg` overloads of `tell`/`ask`: `entry.ref.tell(msg)` / `entry.ref.ask(msg)`,
+   no check - every actor takes system messages.
+7. The system's self-registration: `actorRefs.put(id, (AnyActorRef(LocalActorRef(this)), tags))`.
+8. Bug 1: `children.contains` -> `children.containsKey` in `removeChild` and `spawn`.
+9. Update the comment above the remaining trusted `TypeTest`s.
+
+Tests, added to `DifferentMessageTypesSpec`:
+- An actor of another type registered with `Register(ref, Set(ActorTag.Log))` is found by id and by
+  tags; the `Ref` carries its tag; `as` of the right type delivers with `!` and `?`, `as[String]` is empty.
+- The system's own `Ref` carries the system's tag.
+- `Register(asChild = true)` of another type: closing the system closes the actor.
+- `sys.tell(<Msg>, Local(id))` to an actor of another type: nothing is delivered, an error is logged
+  (`CapturingLogger`), the actor stays usable. `sys.ask(...)` fails with `WrongMsgTypeException`.
+- `Requeue` of the wrong type fails with `WrongMsgTypeException`; of the right type it is delivered to
+  the differently-typed actor and answers `Done`.
+- The declared type decides (D2): an enum case in a `Requeue` is delivered; a case class of a sealed
+  trait is rejected unless ascribed to the root; the typed reference takes both.
+- Equal, not related: an actor of `Any` is not reachable by path from the system's type, and still
+  works through its typed reference.
+- A system of a primitive type (`Int`) routes `ask(41, Local(id))` - primitives are among the
+  preferred types (D7).
+- The upgrade guard: `Register(asChild = true)` with a taken id and another type fails with `InvalidId`.
+- Bug 1: `sys ? Spawn(actorId = <existing child>)` fails with `InvalidIdException`.
+- `AskForRefAsync` delivers a `Ref` with the right tag (extend `CapturingActor`, see P7).
+
+Verify: `scripts/check --clean`; all actor suites.
+
+**After P4 the three goals are met** for actors registered by message. P5 is the checkpoint.
+
+### P5. Checkpoint
+
+`scripts/spec 'io.github.makingthematrix.signals3.actors.*'`, then `sbt test`. A good point to commit,
+and to stop if C2 is answered with "not now".
+
+### P6. The child side: a parent and a system of another type (C2)
+
+1. `Actor.scala`: `def parent: Option[ActorRef[?]]`, `def system: Option[ActorSystem[?]]` (+ scaladoc).
+2. `ActorImpl`: the two constructor parameters; l.146 `system.get.routeAsk[Msg](msg, path)`; l.160
+   `system.get.route[Msg](msg, path)`. The init `Register`, the two `ActorClosed`, and `spawn` compile unchanged.
+3. `ActorBuilder`: the `parent`/`system` fields and the `copy` parameters; `withParent[P](parent: Actor[P, ?])`,
+   `withParent(parent: ActorRef[?])`, both `withParentIf`, `withSystem(system: ActorSystem[?])`, both `withSystemIf`.
+4. `ActorSystem`: generalize `tellLocal`/`askLocal` of P4 to the sender's type `M` and move the path
+   matching into `route` and `routeAsk` (D5), the typed `tell`/`ask` delegating to them:
+   ```scala
+   private[actors] def route[M : ClassTag](msg: M, path: ActorPath): Unit = if (!isClosed) path match {
+   	case Direct | Local(`id`) | Remote("", `id`) | Remote(`id`, `id`) => own(msg) match {
+   		case Some(m) => msgStream ! (m, None)
+   		case None    => respondWrongMsgType(None, selfEntry, msg)
+   	}
+   	case Local(actorId)        => routeLocal(actorId, msg)
+   	case Remote("", actorId)   => routeLocal(actorId, msg)
+   	case Remote(`id`, actorId) => routeLocal(actorId, msg)
+   	case Remote(systemId, _)   => remoteSystem(systemId) match {     // RemoteSystem[Msg] stays typed
+   		case Some(remote) => own(msg) match { case Some(m) => remote.tell(m, path); case None => Logger.error(...) }
+   		case None         => Logger.error(...)
+   	}
+   }
+
+   private def routeLocal[M : ClassTag](actorId: String, msg: M): Unit = actorRef(actorId) match {
+   	case Some(entry) => entry.as[M] match {
+   		case Some(ref) => ref.tell(msg)
+   		case None      => respondWrongMsgType(None, entry, msg)
+   	}
+   	case None => this ! Requeue[M](actorId, msg)
+   }
+
+   // The message as the system's own `Msg`, if `M` is the system's message type.
+   private def own[M](msg: M)(using mt: ClassTag[M]): Option[Msg] =
+   	if (mt == summon[ClassTag[Msg]]) Some(msg.asInstanceOf[Msg]) else None
+   ```
+   `routeAsk[M]` has the same shape: `entry.as[M]` then `ref.ask(msg)` for local actors, `invalidId`
+   for unknown ones, `wrongMsgType` for a mismatch. In the two branches which go through the system's
+   own type - the self-addressed paths and a remote system - `own(msg)` gives the `Msg`, and the
+   `CloseableFuture[Msg]` of the answer is cast to `CloseableFuture[M]` (the tags are equal there).
+   With `own`, those are the only casts in `ActorSystem`.
+   **Trap:** the self-addressed branch of `routeAsk` must enqueue directly -
+   `CloseableFuture.from(Promise[Msg]().tap { p => msgStream ! (m, Some(p)) })`. Going through the
+   system's own reference (`selfEntry.as[M]` then `ask`) calls `LocalActorRef.ask` ->
+   `Actor.ask(msg, Direct)` -> `routeAsk` again, forever. No existing test asks a system a regular
+   message, so nothing would catch it; the test below does.
+5. `LogActor`: `parent: ActorRef[?], system: ActorSystem[?]` (one line; or leave it to the LogActor task).
+
+Tests, added to `DifferentMessageTypesSpec`:
+- An actor of another type built with `.withSystem(sys)` and tags registers itself (found by tags, typed
+  `as`), and after it closes `AskForRef` fails with `InvalidIdException`.
+- A child of another type built with `.withParent(parent)` and registered with `RegisterAsChild`: after
+  the child closes, the same id can be registered again (before P6 it stays taken).
+- Path sends from an actor of another type through the system: `tell` and `ask` to an actor of its own
+  type are delivered and answered; `ask` to an actor of the system's type fails with `WrongMsgTypeException`.
+- A child spawned by an actor of another type registers in the system under its parent's type.
+- A system with a behavior (`SetBehavior`) answers a regular `ask` through `Direct`, `Local(id)`,
+  `Remote("", id)`, `Remote(id, id)`, and through its own `Ref` - the trap above.
+
+Verify: `scripts/check --clean`; all actor suites (`ConversionActorSpec` and `ActorSystemRemoteSpec`
+exercise the typed wrappers over `route`/`routeAsk`, including the conversion bridges).
+
+### P7. Test helpers, docs, TODO, full run
+
+1. `actors/Utils.scala` in the tests: replace the blind casts with the checked accessor in `awaitRef`,
+   `remoteRef`, both `spawn`, `refByTags`, `awaitRefByTags`, `systemRef`, and `CapturingActor`
+   (`case (r: Ref[?], p) => receivedRef = r.as[Msg]...`). `awaitRef` and `spawn` get `Msg : ClassTag`.
+   All 203 existing tests then verify the tag of every `Ref` the system hands out. (The 12 casts inside
+   the spec files can stay or follow.)
+2. **The preferred message types (E2, D7).** Put the statement of D7:
+   - in full into the class scaladoc of `Actor` (a "Message types" section), with `@tparam Msg`
+     pointing to it;
+   - as a short form with a link to `Actor` in `@tparam Msg` of `MutableActor`, `ActorImpl`,
+     `ActorBuilder` (class and `apply`), in the scaladoc of `ActorRef` and `ActorSystem` (both have
+     none today), and in the `Register`/`RegisterAsChild`/`Ref` entries of the `SystemMsg` scaladoc;
+   - the "same `Msg`, the root of the hierarchy" sentence where the equality rule is visible to the
+     user: `Ref.as`, `MutableActor.child`, `WrongMsgTypeException`;
+   - the declared-type note of D2 in the `Requeue` entry.
+   For the specifications: there are none in the repository yet, so add a sub-item to the TODO entry
+   "Write specs and Scaladoc" - "message types: the statement of D7 in DifferentMessageTypes.md" - so
+   it is carried over when they are written.
+3. Other docs: `SystemMsg` scaladoc (bug 2, the `Requeue` answer of C4), `Actor.parent`/`system`,
+   `ActorBuilder` class scaladoc, `ActorSystem` comments. Optionally a line in AGENTS.md "Testing Notes":
+   generic test helpers building `Register`/`Ref` need `Msg : ClassTag`, and two tags are compared with
+   `assert(a == b)` - munit's `assertEquals` refuses `ClassTag[?]` against `ClassTag[X]`.
+4. `TODO.md`: move "Simplify ActorSystem and maybe unite it with ActorRef" and "Make it easier to create
+   children who use different type of messages" to Done.
+5. `scripts/check --clean`, then `sbt test` (673 existing + the new suite).
+
+---
+
+## API changes in one place
+
+| Change | Kind |
+|--------|------|
+| `Register`, `RegisterAsChild`, `Ref`, `Requeue` need a `ClassTag[Msg]` where they are built | source-compatible at concrete call sites; generic code needs `Msg : ClassTag` |
+| `Ref.as[M]`, `Actor.WrongMsgTypeException`, `Actor.wrongMsgType`, `MutableActor.child[M]` (C3) | new |
+| A path send or a `Requeue` to an actor of another declared message type is rejected instead of delivered blindly | behaviour |
+| An asked `Requeue` answers `Done` when delivered (C4) | behaviour |
+| `sys ? Spawn(<existing child id>)` answers `InvalidId`; a system drops its closed children | bug fix |
+| `Actor.parent`/`system`, `ActorBuilder.withParent`/`withSystem` take any message type (P6) | source-breaking only for code which sends *regular* messages through `actor.parent`/`actor.system`; nothing in the repository does |
+| The preferred message types are documented (E2) | docs |
+
+## Risks and traps
+
+- **Equal means equal.** Related message types - a hierarchy root and one of its cases, `Any` and
+  anything - do not reach each other by path, and a hand-made `Requeue` of a sealed trait's case class
+  needs the root type (D2). This is by design (E1); the documentation of D7 is what keeps users out of it.
+- **`ClassTag` sees erased classes only**, as in `Behaviors`: `ActorRef[List[Int]]` and
+  `ActorRef[List[String]]` have equal tags; `Int` and `java.lang.Integer` have different ones. Covered
+  by the "not generic" recommendation of D7, not by code.
+- **The tag is as good as the declared type at the call site**, and with the equality rule nothing
+  looks at the message value: a reference obtained by a blind `asInstanceOf[ActorRef[X]]` and then
+  registered carries the tag of `X`, and messages of `X` will be delivered to it. The same trust model
+  as `Behaviors`. Using `Ref.as` instead of the cast closes the loop.
+- **The `routeAsk` self recursion**: see P6.4.
+- **Tag queries are not type-aware.** `AskForRef(tags = Set(ActorTag.Log))` returns the first match; if
+  a `String` actor carries the `Log` tag too (the existing tests do that), the asker may get a `Ref` for
+  which `as[LogMsg]` is empty. See the follow-ups.
+- **Message reordering** (`Issues.md` #1) is unchanged; new tests must not rely on the order of two `!`.
+- Between P3 and P4 the system still casts `Register`/`RegisterAsChild` blindly - do not stop there.
+
+## Possible follow-ups (not in this plan)
+
+- A type filter on the lookups, e.g. `AskForRef(..., msgTag: Option[ClassTag[?]])`, so "the actor tagged
+  `Log` which takes `LogMsg`" is one query.
+- A warning at registration for a discouraged message type: `Any`/`AnyRef`, or a generic class
+  (`msgTag.runtimeClass.getTypeParameters.nonEmpty`) - the part of D7 a `ClassTag` can detect.
+- A typed view of the parent (`parentAs[M]`), which needs the parent's tag in the child - the same
+  tuple once more.
+- A public generic send by path (`tellTo[M](msg, path)`) on top of `route`.
+- The observations above (`Unregister` vs `children`, tags dropped on upgrade, `SysRequeueT`, the
+  un-asserted `waitFor`s).
+
+## Verification record of the prototype
+
+Throwaway copy under `/tmp`, Scala 3.9.0, sbt 1.13.0, with the equality rule:
+
+- P1 alone (the four tagged cases + `sysChild`): `scripts/check --clean` at 0 errors / 0 warnings.
+- The P1-P3 intermediate state: `scripts/check --clean` at 0 / 0 (compiled only).
+- The P1-P4 state (with `child[M]` and the P7.1 helpers): `scripts/check --clean` at 0 / 0; actor
+  suites 212/212.
+- Everything (P1-P6 + P7.1): `scripts/check --clean` at 0 / 0; actor suites 215/215; full `sbt test`
+  685/685 (673 existing + 12 new).
+- Language-level facts checked on 3.9.0: the `using val` enum cases, the wildcard and the type
+  variable patterns, the named-tuple entry with its extensions, the typing of enum cases against
+  case classes of a sealed trait.
+- Bug 1 reproduced against the compiled classes of `e23654a`.
+
+The first revision of this plan (a per-message instance check instead of the equality rule) was
+prototyped as well and passed 684/684; it is superseded and its diff is not kept.
+
+Not covered by the prototype: the Scaladoc (including D7), the final wording of the log messages, and
+five of the tests listed above (the upgrade guard, `AskForRefAsync` with the tag of another type,
+a spawned child found through `child[M]`, a child spawned by a differently-typed actor, the `LogActor`
+signature in use). The prototype's own tests are drafts - one of them waits for registrations with
+a `Thread.sleep`.
