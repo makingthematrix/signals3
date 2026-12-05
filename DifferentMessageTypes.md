@@ -3,9 +3,9 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: a plan - of everything below, only bugs 1 and 3 are fixed in the sources** (ahead of the plan,
-each with a regression test in `ActorSystemSpec`; the suite counts in this document predate those
-tests). The whole plan was prototyped in a throwaway
+**Status: a plan - of everything below, only bugs 1-5 are fixed in the sources** (ahead of the plan;
+bugs 1, 3, and 4 each with a regression test in `ActorSystemSpec`; the suite counts in this document
+predate those tests). The whole plan was prototyped in a throwaway
 copy of the repository under `/tmp`, so every step below is known to compile and pass. The prototype
 diff is saved (git-ignored) in `.thinkrail/context/different-message-types-prototype.patch`; it
 applies cleanly to the current sources and can serve as a reference while implementing. It is
@@ -93,10 +93,13 @@ are system messages. That is why the refactoring is mostly mechanical.
    `ConcurrentHashMap` in `e23654a`. Both sites now use `containsKey`; the test "a system knows its
    children by id: Spawn with a child's id is InvalidId until the child closes" in `ActorSystemSpec`
    covers both.
-2. Stale docs in `SystemMsg.scala`: the scaladoc still lists `NewChild(child)`, and the `trusted`
-   scaladoc explains itself with `Spawn[State]`, which has no type parameter any more. Fixed in P7.
+2. **FIXED.** Stale docs in `SystemMsg.scala`: the scaladoc listed `NewChild(child)`, and the `trusted`
+   scaladoc explained itself with `Spawn[State]`, which has no type parameter any more. The `NewChild`
+   entry is gone and the examples use `Register[Msg]`. Two leftovers of the same kind remain, for P7.3:
+   the `trusted` scaladoc still speaks of actors "parameterized with the same `Msg` and `State`
+   types" (no remaining case has a `State`), and the `Spawn(...)` entry still lists an "initial state".
 
-Bugs 4-8 are **open**: recorded here, not fixed, and not scheduled in any phase below. Where a phase
+Bugs 6-8 are **open**: recorded here, not fixed, and not scheduled in any phase below. Where a phase
 touches the same code, the entry says so.
 
 3. **FIXED.** **`Unregister` of a child left it in the system's `children`.** `ActorSystem` handled
@@ -116,17 +119,37 @@ touches the same code, the entry says so.
    Covered by the test "Unregister removes a child from the children of the system at once" in
    `ActorSystemSpec`. Its first version - asserting only that the id is free after the child closes -
    failed before the fix; the assertion right after the `Unregister` was added after it.
-4. **OPEN. The tags of a `Register(asChild = true)` upgrade are dropped.** For an already
-   self-registered actor the upgrade branch only adds the `children` link - the `tags` of the explicit
-   message are ignored and the tags of the self-registration stay. Reproduced: after the upgrade with
-   `Set(ActorTag.Stats)`, `AskForRef(tags = Set(ActorTag.Stats))` fails with `NoRefFound`. Whether
-   the tags arrive depends on which of the two registrations is processed first; the test helper
-   `Utils.sysChild(sys, builder, tags)` is affected whenever the self-registration wins. P4.2 edits
-   this branch (the type guard) but does not change the tags.
-5. **OPEN. `SysRequeueT` is an unnecessary trusted `TypeTest`.** `SysRequeue` has no type
-   parameters, so a plain `case (rq: SysRequeue, p)` is fully checked. No wrong behavior - a leftover
-   which keeps the "trusted" machinery alive for a case that does not need it. P4.9 only updates the
-   comment above it.
+4. **FIXED, with one gap left.** **The tags of a `Register(asChild = true)` upgrade were dropped.**
+   For an already self-registered actor the upgrade branch only added the `children` link - the
+   `tags` of the explicit message were ignored and the tags of the self-registration stayed.
+
+   The fix (by the maintainer): the upgrade branch replaces the registry entry with
+   `(ref, oldTags ++ tags)` - the **union** of both tag sets, so the actor keeps its own tags and
+   gains the tags of the message. Covered by the test "Register with asChild for a self-registered
+   actor adds the tags of the message to its own tags" in `ActorSystemSpec` (it fails on the commit
+   before the fix).
+
+   The alternative - the tags of the message *replacing* the old ones - was considered and dropped:
+   it does not depend on the order of the two registrations, but every upgrade without tags
+   (`Register(ref, asChild = true)`, as in `Utils.sysChild`) would wipe the actor's own tags.
+
+   What is left:
+   - **The opposite order still loses tags.** If the explicit `Register(asChild = true)` is processed
+     *before* the self-registration, the self-registration is a plain `Register` for a taken id and is
+     refused with `InvalidId` - the actor's own tags (`ActorBuilder.withTags`) never arrive. Reproduced
+     by sending the two messages by hand in that order: the actor is found by the tags of the explicit
+     message and not by its own. The self-registration is sent first, so this needs the two messages
+     to be reordered (`Issues.md` #1); I have not seen it happen on its own.
+   - The upgrade now also replaces the stored *reference* with the one from the message. The branch
+     cannot tell "the same actor again" from "another actor with the same id", so a second actor can
+     take over a registered id with `Register(asChild = true)`. Before the fix the registry kept the
+     first reference while `children` got the second one, which was not right either.
+   - The comment above `ActorSystem.register` still says the upgrade "only adds the children link".
+
+   P4.2 rewrites this branch for the tagged entries - it must keep the union of the tags.
+5. **FIXED.** **`SysRequeueT` was an unnecessary trusted `TypeTest`.** `SysRequeue` has no type
+   parameters, so a plain `case (rq: SysRequeue, p)` is fully checked. The given is removed and the
+   case is matched with the plain type pattern (by the maintainer).
 6. **OPEN (tests). Un-asserted `waitFor`s in `ConversionActorSpec` hide timeouts.** The suite has
    `waitFor(...)` calls not wrapped in `assert`, and some tests take exactly the 5 s timeout while
    passing: "path-based tell and ask convert the argument" in every run I looked at, three or four
@@ -135,13 +158,13 @@ touches the same code, the entry says so.
    takes 12-31 s depending on how many time out; it looks like a slowdown caused by a change, but it
    is there at the baseline as well.
 7. **OPEN (tests). Two tests are flaky.** Both fail now and then and pass when rerun:
-   - `ActorSpec` "AddOnUnpause and RemoveOnUnpause via system messages" - failed twice, both times in
-     a parallel run of all the actor suites;
+   - `ActorSpec` "AddOnUnpause and RemoveOnUnpause via system messages" - failed three times, each
+     time in a parallel run of all the actor suites;
    - `ActorSystemSpec` "closing a system cascades close to the actors registered as its children" -
      failed three times: once in a parallel run of all the actor suites, once in a run of two suites
      (in the prototype copy), once with `ActorSystemSpec` running alone. Run as the only test, it
      passed 10 times out of 10, which suggests - on a small sample - that it needs the rest of its
-     suite to fail. The first failure predates the fixes of bugs 1 and 3.
+     suite to fail. The first failure predates all the bug fixes.
 
    Causes not established; a candidate for the second one is `sysChild` swallowing the result of its
    `Register` with `awaitCF` and a 1 s timeout.
@@ -380,7 +403,8 @@ Verify: `scripts/check --clean`; `DifferentMessageTypesSpec`, `ActorSpec`, `Acto
    returns `Option[AnyActorRef]`.
 2. `register(entry: AnyActorRef, tags, asChild, p)`: as today, answering `entry.toRef`. The upgrade
    branch gets a guard - `case Some(existing) if asChild && existing.entry.msgTag == entry.msgTag` - so
-   an id cannot be upgraded with a reference of another type.
+   an id cannot be upgraded with a reference of another type - and keeps the union of the tags of
+   bug 4: `actorRefs.replace(entry.id, (entry, existing.tags ++ tags))`.
 3. `processSysEntry`: `case (reg: Register[?], p)` and `case (reg: RegisterAsChild[?], p)`; delete
    `RegisterT` and `RequeueT` here and `RegisterAsChildT` (plus the `TypeTest` import) in `ActorImpl`.
 4. `AskForRef` / `AskForRefAsync`, by id and by tags: `respond(p, entry.toRef)`, `sender ! entry.toRef`.
@@ -423,7 +447,8 @@ Verify: `scripts/check --clean`; `DifferentMessageTypesSpec`, `ActorSpec`, `Acto
 7. The system's self-registration: `actorRefs.put(id, (AnyActorRef(LocalActorRef(this)), tags))`.
 8. ~~Bug 1: `children.contains` -> `children.containsKey` in `removeChild` and `spawn`.~~ Done ahead
    of the plan.
-9. Update the comment above the remaining trusted `TypeTest`s.
+9. Update the comment above the remaining trusted `TypeTest`s (after this phase only `RegisterSystemT`
+   is left - `SysRequeueT` is already gone, bug 5).
 
 Tests, added to `DifferentMessageTypesSpec`:
 - An actor of another type registered with `Register(ref, Set(ActorTag.Log))` is found by id and by
@@ -535,7 +560,7 @@ exercise the typed wrappers over `route`/`routeAsk`, including the conversion br
    For the specifications: there are none in the repository yet, so add a sub-item to the TODO entry
    "Write specs and Scaladoc" - "message types: the statement of D7 in DifferentMessageTypes.md" - so
    it is carried over when they are written.
-3. Other docs: `SystemMsg` scaladoc (bug 2, the `Requeue` answer of C4), `Actor.parent`/`system`,
+3. Other docs: `SystemMsg` scaladoc (the two leftovers of bug 2, the `Requeue` answer of C4), `Actor.parent`/`system`,
    `ActorBuilder` class scaladoc, `ActorSystem` comments. Optionally a line in AGENTS.md "Testing Notes":
    generic test helpers building `Register`/`Ref` need `Msg : ClassTag`, and two tags are compared with
    `assert(a == b)` - munit's `assertEquals` refuses `ClassTag[?]` against `ClassTag[X]`.
@@ -585,7 +610,7 @@ exercise the typed wrappers over `route`/`routeAsk`, including the conversion br
 - A typed view of the parent (`parentAs[M]`), which needs the parent's tag in the child - the same
   tuple once more.
 - A public generic send by path (`tellTo[M](msg, path)`) on top of `route`.
-- The open bugs 4-8.
+- The open bugs 6-8, and the gap left in bug 4.
 
 ## Verification record of the prototype
 

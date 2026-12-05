@@ -44,7 +44,8 @@ class ActorSystem[Msg : ClassTag] private (
 	// stays a conflict.
 	private def register(ref: ActorRef[Msg], tags: Set[ActorTag], asChild: Boolean, p: Option[Promise[SystemMsg]]): Unit =
 		Option(actorRefs.get(ref.id)) match {
-			case Some(_) if asChild =>
+			case Some((_, oldTags)) if asChild =>
+				actorRefs.replace(ref.id, (ref, oldTags ++ tags))
 				children.put(ref.id, ref)
 				respond(p, Ref(ref))
 			case Some(_) =>
@@ -60,7 +61,7 @@ class ActorSystem[Msg : ClassTag] private (
       systems.remove(systemId)
       respondDone(p)
     } else respondInvalidId(p, systemId)
-	
+
 	override protected def removeChild(actorId: String, p: Option[Promise[SystemMsg]]): Unit = {
 		if (actorRefs.containsKey(actorId)) {
 			actorRefs.remove(actorId)
@@ -74,7 +75,6 @@ class ActorSystem[Msg : ClassTag] private (
 	private given RegisterT: TypeTest[SystemMsg, Register[Msg]] = trusted[SystemMsg, Register[Msg]]
 	private given RequeueT: TypeTest[SystemMsg, Requeue[Msg]] = trusted[SystemMsg, Requeue[Msg]]
 	private given RegisterSystemT: TypeTest[SystemMsg, RegisterSystem[Msg]] = trusted[SystemMsg, RegisterSystem[Msg]]
-	private given SysRequeueT: TypeTest[SystemMsg, SysRequeue] = trusted[SystemMsg, SysRequeue]
 
 	override protected def processSysEntry(msg: SysEntry): Unit = msg match {
 		case (SystemClosed(systemId), p)     => unregisterSystem(systemId, p)
@@ -165,7 +165,7 @@ class ActorSystem[Msg : ClassTag] private (
 			case None if rq.tryNumber < 2 => this ! Requeue(rq.actorId, rq.msg, rq.tryNumber + 1) // requeue
 			case None                => respondInvalidId(p, rq.actorId)
 			}
-		case (SysRequeueT(rq), p) =>
+		case (rq: SysRequeue, p) =>
 			actorRef(rq.actorId) match {
 			case Some(ref)            => ref ! rq.msg
 			case None if rq.tryNumber < 2 => this ! SysRequeue(rq.actorId, rq.msg, rq.tryNumber + 1) // requeue

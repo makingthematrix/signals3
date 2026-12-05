@@ -975,6 +975,38 @@ class ActorSystemSpec extends FunSuite{
 		close(a, sys)
 	}
 
+	test("Register with asChild for a self-registered actor adds the tags of the message to its own tags") {
+		// regression: the explicit `Register(asChild = true)` of an actor which had already registered itself
+		// (the "upgrade") only added the children link - the tags of the message were dropped
+		val sys = newSystem[String]("sys")
+		val a = ActorBuilder[String, Int](0)
+			.withId("upgraded")
+			.setBehaviorPF { case (msg, _) => Some(s"upgraded: $msg") }
+			.withTags(Set(ActorTag.Log))
+			.withSystem(sys)
+			.build()
+		// the self-registration is in, with the tags of the builder only
+		assertEquals(awaitRefByTags(sys, ActorTag.Log).id, "upgraded")
+		expectFailureCF(sys ? AskForRef(tags = Set(ActorTag.Stats)), NoRefFound(Set(ActorTag.Stats)))
+
+		resultCF(sys ? Register(LocalActorRef(a), Set(ActorTag.Stats), asChild = true)) match {
+			case Ref(ref) => assertEquals(ref.id, "upgraded")
+			case other    => fail(s"Expected Ref, got $other")
+		}
+
+		// the tags are the union: the actor is found by the tags of the upgrade...
+		val ref = refByTags(sys, ActorTag.Stats)
+		assertEquals(ref.id, "upgraded")
+		assertEquals(resultCF(ref ? "1"), "upgraded: 1")
+		// ... it keeps its own tags, and it is found by both together
+		assertEquals(refByTags(sys, ActorTag.Log).id, "upgraded")
+		assertEquals(refByTags(sys, ActorTag.Log, ActorTag.Stats).id, "upgraded")
+		// and the upgrade still made it a child of the system: its id is taken
+		expectFailureCF(sys ? Spawn(actorId = "upgraded"), InvalidIdException("upgraded"))
+
+		close(a, sys)
+	}
+
 	// ============================================================================
 	// 22. Tags of actor systems
 	// ============================================================================

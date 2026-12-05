@@ -91,10 +91,10 @@ enum SystemMsg {
 object SystemMsg {
 	/**
 		* Creates a "trusted" [[scala.reflect.TypeTest]] used to match on `SystemMsg` cases with type parameters
-		* (like `Spawn[State]`) without giving up the full static type of the matched message.
+		* (like `Register[Msg]`) without giving up the full static type of the matched message.
 		*
 		* The type arguments of such cases are erased at runtime, so a plain type pattern like
-		* `case msg: Spawn[State]` cannot be checked - the compiler emits an unchecked warning
+		* `case msg: Register[Msg]` cannot be checked - the compiler emits an unchecked warning
 		* and falls back to testing only the runtime class of the message. A `TypeTest` created by this method
 		* does exactly that check, but in one auditable place: it verifies the runtime class of the scrutinee
 		* and then casts the message to the full type, taking the type arguments on trust. The trust is based on
@@ -105,7 +105,7 @@ object SystemMsg {
 		* which process system messages - see `ActorImpl.processSysEntry` and `ActorSystem.processSysEntry`.
 		*
 		* @tparam S the supertype of the matched values - in practice `SystemMsg`
-		* @tparam T the expected subtype of the matched values, e.g. `SystemMsg.Spawn[State]`
+		* @tparam T the expected subtype of the matched values, e.g. `SystemMsg.Register[Msg]`
 		* @return a `TypeTest[S, T]` which matches any value of the runtime class of `T`
 		*/
 	
