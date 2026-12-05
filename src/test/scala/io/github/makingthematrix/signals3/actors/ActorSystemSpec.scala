@@ -252,9 +252,11 @@ class ActorSystemSpec extends FunSuite{
 		val c1 = sysChild(sys, ActorBuilder[String, Int](0).withId("c1").setBehaviorPF { case (msg, _) => Some(msg) })
 		val c2 = sysChild(sys, ActorBuilder[String, Int](0).withId("c2").setBehaviorPF { case (msg, _) => Some(msg) })
 
+		val c1Closed = c1.isClosedSignal
+		val c2Closed = c2.isClosedSignal
 		close(sys)
-		assert(waitFor(c1.isClosedSignal, true), "the system's close did not cascade to its child c1")
-		assert(waitFor(c2.isClosedSignal, true), "the system's close did not cascade to its child c2")
+		assert(waitFor(c1Closed, true), s"No close notification for c1 (isClosed=${c1.isClosed})")
+		assert(waitFor(c2Closed, true), s"No close notification for c2 (isClosed=${c2.isClosed})")
 	}
 
 	test("Closing a spawned child does not deregister its siblings") {

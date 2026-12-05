@@ -848,8 +848,8 @@ class ActorSpec extends FunSuite{
 		val id = Behaviors.registerF(() => count += 1, "spec-onunpause-add")
 
 		expectSuccessCF(actor ? SystemMsg.Pause, Done)
-		actor ! SystemMsg.AddOnUnpause(id)
-		actor ! SystemMsg.RemoveOnUnpause(id)
+		expectSuccessCF(actor ? SystemMsg.AddOnUnpause(id), Done)
+		expectSuccessCF(actor ? SystemMsg.RemoveOnUnpause(id), Done)
 		expectSuccessCF(actor ? SystemMsg.Unpause, Done)
 		assertEquals(count, 0) // the behavior was removed before the unpause ran
 

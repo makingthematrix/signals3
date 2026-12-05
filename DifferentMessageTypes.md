@@ -3,7 +3,7 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: a plan - of everything below, only bugs 1-6 are fixed in the sources** (ahead of the plan;
+**Status: a plan - of everything below, bugs 1-7 have fixes in the sources (see the remaining gap in bug 4)** (ahead of the plan;
 bugs 1, 3, and 4 each with a regression test in `ActorSystemSpec`), and the `WrappedMsg` case exists
 in `SystemMsg` in its first form (see C5). The whole plan was prototyped in a throwaway copy of the
 repository under `/tmp`, so it is known to compile and pass as a whole - see the verification record
@@ -110,9 +110,6 @@ are system messages. That is why the refactoring is mostly mechanical.
    the `trusted` scaladoc still speaks of actors "parameterized with the same `Msg` and `State`
    types" (no remaining case has a `State`), and the `Spawn(...)` entry still lists an "initial state".
 
-Bugs 6 and 7 are **open**: recorded here, not fixed, and not scheduled in any phase below. Where a phase
-touches the same code, the entry says so.
-
 3. **FIXED.** **`Unregister` of a child left it in the system's `children`.** `ActorSystem` handled
    `Unregister(id)` in a case of its own (`unregisterActor`), removing the actor from `actorRefs` only.
    If the actor was also a child, it stayed in `children`; its later `ActorClosed` was answered with
@@ -165,17 +162,11 @@ touches the same code, the entry says so.
    order (`Issues.md` #1). The suite now asserts every wait and checks converted values and their
    counts without requiring independent sends to arrive in order. The piped ask reply is awaited
    separately; observing the request does not mean its reply callback has run.
-7. **OPEN (tests). Two tests are flaky.** Both fail now and then and pass when rerun:
-   - `ActorSpec` "AddOnUnpause and RemoveOnUnpause via system messages" - failed three times, each
-     time in a parallel run of all the actor suites;
-   - `ActorSystemSpec` "closing a system cascades close to the actors registered as its children" -
-     failed three times: once in a parallel run of all the actor suites, once in a run of two suites
-     (in the prototype copy), once with `ActorSystemSpec` running alone. Run as the only test, it
-     passed 10 times out of 10, which suggests - on a small sample - that it needs the rest of its
-     suite to fail. The first failure predates all the bug fixes.
-
-   Causes not established; a candidate for the second one is `sysChild` swallowing the result of its
-   `Register` with `awaitCF` and a 1 s timeout.
+7. **FIXED (tests). Two lifecycle tests depended on timing.** `ActorSpec` now awaits `Done` from
+   both `AddOnUnpause` and `RemoveOnUnpause` before asking the actor to unpause. `ActorSystemSpec`
+   obtains both children's close signals before closing the system so it cannot miss a notification
+   during signal creation. `sysChild` now requires a successful registration reply for the expected
+   actor ID. The production race in `isClosedSignal` when observed concurrently with close is unchanged.
 8. **EXPLAINED - not a bug.** **One test took 593 s once.** In one baseline run `ActorSystemSpec` took
    638 s because "a tag query returns NoRefFound after the tagged actor is unregistered" took 593 s.
    The machine was asleep: the power log (`pmset -g log`) has "Entering Sleep state due to 'Idle
@@ -391,7 +382,7 @@ Every phase ends with `scripts/check --clean` at 0 errors and no new warnings, a
 `ActorSpec.scala:280`, which was always there and which the bash version did not count. Read
 "0 warnings" below as "that one warning and no other".)
 Suites below are in `io.github.makingthematrix.signals3.actors`; the unrelated-flaky rule of AGENTS.md
-applies (one rerun) - see bug 7 for the two tests known to be flaky.
+applies (one rerun).
 
 ### P0. Baseline
 
@@ -703,7 +694,7 @@ included.
   mechanism, and `Requeue`, its tag, and its handler could go. Not prototyped.
 - A send of a message of *another* type from inside a behavior - `a.tellTo[M](msg, path)`, sugar for
   `a.system.foreach(_.tell(WrappedMsg[M](msg), path))`.
-- The open bug 7 and the gap left in bug 4.
+- The gap left in bug 4 and the production `isClosedSignal` race identified while investigating bug 7.
 
 ## Verification record of the prototype
 

@@ -131,7 +131,10 @@ object Utils {
 	def sysChild[Msg, State](sys: ActorSystem[Msg], builder: ActorBuilder[Msg, State], tags: Set[ActorTag] = Set.empty)
 	                        (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
 		val actor = builder.withSystem(sys).build()
-		awaitCF(sys ? Register(LocalActorRef(actor), tags, asChild = true))
+		resultCF(sys ? Register(LocalActorRef(actor), tags, asChild = true)) match {
+			case Ref(ref) => assertEquals(ref.id, actor.id)
+			case other => fail(s"Expected Ref(${actor.id}), got $other")
+		}
 		actor
 	}
 
