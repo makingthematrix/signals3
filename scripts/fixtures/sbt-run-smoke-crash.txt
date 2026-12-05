@@ -1,0 +1,26 @@
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::arrayBaseOffset has been called by net.openhft.hashing.UnsafeAccess (file:/home/dev/.sbt/boot/scala-2.12.21/org.scala-sbt/sbt/1.13.0/zero-allocation-hashing-0.16.jar)
+WARNING: Please consider reporting this to the maintainers of class net.openhft.hashing.UnsafeAccess
+WARNING: sun.misc.Unsafe::arrayBaseOffset will be removed in a future release
+WARNING: A restricted method in java.lang.System has been called
+WARNING: java.lang.System::load has been called by org.scalasbt.ipcsocket.NativeLoader in an unnamed module (file:/home/dev/.sbt/boot/scala-2.12.21/org.scala-sbt/sbt/1.13.0/ipcsocket-1.8.0.jar)
+WARNING: Use --enable-native-access=ALL-UNNAMED to avoid a warning for callers in this module
+WARNING: Restricted methods will be blocked in a future release unless native access is enabled
+
+[info] welcome to sbt 1.13.0 (Oracle Corporation Java 25.0.4.1)
+[info] loading global plugins from /home/dev/.sbt/1.0/plugins
+[info] loading settings for project s3-e2e-build from plugins.sbt...
+[info] loading project definition from @ROOT@/project
+[info] loading settings for project root from build.sbt, version.sbt...
+[info] set current project to signals3 (in build file:@ROOT@/)
+[info] compiling 1 Scala source to @ROOT@/target/scala-3.9.0/classes ...
+[info] done compiling
+[info] running (fork) io.github.makingthematrix.signals3.StdSelfTestSmoke 
+[info] some diagnostics of the library
+[info] PASS first
+[error] Exception in thread "main" java.lang.IllegalStateException: crashed in the middle
+[error] 	at io.github.makingthematrix.signals3.StdSelfTestSmoke$.main(StdSelfTestSmoke.scala:10)
+[error] 	at io.github.makingthematrix.signals3.StdSelfTestSmoke.main(StdSelfTestSmoke.scala)
+[error] nonzero exit code returned from runner: 1
+[error] (Compile / runMain) nonzero exit code returned from runner: 1
+[error] Total time: 2 s, completed 5 Dec 2026, 13:58:03
