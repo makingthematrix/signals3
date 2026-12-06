@@ -9,13 +9,14 @@ import io.github.makingthematrix.signals3.Behaviors.*
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, Future}
+import scala.reflect.classTag
 import scala.util.{Failure, Success, Try}
 
 /**
  * Unit tests for ActorSystem functionality: registration, lookup, deregistration,
  * spawn integration, cross-actor communication through the registry, and concurrency.
  */
-class ActorSystemSpec extends FunSuite{
+class ActorSystemSpec extends FunSuite {
 
 	import Utils.*
 
@@ -53,11 +54,23 @@ class ActorSystemSpec extends FunSuite{
 	test("Register via ? stores the actor and returns Ref") {
 		val sys = newSystem[String]("sys")
 		val a = create[String]("manual") { case (msg, _) => Some(s"M: $msg") }
-		resultCF(sys ? Register(LocalActorRef(a))) match {
-			case Ref(ref) => assertEquals(ref.id, "manual")
+		val ref = LocalActorRef(a)
+		val registration = Register(ref)
+		assertEquals(registration.msgTag, classTag[String])
+		assertEquals(RegisterAsChild(ref).msgTag, classTag[String])
+		resultCF(sys ? registration) match {
+			case r: Ref[?] =>
+				assert(r.as[String].contains(ref))
+				assert(r.as[CharSequence].isEmpty)
 			case other => fail(s"Expected Ref, got $other")
 		}
 		close(a, sys)
+	}
+
+	test("Requeue and WrappedMsg carry the declared type, not the payload's runtime class") {
+		val msg: CharSequence = "text"
+		assertEquals(Requeue("target", msg).msgTag, classTag[CharSequence])
+		assertEquals(WrappedMsg(msg).mTag, classTag[CharSequence])
 	}
 
 	test("Register with a duplicate id fails and does not overwrite the previous entry") {
@@ -249,8 +262,8 @@ class ActorSystemSpec extends FunSuite{
 		// guards the Register(asChild = true) upgrade: without the children link, the system's
 		// shutdown would not close the actors created through it
 		val sys = newSystem[String]("sys")
-		val c1 = sysChild(sys, ActorBuilder[String, Int](0).withId("c1").setBehaviorPF { case (msg, _) => Some(msg) })
-		val c2 = sysChild(sys, ActorBuilder[String, Int](0).withId("c2").setBehaviorPF { case (msg, _) => Some(msg) })
+		val c1 = sysChild(sys, "c1", 0, { case (msg, _) => Some(msg) })
+		val c2 = sysChild(sys, "c2", 0, { case (msg, _) => Some(msg) })
 
 		val c1Closed = c1.isClosedSignal
 		val c2Closed = c2.isClosedSignal

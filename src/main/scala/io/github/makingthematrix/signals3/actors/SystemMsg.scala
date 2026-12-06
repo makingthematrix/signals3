@@ -72,13 +72,13 @@ enum SystemMsg {
 	           executionContext: Option[ExecutionContext] = None
 	          )
 	case ActorClosed(actorId: String)
-	case Register[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty, asChild: Boolean = false)
-	case RegisterAsChild[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty)
+	case Register[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty, asChild: Boolean = false)(using val msgTag: ClassTag[Msg])
+	case RegisterAsChild[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty)(using val msgTag: ClassTag[Msg])
 	case Unregister(actorId: String)
 	case AskForRef(actorId: String = "", systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case AskForRefAsync[Msg](sender: Actor[Msg, ?], actorId: String = "", systemId: String = "", tags: Set[ActorTag] = Set.empty)
-	case Ref[Msg](ref: ActorRef[Msg])
-	case Requeue[Msg](actorId: String, msg: Msg, tryNumber: Int = 0)
+	case Ref[Msg](ref: ActorRef[Msg])(using val msgTag: ClassTag[Msg])
+	case Requeue[Msg](actorId: String, msg: Msg, tryNumber: Int = 0)(using val msgTag: ClassTag[Msg])
 	case SysRequeue(actorId: String, msg: SystemMsg, tryNumber: Int = 0)
 	case RegisterSystem[Msg](system: RemoteSystem[Msg], tags: Set[ActorTag] = Set.empty)
 	case SystemClosed(systemId: String)
@@ -86,10 +86,17 @@ enum SystemMsg {
 	case AskForSystem(systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case AskForSystemAsync[Msg](sender: Actor[Msg, ?], systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case RemoteRef[Msg](ref: RemoteSystem[Msg])
-	case WrappedMsg[M](msg: M, mTag: ClassTag[?])
+	case WrappedMsg[Msg](msg: Msg)(using val mTag: ClassTag[Msg])
 }
 
 object SystemMsg {
+	extension (r: Ref[?]) {
+		/** Returns the reference only if the declared message tags are equal, not merely assignable.
+		  * A `ClassTag` does not distinguish erased type arguments. */
+		def as[M](using tag: ClassTag[M]): Option[ActorRef[M]] =
+			if (r.msgTag == tag) Some(r.ref.asInstanceOf[ActorRef[M]]) else None
+	}
+
 	/**
 		* Creates a "trusted" [[scala.reflect.TypeTest]] used to match on `SystemMsg` cases with type parameters
 		* (like `Register[Msg]`) without giving up the full static type of the matched message.

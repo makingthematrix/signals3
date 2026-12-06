@@ -2,6 +2,7 @@ package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.CloseableFuture
 import scala.Conversion.into
+import scala.reflect.ClassTag
 
 trait ActorRef[Msg] {
 	private[actors] def registrationIdentity: AnyRef = this
@@ -21,6 +22,30 @@ trait ActorRef[Msg] {
 	val path: ActorPath
 	val isLocal: Boolean
 	val id: String
+}
+
+/** A registry entry accepts a reference of any message type and stores its declared tag alongside it.
+  * Typed lookup and delivery require equal tags, not a subtype or a matching message value.
+  * `ClassTag` cannot distinguish erased type arguments. */
+private[actors] type AnyActorRef = (ref: ActorRef[?], msgTag: ClassTag[?])
+
+private[actors] object AnyActorRef {
+	inline def apply[M](ref: ActorRef[M])(using tag: ClassTag[M]): AnyActorRef = (ref, tag)
+
+	extension (entry: AnyActorRef) {
+		inline def id: String = entry.ref.id
+
+		inline def as[M](using tag: ClassTag[M]): Option[ActorRef[M]] =
+			if (entry.msgTag == tag) Some(entry.ref.asInstanceOf[ActorRef[M]]) else None
+
+		/** Rebuilds a lookup response with the tag recorded at registration. */
+		inline def toRef: SystemMsg.Ref[?] = entry.ref match {
+			case ref: ActorRef[m] => SystemMsg.Ref(ref)(using entry.msgTag.asInstanceOf[ClassTag[m]])
+		}
+	}
+
+	inline def mismatch[Msg](actorId: String, expected: ClassTag[?], msg: Msg): String =
+		s"actor $actorId works with messages of the type $expected and can't take: $msg"
 }
 
 // Local actor reference - direct to Actor instance

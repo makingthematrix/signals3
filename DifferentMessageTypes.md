@@ -3,13 +3,12 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: a plan - of everything below, bugs 1-7 have fixes in the sources (see the remaining gap in bug 4)** (ahead of the plan;
-bugs 1, 3, and 4 each with a regression test in `ActorSystemSpec`), and the `WrappedMsg` case exists
-in `SystemMsg` in its first form (see C5). The whole plan was prototyped in a throwaway copy of the
+**Status: P1 and P2 implemented; P3–P8 remain planned.** The tagged cases, `Ref.as[M]`, and the
+package-private `AnyActorRef` entry are available. Registries, routing, and delivery are unchanged. Bugs 1–7 have fixes in the sources (see the remaining
+gap in bug 4). The whole plan was prototyped in a throwaway copy of the
 repository under `/tmp`, so it is known to compile and pass as a whole - see the verification record
 at the end for what was run at which stage. The prototype diff is saved (git-ignored) in
-`.thinkrail/context/different-message-types-prototype.patch`; it applies to the last commit
-(`e366b27` - not on top of the uncommitted first form of `WrappedMsg`, whose line it replaces) and
+`.thinkrail/context/different-message-types-prototype.patch`; it was prepared against `e366b27` and
 can serve as a reference while implementing. It is a feasibility prototype, not the
 final code: its tests are drafts and it has no Scaladoc.
 
@@ -46,7 +45,7 @@ routing in `ActorSystem` of revision 2; a wrong-typed message is an unhandled me
 
 ### To confirm
 
-The plan follows the recommended answer of each. Everything else follows from them.
+P1 implements the recommended answers to C1 and C5. C2–C4 remain open.
 
 | # | Decision | Recommended | Alternative |
 |---|----------|-------------|-------------|
@@ -54,7 +53,7 @@ The plan follows the recommended answer of each. Everything else follows from th
 | C2 | Scope of the child side (P7) | Relax `parent`/`system` to `ActorRef[?]`/`ActorSystem[?]` in `Actor`, `ActorImpl`, `ActorBuilder`. Needed for a differently-typed actor to auto-register, to notify its parent/system when it closes, and to send by path. The `LogActor` skeleton already passes both to `ActorImpl` | Stop at the checkpoint (P6): such actors are built with no parent/system and registered by hand; a closed one stays in the registries until someone sends `Unregister`/`ActorClosed` for it; path sends to them are written by hand as `sys.tell(WrappedMsg(msg), path)` |
 | C3 | `MutableActor.child[M : ClassTag](id)` (P3) | Add it. Without it the tag stored in `children` is only ever used for the `Ref` response - a behavior has no way to reach a child | Skip it; the registrant keeps the typed ref it registered |
 | C4 | A delivered `Requeue` answers `Done` (P4) | Yes. Today an asked `Requeue` never completes when it is delivered; the type check needs a failure answer, so the success answer comes with it | Keep the silence on success |
-| C5 | The tag of `WrappedMsg` | `case WrappedMsg[M](msg: M)(using val mTag: ClassTag[M])` - summoned where the message is built, like the other tagged cases (C1). The tag is then the type of the value by construction | The form in the sources today, `WrappedMsg[M](msg: M, mTag: ClassTag[?])`: the tag is a separate argument, and nothing ties it to the value - `WrappedMsg("text", classTag[LogMsg])` passes the check of a `LogMsg` actor and fails later, inside its behavior. Everything else in the plan works with either form |
+| C5 | The tag of `WrappedMsg` | `case WrappedMsg[M](msg: M)(using val mTag: ClassTag[M])` - summoned where the message is built, like the other tagged cases (C1). The tag is then the type of the value by construction | The pre-P1 form, `WrappedMsg[M](msg: M, mTag: ClassTag[?])`: the tag is a separate argument, and nothing ties it to the value - `WrappedMsg("text", classTag[LogMsg])` passes the check of a `LogMsg` actor and fails later, inside its behavior. Everything else in the plan works with either form |
 
 ## Current state (verified)
 
