@@ -1,6 +1,8 @@
 package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.CloseableFuture
+import io.github.makingthematrix.signals3.actors.SystemMsg.RegisterAsChild
+
 import scala.Conversion.into
 import scala.reflect.ClassTag
 
@@ -30,7 +32,8 @@ trait ActorRef[Msg] {
 private[actors] type AnyActorRef = (ref: ActorRef[?], msgTag: ClassTag[?])
 
 private[actors] object AnyActorRef {
-	inline def apply[M](ref: ActorRef[M])(using tag: ClassTag[M]): AnyActorRef = (ref, tag)
+	inline def apply[Msg](ref: ActorRef[Msg])(using tag: ClassTag[Msg]): AnyActorRef = (ref, tag)
+	inline def apply[Msg](reg: RegisterAsChild[Msg]): AnyActorRef = (reg.ref, reg.msgTag)
 
 	extension (entry: AnyActorRef) {
 		inline def id: String = entry.ref.id

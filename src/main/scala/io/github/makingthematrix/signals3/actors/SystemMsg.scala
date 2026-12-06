@@ -72,10 +72,11 @@ enum SystemMsg {
 	           executionContext: Option[ExecutionContext] = None
 	          )
 	case ActorClosed(actorId: String)
-	case Register[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty, asChild: Boolean = false)(using val msgTag: ClassTag[Msg])
-	case RegisterAsChild[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty)(using val msgTag: ClassTag[Msg])
+	case Register[Msg](ref: ActorRef[Msg], tags: Set[ActorTag] = Set.empty, asChild: Boolean = false)(using val msgTag: ClassTag[Msg])
+	case RegisterAsChild[Msg](ref: ActorRef[Msg], tags: Set[ActorTag] = Set.empty)(using val msgTag: ClassTag[Msg])
 	case Unregister(actorId: String)
 	case AskForRef(actorId: String = "", systemId: String = "", tags: Set[ActorTag] = Set.empty)
+	case AskForChild[Msg](actorId: String)(using val msgTag: ClassTag[Msg])
 	case AskForRefAsync[Msg](sender: Actor[Msg, ?], actorId: String = "", systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case Ref[Msg](ref: ActorRef[Msg])(using val msgTag: ClassTag[Msg])
 	case Requeue[Msg](actorId: String, msg: Msg, tryNumber: Int = 0)(using val msgTag: ClassTag[Msg])
@@ -86,15 +87,31 @@ enum SystemMsg {
 	case AskForSystem(systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case AskForSystemAsync[Msg](sender: Actor[Msg, ?], systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case RemoteRef[Msg](ref: RemoteSystem[Msg])
-	case WrappedMsg[Msg](msg: Msg)(using val mTag: ClassTag[Msg])
+	case WrappedMsg[Msg](msg: Msg)(using val msgTag: ClassTag[Msg])
 }
 
 object SystemMsg {
+	inline def register[Msg : ClassTag](actor: Actor[Msg, ?], tags: Set[ActorTag] = Set.empty, asChild: Boolean = false): Register[Msg] =
+		Register(LocalActorRef(actor), tags, asChild)
+
+	inline def registerAsChild[Msg: ClassTag](actor: Actor[Msg, ?], tags: Set[ActorTag] = Set.empty): RegisterAsChild[Msg] =
+		RegisterAsChild(LocalActorRef(actor), tags)
+
+	inline def ref[Msg : ClassTag](actorRef: ActorRef[Msg]): Ref[Msg] = Ref(actorRef)
+	inline def ref[Msg : ClassTag](actor: Actor[Msg, ?]): Ref[Msg] = ref(LocalActorRef(actor))
+
+	inline def wrap[Msg : ClassTag](msg: Msg): WrappedMsg[Msg] = WrappedMsg(msg)
+
+	inline def askForChild[Msg : ClassTag](actorId: String): AskForChild[Msg] = AskForChild[Msg](actorId)
+
 	extension (r: Ref[?]) {
 		/** Returns the reference only if the declared message tags are equal, not merely assignable.
 		  * A `ClassTag` does not distinguish erased type arguments. */
 		def as[M](using tag: ClassTag[M]): Option[ActorRef[M]] =
-			if (r.msgTag == tag) Some(r.ref.asInstanceOf[ActorRef[M]]) else None
+			if (r.msgTag == tag)
+				Some(r.ref.asInstanceOf[ActorRef[M]])
+			else
+				None
 	}
 
 	/**

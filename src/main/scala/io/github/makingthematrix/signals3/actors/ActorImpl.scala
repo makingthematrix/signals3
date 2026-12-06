@@ -35,11 +35,12 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
                                            )(using ec: ExecutionContext)
 	extends MutableActor[Msg, State] with Closeable with Pausable with Initializable {
 	import ActorImpl.*
+	import AnyActorRef.*
 
 	protected type MsgEntry = (msg: Msg, rsp: Option[Promise[Msg]])
 	protected type SysEntry = (msg: SystemMsg, rsp: Option[Promise[SystemMsg]])
 
-	protected val children: ConcurrentHashMap[String, ActorRef[Msg]] = new ConcurrentHashMap[String, ActorRef[Msg]]()
+	protected val children = new ConcurrentHashMap[String, AnyActorRef]()
 
 	// a mutable queue of messages incoming from other actors and other sources; see the ! operator.
 	private val msgs = new AtomicReference[MQueue[MsgEntry]](emptyQueue)
@@ -93,7 +94,9 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	}
 
 	msgStream.foreach { msg => msgs.updateAndGet(_ :+ msg); updateReactiveBeat() }
-	systemStream.foreach { msg => systemMsgs.updateAndGet(_ :+ msg); updateReactiveBeat() }
+	systemStream.foreach { msg =>
+		systemMsgs.updateAndGet(_ :+ msg); updateReactiveBeat()
+	}
 
 	/**
 		* Sets the partial behavior which handles the incoming messages.
@@ -215,11 +218,21 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		respond(pOpt, noRefFound(tags)); if (pOpt.isEmpty) Logger.error(s"No valid actor ref found for tags: $tags.")
 	}
 
-	private def registerAsChild(ref: ActorRef[Msg], p: Option[Promise[SystemMsg]]): Unit =
-		if (!children.containsKey(ref.id)) {
-			children.put(ref.id, ref)
-			respond(p, Ref(ref))
-		} else respondInvalidId(p, ref.id)
+	private def registerAsChild[M](ref: ActorRef[M], p: Option[Promise[SystemMsg]])(using msgTag: ClassTag[M]): Unit = {
+		val entry = (ref, msgTag)
+		if (children.putIfAbsent(entry.id, entry) == null) respond(p, entry.toRef)
+		else respondInvalidId(p, entry.id)
+	}
+
+	private def askForChild(childId: String, p: Option[Promise[SystemMsg]])(using requested: ClassTag[?]): Unit =
+		Option(children.get(childId)) match {
+			case None => respondInvalidId(p, childId) // TODO: implement nested search
+			case Some(entry) if entry.msgTag == requested => respond(p, entry.toRef)
+			case Some(entry) => respondUnhandledMsg(p, s"Child '$childId' has message type ${entry.msgTag}; requested $requested")
+		}
+
+	override def getChild[M](childId: String)(using ClassTag[M]): Option[ActorRef[M]] =
+		Option(children.get(childId)).flatMap(_.as[M])
 
 	// Processes system messages; should NOT be called directly - always from `processMessages`
 	private def processSystemMessages(): Unit = {
@@ -255,7 +268,8 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		case (ResetOnPause, p)          => resetOnPause(); respondDone(p)
 		case (ResetOnUnpause, p)        => resetOnUnpause(); respondDone(p)
 		case (ResetOnClose, p)          => resetOnClose(); respondDone(p)
-		case (RegisterAsChildT(reg), p) => registerAsChild(reg.actor, p)
+		case (reg: RegisterAsChild[?], p) => registerAsChild(reg.ref, p)(using reg.msgTag)
+		case (ask: AskForChild[?], p) => askForChild(ask.actorId, p)(using ask.msgTag)
 		case (other, p)              => respondUnhandledMsg(p, other.toString)
 	}
 
@@ -331,7 +345,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 				else b3
 			}
 			val child = LocalActorRef(b4.build())
-			children.put(child.id, child)
+			children.put(child.id, AnyActorRef(child))
 			respond(p, Ref(child))
 		}
 	}
@@ -421,7 +435,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 			closed.set(false)
 			Future.failed(CloseFailedException(id))
 		} else {
-			children.values.asScala.foreach(child => child ! SystemMsg.Close)
+			children.values.asScala.foreach(child => child.ref ! SystemMsg.Close)
 			in.close()
 			out.close()
 			beat.closeAndCheck()

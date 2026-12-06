@@ -70,7 +70,7 @@ class ActorSystemSpec extends FunSuite {
 	test("Requeue and WrappedMsg carry the declared type, not the payload's runtime class") {
 		val msg: CharSequence = "text"
 		assertEquals(Requeue("target", msg).msgTag, classTag[CharSequence])
-		assertEquals(WrappedMsg(msg).mTag, classTag[CharSequence])
+		assertEquals(WrappedMsg(msg).msgTag, classTag[CharSequence])
 	}
 
 	test("Register with a duplicate id fails and does not overwrite the previous entry") {
@@ -1024,6 +1024,7 @@ class ActorSystemSpec extends FunSuite {
 		assertEquals(refByTags(sys, ActorTag.Log, ActorTag.Stats).id, "upgraded")
 		// and the upgrade still made it a child of the system: its id is taken
 		expectFailureCF(sys ? Spawn(actorId = "upgraded"), InvalidIdException("upgraded"))
+		expectFailureCF(sys ? RegisterAsChild(LocalActorRef(a)), InvalidIdException("upgraded"))
 
 		close(a, sys)
 	}

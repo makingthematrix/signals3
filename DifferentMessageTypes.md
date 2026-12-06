@@ -3,8 +3,10 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: P1 and P2 implemented; P3–P8 remain planned.** The tagged cases, `Ref.as[M]`, and the
-package-private `AnyActorRef` entry are available. Registries, routing, and delivery are unchanged. Bugs 1–7 have fixes in the sources (see the remaining
+**Status: P1–P3 implemented; P4–P8 remain planned.** An ordinary actor can register a child of a
+different message type with `RegisterAsChild`. A caller can ask the parent for the reference with
+`AskForChild[M](id)`; a behavior can look it up directly with `MutableActor.getChild[M](id)`.
+`Spawn` stays same-type; the system-wide `actorRefs` registry and path routing are unchanged. Bugs 1–7 have fixes in the sources (see the remaining
 gap in bug 4). The whole plan was prototyped in a throwaway copy of the
 repository under `/tmp`, so it is known to compile and pass as a whole - see the verification record
 at the end for what was run at which stage. The prototype diff is saved (git-ignored) in
@@ -45,13 +47,13 @@ routing in `ActorSystem` of revision 2; a wrong-typed message is an unhandled me
 
 ### To confirm
 
-P1 implements the recommended answers to C1 and C5. C2–C4 remain open.
+P1 implements the recommended answers to C1 and C5, and P3 implements C3. C2 and C4 remain open.
 
 | # | Decision | Recommended | Alternative |
 |---|----------|-------------|-------------|
 | C1 | Where the `ClassTag` comes from | `Register`, `RegisterAsChild`, `Ref`, and `Requeue` carry it as `(using val msgTag: ClassTag[Msg])` - summoned at the call site, like `Behaviors.registerPBeh` | A `msgTag` member of `ActorRef` itself. Simpler messages, but then the tuples in the maps are redundant, which is not what you asked for |
 | C2 | Scope of the child side (P7) | Relax `parent`/`system` to `ActorRef[?]`/`ActorSystem[?]` in `Actor`, `ActorImpl`, `ActorBuilder`. Needed for a differently-typed actor to auto-register, to notify its parent/system when it closes, and to send by path. The `LogActor` skeleton already passes both to `ActorImpl` | Stop at the checkpoint (P6): such actors are built with no parent/system and registered by hand; a closed one stays in the registries until someone sends `Unregister`/`ActorClosed` for it; path sends to them are written by hand as `sys.tell(WrappedMsg(msg), path)` |
-| C3 | `MutableActor.child[M : ClassTag](id)` (P3) | Add it. Without it the tag stored in `children` is only ever used for the `Ref` response - a behavior has no way to reach a child | Skip it; the registrant keeps the typed ref it registered |
+| C3 | `MutableActor.getChild[M : ClassTag](id)` (P3) | Add it. Without it the tag stored in `children` is only ever used for the `Ref` response - a behavior has no way to reach a child | Skip it; the registrant keeps the typed ref it registered |
 | C4 | A delivered `Requeue` answers `Done` (P4) | Yes. Today an asked `Requeue` never completes when it is delivered; the type check needs a failure answer, so the success answer comes with it | Keep the silence on success |
 | C5 | The tag of `WrappedMsg` | `case WrappedMsg[M](msg: M)(using val mTag: ClassTag[M])` - summoned where the message is built, like the other tagged cases (C1). The tag is then the type of the value by construction | The pre-P1 form, `WrappedMsg[M](msg: M, mTag: ClassTag[?])`: the tag is a separate argument, and nothing ties it to the value - `WrappedMsg("text", classTag[LogMsg])` passes the check of a `LogMsg` actor and fails later, inside its behavior. Everything else in the plan works with either form |
 
@@ -319,7 +321,7 @@ How a message gets wrapped:
   any type. An `ActorRef` has no path form - it points at one actor; the path forms are those of
   `ActorSystem` and `RemoteSystem`.
 
-When to use which: a typed reference (`Ref.as[M]`, `child[M]`) for an actor one talks to regularly -
+When to use which: a typed reference (`Ref.as[M]`, `getChild[M]`) for an actor one talks to regularly -
 it is checked once, at retrieval, and by the compiler from then on; a wrapped message for a send by
 path. `ref ! WrappedMsg(msg)` on an untyped reference compiles for any message and is checked per
 message, at the far end.
@@ -413,16 +415,27 @@ Verify: `scripts/check --clean` (nothing uses the new code yet; `private[actors]
 ### P3. `ActorImpl.children`
 
 1. `children: ConcurrentHashMap[String, AnyActorRef]`; `import AnyActorRef.*` in the class.
-2. `registerAsChild(entry: AnyActorRef, p)`:
-   `if (children.putIfAbsent(entry.id, entry) == null) respond(p, entry.toRef) else respondInvalidId(p, entry.id)`.
-3. `processSysEntry`: `case (reg: RegisterAsChild[?], p) => registerAsChild((reg.actor, reg.msgTag), p)`.
+2. `registerAsChild` stores the reference and its declared tag with `putIfAbsent`, returning the tagged
+   `Ref` on success or `InvalidId` if the id is taken.
+3. `processSysEntry` matches `RegisterAsChild[?]` and passes `reg.ref` and `reg.msgTag` together.
    **Keep the `RegisterAsChildT` given for now** - `ActorSystem` still uses it until P4.
 4. `spawn`: `children.put(child.id, AnyActorRef(child))` (the child has the parent's type).
 5. `shutdown`: `children.values.asScala.foreach(child => child.ref ! SystemMsg.Close)`.
 6. `ActorSystem`, the minimum to keep it compiling: the two `children.put(ref.id, ref)` in `register`
    become `children.put(ref.id, AnyActorRef(ref))`.
-7. (C3) `MutableActor`: `def child[M : ClassTag](childId: String): Option[ActorRef[M]]`; in `ActorImpl`:
-   `Option(children.get(childId)).flatMap(_.as[M])`.
+7. (C3) `MutableActor.getChild[M](id)` looks up a direct child and returns `Some(ref)` only when
+   its declared message tag equals the requested tag. `SystemMsg.AskForChild[M](id)` exposes the
+   lookup through the parent's mailbox.
+
+**Which lookup to use depends on where the caller runs:**
+
+- **On the test thread, prefer messages.** Use `Utils.getChild[ParentMsg, ChildMsg](parent, id)`
+  to send `AskForChild[ChildMsg](id)` and wait for the reply, rather than calling the parent's
+  method directly. To assert a specific protocol failure, ask the parent and check the reply directly.
+- **Inside a PF/PBeh, never block waiting for an ask**, including in behaviors defined by tests.
+  Use the supplied `MutableActor`'s `getChild[ChildMsg](id)` directly. It reads the local registry
+  without sending a message; the parent cannot process a queued lookup while its current behavior
+  is waiting for that lookup to finish.
 
 Tests - a new suite `DifferentMessageTypesSpec` with message types of its own (an enum and a small
 sealed trait hierarchy; not `LogMsg`, so it does not depend on the next task). Per AGENTS.md: ids
@@ -432,7 +445,7 @@ wrapped in `assert`.
   `r.as[Child]` is defined and delivers, `r.as[Parent]` is empty.
 - A second `RegisterAsChild` with the same id fails with `InvalidIdException`.
 - Closing the parent closes the child of another type.
-- `child[M]`: defined for the right type, empty for the wrong type and for an unknown id; a behavior
+- `getChild[M]`: defined for the right type, empty for the wrong type and for an unknown id; a behavior
   sends to the child through it; a spawned child is found under the parent's type.
 
 Verify: `scripts/check --clean`; `DifferentMessageTypesSpec`, `ActorSpec`, `ActorIntegrationSpec`,
@@ -622,7 +635,7 @@ included.
      `ActorBuilder` (class and `apply`), in the scaladoc of `ActorRef` and `ActorSystem` (both have
      none today), and in the `Register`/`RegisterAsChild`/`Ref` entries of the `SystemMsg` scaladoc;
    - the "same `Msg`, the root of the hierarchy" sentence where the equality rule is visible to the
-     user: `Ref.as`, `MutableActor.child`, `WrappedMsg`;
+     user: `Ref.as`, `MutableActor.getChild`, `WrappedMsg`;
    - the declared-type note of D2 in the `Requeue` and `WrappedMsg` entries.
    For the specifications: there are none in the repository yet, so add a sub-item to the TODO entry
    "Write specs and Scaladoc" - "message types: the statement of D7 in DifferentMessageTypes.md" - so
@@ -645,7 +658,7 @@ included.
 |--------|------|
 | `Register`, `RegisterAsChild`, `Ref`, `Requeue` need a `ClassTag[Msg]` where they are built | source-compatible at concrete call sites; generic code needs `Msg : ClassTag` |
 | `WrappedMsg[M](msg)` - a regular message as a system message, for sends by path (E3) | new |
-| `Ref.as[M]`, `MutableActor.child[M]` (C3) | new |
+| `Ref.as[M]`, `MutableActor.getChild[M]`, `AskForChild[M]` (C3) | new |
 | A path send or a `Requeue` to an actor of another declared message type is rejected with `UnhandledMsgException` instead of delivered blindly (E4) | behaviour |
 | An asked `Requeue` answers `Done` when delivered (C4) | behaviour |
 | `sys ? Spawn(<existing child id>)` answers `InvalidId`; a system drops its closed children | bug fix - already in the sources |
@@ -727,6 +740,6 @@ Other facts checked:
 
 Not covered by the prototype: the Scaladoc (including D7), the final wording of the log messages, and
 six of the tests listed above (the upgrade guard, `AskForRefAsync` with the tag of another type,
-a spawned child found through `child[M]`, a child spawned by a differently-typed actor, a wrapped
+a spawned child found through typed lookup, a child spawned by a differently-typed actor, a wrapped
 `tell` to an actor which registers a moment later, the `LogActor` signature in use). The prototype's
 own tests are drafts - some of them wait for registrations by polling or with a `Thread.sleep`.

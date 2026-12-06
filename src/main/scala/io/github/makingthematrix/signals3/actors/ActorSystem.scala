@@ -40,16 +40,16 @@ class ActorSystem[Msg : ClassTag] private (
 	// An explicit child registration can upgrade the same actor's self-registration, adding tags and a child link.
 	private def register(ref: ActorRef[Msg], tags: Set[ActorTag], asChild: Boolean, p: Option[Promise[SystemMsg]]): Unit =
 		Option(actorRefs.get(ref.id)) match {
-			case Some((actor, oldTags)) if asChild && !children.contains(actor.id) && (actor.registrationIdentity eq ref.registrationIdentity) =>
+			case Some((actor, oldTags)) if asChild && !children.containsKey(actor.id) && (actor.registrationIdentity eq ref.registrationIdentity) =>
 				// the registration identity part is to prevent a situation when another actor with the same id tries to register as a child
 				actorRefs.replace(actor.id, (actor, oldTags ++ tags))
-				children.put(actor.id, actor)
+				children.put(actor.id, AnyActorRef(actor))
 				respond(p, Ref(actor))
 			case Some(_) =>
 				respondInvalidId(p, ref.id)
 			case None =>
 				actorRefs.put(ref.id, (ref, tags))
-				if (asChild) children.put(ref.id, ref)
+				if (asChild) children.put(ref.id, AnyActorRef(ref))
 				respond(p, Ref(ref))
 		}
 
@@ -77,8 +77,8 @@ class ActorSystem[Msg : ClassTag] private (
 		case (SystemClosed(systemId), p)     => unregisterSystem(systemId, p)
 		case (UnregisterSystem(systemId), p) => unregisterSystem(systemId, p)
 		case (RegisterSystemT(reg), p)       => register(reg.system, reg.tags, p)
-		case (RegisterT(reg), p)             => register(reg.actor, reg.tags, reg.asChild, p)
-		case (RegisterAsChildT(reg), p)      => register(reg.actor, reg.tags, true, p)
+		case (RegisterT(reg), p)             => register(reg.ref, reg.tags, reg.asChild, p)
+		case (RegisterAsChildT(reg), p)      => register(reg.ref, reg.tags, true, p)
 		case (AskForRef(actorId, systemId, _), p) if (systemId == "" || systemId == id) && actorId.nonEmpty =>
 			Option(actorRefs.get(actorId)) match {
 			case Some((ref, _)) => respond(p, Ref(ref))

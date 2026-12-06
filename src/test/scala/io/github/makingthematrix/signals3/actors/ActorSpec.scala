@@ -277,7 +277,7 @@ class ActorSpec extends FunSuite{
 		// the ask stays pending - a dormant actor buffers its messages, it has no behavior to fail with
 		val cf = actor.ask("hello")
 		Thread.sleep(200)
-		assert(!cf.isCompleted, "the ask should stay pending while the actor has no behavior")
+		assert(!cf.future.isCompleted, "the ask should stay pending while the actor has no behavior")
 
 		// once a behavior is set, the buffered message is processed by it (system messages go first)
 		Behaviors.registerPBeh("dormant-spec-pbeh" -> ({ case (m, _) => Some("got:" + m) }: PF[String, Int]))

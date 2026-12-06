@@ -132,4 +132,6 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* no message processing until a behavior is set again; unwinding an empty stack is a silent no-op.
 		*/
 	protected[actors] def unwindBehavior(): Unit
+
+	def getChild[M](childId: String)(using msgTag: ClassTag[M]): Option[ActorRef[M]]
 }

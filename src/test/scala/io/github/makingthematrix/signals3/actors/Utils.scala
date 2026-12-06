@@ -111,7 +111,7 @@ object Utils {
 			.addOnInit(id)
 			.build()
 	}
-	
+
 	private def defPF[Msg, State]: PartialFunction[(Msg, MutableActor[Msg, State]), Option[Msg]] = {
 		case (msg, _) => Some(msg)
 	}
@@ -132,7 +132,7 @@ object Utils {
 	def sysChild[Msg : ClassTag, State: ClassTag](sys: ActorSystem[Msg],
 	                                              id: String,
 	                                              state: State,
-	                                              pf: PF[Msg, State] = defPF[Msg, State], 
+	                                              pf: PF[Msg, State] = defPF[Msg, State],
 	                                              tags: Set[ActorTag] = Set.empty)
 	                        (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
 		val actor = ActorBuilder[Msg, State](state).withId(id).setBehaviorPF(pf).withSystem(sys).build()
@@ -156,6 +156,16 @@ object Utils {
 		}
 		actor
 	}
+
+	/** Looks up a direct child by id. Returns `None` if the id is unknown or the child's declared
+		* message `ClassTag` differs from `M`'s. Use the protocol's root type, not a message subtype;
+		* generic type arguments cannot be distinguished after erasure. */
+	def getChild[Msg, M: ClassTag](actor: Actor[Msg, ?], childId: String)(using FiniteDuration): ActorRef[M] =
+		tryResultCF(actor ? SystemMsg.askForChild[M](childId)) match {
+			case Success(ref: Ref[?]) => ref.as[M].getOrElse(fail(s"The child with $childId exists, but there's a type mismatch"))
+			case Success(other) => fail(s"Expecting a child (haha) but got $other")
+			case Failure(ex) => fail(s"Exception thrown: ${ex.getMessage}")
+		}
 
 	/** Builds an actor with named behaviors; the last behavior in the list becomes the current behavior - the rest are reachable only by their ids. */
 	def createWithBehaviors[Msg : ClassTag](behaviors: (String, PF[Msg, Unit])*)
