@@ -150,7 +150,7 @@ object E2eCases {
 					   |import munit.FunSuite
 					   |
 					   |class StdSelfTestFailingSpec extends FunSuite {
-					   |	test("passes") {
+					   |	test("passes with \\"quotes\\"; and spaces") {
 					   |		assertEquals(1 + 1, 2)
 					   |	}
 					   |
@@ -166,6 +166,12 @@ object E2eCases {
 					.has(s"==> X $MainPkg.StdSelfTestFailingSpec.fails on a comparison")
 					.has("StdSelfTestFailingSpec.scala:12")
 					.has("Failed: Total 2, Failed 1")
+				ctx.runInRepo("spec", "*StdSelfTestFailingSpec", "--test", "passes with \"quotes\"; and spaces")().exit(0)
+					.has("Passed: Total 1, Failed 0, Errors 0, Passed 1")
+				ctx.runInRepo("spec", "*StdSelfTestFailingSpec", "--test", "*on a comparison")().exit(1)
+					.has("Failed: Total 1, Failed 1").lacks("No tests ran")
+				ctx.runInRepo("spec", "*StdSelfTestFailingSpec", "--test", "nonexistent")().exit(1)
+					.has("No tests ran for --test 'nonexistent'")
 			} finally delete(suite)
 		},
 		e2e("e2e-git-guard") { ctx =>

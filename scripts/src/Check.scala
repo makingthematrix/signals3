@@ -6,7 +6,7 @@ import java.nio.file.{Files, Path}
 /**
 	* `scripts/check` - compiles the main and the test source trees and prints a compact summary:
 	* pass or fail, the number of errors and warnings (ALWAYS both - an incremental sbt run re-reports
-	* nothing, so see `--clean`), and the per-file tables.
+	* nothing, so see `--clean`), the first compiler error on failure, and the per-file tables.
 	*/
 object Check {
 	val Usage: String =
@@ -53,6 +53,10 @@ object Check {
 		// Errors and warnings are kept apart: warnings in a broken build distract from the errors,
 		// and in a green build the errors are gone anyway.
 		if (errors.nonEmpty) {
+			if (res.failed) {
+				env.out.println("first compiler error:")
+				Diagnostics.firstError(res.lines).foreach(env.out.println)
+			}
 			env.out.println("errors per file:")
 			Diagnostics.table(errors).foreach(env.out.println)
 		}

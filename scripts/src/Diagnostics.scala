@@ -22,6 +22,16 @@ object Diagnostics {
 
 	def all(lines: Iterable[String]): List[Diagnostic] = lines.iterator.flatMap(parse).toList
 
+	private val PrimaryLine = """(?:\[error\] )?\s*\d*\s*\|(?!-{3,}).*""".r
+
+	/** The first error as rendered by the compiler: header, source excerpt, and message, without the `-explain` appendix. */
+	def firstError(lines: Vector[String]): Vector[String] = {
+		val fromError = lines.iterator.dropWhile(line => !parse(line).exists(_.isError))
+		fromError.nextOption().fold(Vector.empty[String]) { header =>
+			header +: fromError.takeWhile(PrimaryLine.matches).toVector
+		}
+	}
+
 	/** How many diagnostics each file has - most first, and by name among equals. */
 	def perFile(diagnostics: List[Diagnostic]): List[(String, Int)] =
 		diagnostics.groupMapReduce(_.file)(_ => 1)(_ + _).toList.sortBy((file, count) => (-count, file))

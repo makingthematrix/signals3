@@ -50,8 +50,17 @@ object ContractCases {
 			sb.sbtReplays("compile-3-errors", exit = 1)
 			sb.run("check").exit(1)
 				.has("compile (main + test): FAILED").hasCount(3, "errors").hasCount(0, "warnings")
+				.has("first compiler error:").has("StdSelfTestBroken.scala:5:4").has("a.onBeatNoSuchMethod1(42)")
+				.has("value onBeatNoSuchMethod1 is not a member").lacks("onBeatNoSuchMethod2")
 				.has("errors per file:")
 				.hasTrimmedLine(s"3 ${sb.root}/$MainDir/actors/StdSelfTestBroken.scala")
+		},
+		contract("check-first-error-after-warnings") { ctx =>
+			val sb = ctx.sandbox()
+			sb.sbtPrints(ctx.fixture("compile-coded-warnings") + ctx.fixture("test-compile-error"), exit = 1)
+			sb.run("check").exit(1).hasCount(1, "errors").hasCount(2, "warnings")
+				.has("first compiler error:").has("StdSelfTestBrokenSpec.scala:7:15").has("Not found: noSuchValueAnywhere")
+				.lacks("Unused Symbol Warning").lacks("Explanation (enabled by").has("warnings per file:")
 		},
 		contract("check-many-errors") { ctx =>
 			// the output of a badly broken build is bigger than a pipe buffer
@@ -71,7 +80,7 @@ object ContractCases {
 			sb.sbtReplays("compile-coded-warnings")
 			sb.run("check").exit(0)
 				.has("compile (main + test): OK").hasCount(0, "errors").hasCount(2, "warnings")
-				.has("warnings per file:")
+				.has("warnings per file:").lacks("first compiler error:")
 				.hasTrimmedLine(s"2 ${sb.root}/$MainDir/StdSelfTestWarn.scala")
 		},
 		contract("check-uncoded-warning") { ctx =>
@@ -87,7 +96,7 @@ object ContractCases {
 			// sbt fails before it compiles anything: no compiler diagnostics, still a failure
 			val sb = ctx.sandbox()
 			sb.sbtReplays("sbt-bad-command", exit = 1)
-			sb.run("check").exit(1).has("compile (main + test): FAILED").hasCount(0, "errors")
+			sb.run("check").exit(1).has("compile (main + test): FAILED").hasCount(0, "errors").has("sbt failed:").lacks("first compiler error:")
 		},
 		contract("check-colors-and-progress") { ctx =>
 			// ANSI colors and carriage returns in the sbt output must not hide the diagnostics
@@ -140,6 +149,40 @@ object ContractCases {
 				.lacks("failing tests:")
 			sbtRan(sb, s"testOnly $SuiteA $SuiteB")
 		},
+		contract("spec-all") { ctx =>
+			given Ctx = ctx
+			val sb = ctx.sandbox()
+			sb.sbtReplays("test-pass")
+			sb.run("spec", "--all").exit(0).has("Passed: Total 26")
+			sbtRan(sb, "test")
+		},
+		contract("spec-all-seq-dump") { ctx =>
+			given Ctx = ctx
+			val sb = ctx.sandbox()
+			val dump = sb.root.resolve("full suite.log")
+			sb.sbtReplays("test-pass-seq")
+			sb.run("spec", "--dump", dump.toString, "--all", "--seq").exit(0).has("Passed: Total 26").lacks("welcome to sbt")
+			sbtRan(sb, "set Test / parallelExecution := false; test")
+			ctx.check(Files.readString(dump).contains("welcome to sbt"), "the full log includes sbt startup")
+		},
+		contract("spec-dump-failure") { ctx =>
+			val sb = ctx.sandbox()
+			val dump = sb.root.resolve("failed.log")
+			val log = ctx.fixture("test-fail").replace("@ROOT@", sb.root.toString)
+			sb.sbtPrints(log.stripSuffix("\n") + "\r[info] final log line\n", exit = 1)
+			sb.run("spec", SuiteA, "--dump", dump.toString).exit(1).has("Failed: Total 7").lacks("final log line")
+			val text = Files.readString(dump)
+			ctx.check(text.contains("welcome to sbt") && text.endsWith("\n[info] final log line\n"), "the dump includes the full run")
+			ctx.check(!text.contains('\r') && !text.contains('\u001b'), "the dump is normalized")
+		},
+		contract("spec-invalid-selection") { ctx =>
+			given Ctx = ctx
+			val sb = ctx.sandbox()
+			sb.run("spec", SuiteA, "--all").exit(1).has("not both")
+			sb.run("spec", "--all", "--dump").exit(1).has("Missing the file name")
+			sb.run("spec", "--dump", "--all").exit(1).has("Missing the file name")
+			sbtNotRun(sb)
+		},
 		contract("spec-seq") { ctx =>
 			given Ctx = ctx
 			val sb = ctx.sandbox()
@@ -173,6 +216,29 @@ object ContractCases {
 			val sb = ctx.sandbox()
 			sb.sbtReplays("test-compile-error", exit = 1)
 			sb.run("spec", SuiteA).exitNot(0).has("StdSelfTestBrokenSpec.scala:7:15").has("Not found: noSuchValueAnywhere")
+		},
+		contract("spec-test-filter") { ctx =>
+			given Ctx = ctx
+			val sb = ctx.sandbox()
+			sb.sbtReplays("test-pass-seq")
+			val dump = sb.root.resolve("filtered.log")
+			sb.run("spec", "--test", "*onInit behaviors*", SuiteA, "--seq", "--dump", dump.toString).exit(0).has("Passed: Total 26")
+			sbtRan(sb, s"set Test / parallelExecution := false; testOnly $SuiteA -- --test-only \"*.*onInit behaviors*\"")
+			ctx.check(Files.readString(dump).contains("welcome to sbt"), "a filtered run writes its full log")
+		},
+		contract("spec-test-no-match") { ctx =>
+			val sb = ctx.sandbox()
+			sb.sbtReplays("test-no-match")
+			sb.run("spec", SuiteA, "--test", "unknown test").exit(1).has("No tests ran for --test 'unknown test'")
+		},
+		contract("spec-test-invalid") { ctx =>
+			given Ctx = ctx
+			val sb = ctx.sandbox()
+			sb.run("spec", SuiteA, "--test").exit(1).has("Missing the pattern")
+			sb.run("spec", "--test", "--seq", SuiteA).exit(1).has("Missing the pattern")
+			sb.run("spec", "--test", "abc", "--all").exit(1).has("not --all")
+			sb.run("spec", SuiteA, "--test", "one", "--test", "two").exit(1).has("only once")
+			sbtNotRun(sb)
 		},
 		contract("spec-no-match") { ctx =>
 			val sb = ctx.sandbox()
@@ -564,7 +630,9 @@ object ContractCases {
 		contract("spec-sbt-timeout") { ctx =>
 			val sb = ctx.sandbox()
 			slowSbt(sb, ctx)
-			sb.runWith("spec", List(SuiteA), extraEnv = ShortLimit).exit(124).has("timed out").within(30)
+			val dump = sb.root.resolve("partial.log")
+			sb.runWith("spec", List("--all", "--dump", dump.toString), extraEnv = ShortLimit).exit(124).has("timed out").within(30)
+			ctx.check(Files.exists(dump), "a timed-out run still writes the captured output")
 		},
 		contract("probe-sbt-timeout") { ctx =>
 			val sb = ctx.sandbox()

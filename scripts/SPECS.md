@@ -18,7 +18,7 @@ trusted - so neither a person nor an agent has to read raw sbt output to know if
   and are not part of the sbt build: `build.sbt` does not know them, and the library does not
   depend on them.
 - They write only under `src/main/scala` (`probe`, `mk-smoke`; `smoke` deletes there) and to the
-  file given to `check --dump`. The real-sbt cases of `self-test` also create and delete files
+  file given to `check --dump` or `spec --dump`. The real-sbt cases of `self-test` also create and delete files
   under `src/test/scala`. Scala CLI keeps its build cache in `scripts/src/.scala-build`, which
   is git-ignored.
 - `scripts/src` is one Scala CLI project with a main object per script. The files directly in
@@ -60,8 +60,9 @@ These hold for `check`, `spec`, `probe`, and `smoke`.
 
 Compiles the main and the test source trees and prints one summary line - `OK` or `FAILED`, the
 number of errors, the number of warnings - followed by a per-file table of the errors and one of
-the warnings, most first. If sbt failed without a compiler error, its error lines are printed
-instead.
+the warnings, most first. On a failed compile, the first compiler error appears before the tables:
+its file, line and column, source excerpt, and message. The full `-explain` appendix stays in the
+dump. If sbt failed without a recognized compiler error, its error lines are printed instead.
 
 - `--clean` cleans first. An incremental compile re-reports nothing for files it does not
   recompile, so only a clean run gives the true warning count.
@@ -70,11 +71,24 @@ instead.
 
 ### spec
 
-`scripts/spec [--seq] <SuiteName>...`
+`scripts/spec [--seq] [--dump FILE] (--all | <SuiteName>... [--test PATTERN])`
 
-Runs the given suites with `sbt testOnly` and prints the result line of every suite, each failing
-test with the location of its assertion and two lines of context, and the totals. A suite name is
-fully qualified, or a pattern such as `'io.github.makingthematrix.signals3.actors.*'`.
+Use `--all` to run `sbt test`, or give suite names or patterns such as
+`'io.github.makingthematrix.signals3.actors.*'` for `sbt testOnly`. The two modes are mutually
+exclusive. Both print one result line per suite, each failing test with its assertion location and
+two lines of context, and the totals.
+
+- `--test PATTERN` filters by **test name within the selected suites**, not by suite name. Give the
+  name as written in `test("…")`, or use `*` as a wildcard. Quote names with spaces and patterns
+  with wildcards so the shell passes one argument. For example:
+  ```sh
+  scripts/spec '*InitializableSpec' --test 'initialize runs the onInit behaviors exactly once'
+  scripts/spec '*InitializableSpec' --test '*onInit behaviors*'
+  ```
+  All matching tests run. A filtered run that executes zero tests fails, even if no suite matched
+  or all matches were ignored. Use `--seq` and `--dump` as usual; `--test` cannot accompany `--all`.
+- `--dump FILE` writes the full normalized sbt output from the same run, without expanding the
+  terminal report. It overwrites the file on success or failure; on timeout it saves what was captured.
 
 - `--seq` runs the suites one after another instead of in parallel threads. The suites share the
   JVM-global `Behaviors` registry, so this takes cross-suite interference off the table when
@@ -83,7 +97,7 @@ fully qualified, or a pattern such as `'io.github.makingthematrix.signals3.actor
   sbt's errors and fails.
 - munit's output-mode flags (such as `-o fail`) must not be passed through: they make every suite
   report 0 tests.
-- Exit code: 0 if all tests passed (also when no suite matched), 1 otherwise, 124 for a timeout.
+- Exit code: 0 on success (an **unfiltered** no-match still succeeds), 1 on failure, 124 on timeout.
 
 ### probe
 
@@ -149,7 +163,7 @@ The test suite of the other scripts. Run it after any change in `scripts/`.
 | Kind | What a case does | Cases | Time |
 |---|---|---|---|
 | internal | Calls the functions the scripts are built from, in-process | 18 | milliseconds |
-| contract | Runs a script as a command in a throwaway sandbox, with a fake sbt which replays an output captured from the real one | 61 | about 25 s together |
+| contract | Runs a script as a command in a throwaway sandbox, with a fake sbt which replays an output captured from the real one | 69 | about 25 s together |
 | e2e | Runs a script with the real sbt in the repository | 12 | about a minute |
 
 (The counts are as of this writing; the times were measured on one machine.)

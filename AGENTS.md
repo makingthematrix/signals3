@@ -21,7 +21,9 @@ do. Read it before using or changing them. They need [Scala CLI](https://scala-c
 
 - `scripts/check [--clean]` - compile the main and the test trees; error and warning counts.
   Use `--clean` before declaring a step done: only a clean compile reports every warning.
-- `scripts/spec [--seq] <Suites...>` - run test suites; the failing tests and the verdict.
+- `scripts/spec [--seq] [--dump FILE] (--all | <Suites...> [--test PATTERN])` - run all tests or
+  selected suites. To isolate a test, use e.g. `scripts/spec '*ActorSystemSpec' --test '*tag query*'`;
+  the filter fails if no tests run.
 - `scripts/probe` - check how a snippet compiles inside the library, without touching the sources.
 - `scripts/mk-smoke <Name>` and `scripts/smoke <Name>` - create and run a temporary main object.
 - `scripts/git-guard <git args...>` - a gate in front of the git commands which can discard work.
