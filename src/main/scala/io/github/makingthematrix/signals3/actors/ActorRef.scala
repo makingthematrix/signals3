@@ -32,6 +32,7 @@ trait ActorRef[Msg] {
 private[actors] type AnyActorRef = (ref: ActorRef[?], msgTag: ClassTag[?])
 
 private[actors] object AnyActorRef {
+	inline def apply[Msg](actor: Actor[Msg, ?])(using tag: ClassTag[Msg]): AnyActorRef = (LocalActorRef(actor), tag)
 	inline def apply[Msg](ref: ActorRef[Msg])(using tag: ClassTag[Msg]): AnyActorRef = (ref, tag)
 	inline def apply[Msg](reg: RegisterAsChild[Msg]): AnyActorRef = (reg.ref, reg.msgTag)
 

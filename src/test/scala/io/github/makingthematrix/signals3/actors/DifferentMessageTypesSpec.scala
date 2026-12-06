@@ -2,7 +2,7 @@ package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.Threading.defaultContext
 import io.github.makingthematrix.signals3.Utils.{expectFailureCF, expectSuccessCF, result, resultCF, waitFor}
-import io.github.makingthematrix.signals3.{Logger, Signal}
+import io.github.makingthematrix.signals3.{Behaviors, Logger, Signal}
 import munit.FunSuite
 
 import scala.concurrent.duration.*
@@ -10,7 +10,7 @@ import scala.reflect.classTag
 
 class DifferentMessageTypesSpec extends FunSuite {
 	import AnyActorRef.*
-	import SystemMsg.{AskForRef, AskForRefAsync, Done, Ref, Requeue, Spawn}
+	import SystemMsg.{AskForRef, AskForRefAsync, Done, Ref, Requeue, Spawn, WrappedMsg}
 
 	private given FiniteDuration = 5.seconds
 
@@ -182,6 +182,74 @@ class DifferentMessageTypesSpec extends FunSuite {
 		refReply(resultCF(sys ? SystemMsg.registerAsChild(peer)))
 		expectSuccessCF(sys ? Requeue(peer.id, ParentMsg.Found), Done)
 		assert(waitFor(gotEnum, true))
+		sys.close()
+	}
+
+	test("wrapped messages are checked at the receiver and replies carry its declared protocol") {
+		val (local, remote) = Utils.crossRegistered("dmt-wrap-source", "dmt-wrap-destination")
+		val seen = Signal(Vector.empty[String])
+		val receiver = Utils.create[ChildMsg]("dmt-wrap-notes") { case (Note(text), _) =>
+			seen.mutate(_ :+ text)
+			Some(Note(s"reply: $text"))
+		}
+		refReply(resultCF(remote ? SystemMsg.registerAsChild(receiver)))
+		val path = ActorPath.Remote(remote.id, receiver.id)
+		val note = Note("wrong declared type")
+		expectFailureCF(local.ask(WrappedMsg(note), path), Actor.UnhandledMsgException(mismatch(receiver.id, classTag[ChildMsg], note)))
+		local.tell(WrappedMsg[ChildMsg](Note("tell")), path)
+		assert(waitFor(seen, Vector("tell")))
+		resultCF(local.ask(WrappedMsg[ChildMsg](Note("ask")), path)) match {
+			case w: WrappedMsg[?] =>
+				assert(w.msgTag == classTag[ChildMsg])
+				assert(w.msg == Note("reply: ask"))
+			case other => fail(s"Expected wrapped reply, got $other")
+		}
+		assertEquals(seen.currentValue, Some(Vector("tell", "ask")))
+		Utils.close(local, remote)
+	}
+
+	test("wrapped asks wait in a paused actor's regular queue and propagate failures") {
+		val seen = Signal(0)
+		val error = new IllegalArgumentException("dmt-wrap-failure")
+		val receiver = ActorBuilder[ChildMsg]().withId("dmt-wrap-paused").withSerialDispatch().setBehaviorPF {
+			case (Note("fail"), _) => throw error
+			case (n, _) => seen.mutate(_ + 1); Some(n)
+		}.build()
+		val msg = WrappedMsg[ChildMsg](Note("held"))
+		expectSuccessCF(receiver ? SystemMsg.Pause, Done)
+		val held = receiver ? msg
+		// This later system message is a barrier on the receiver's serial dispatch queue.
+		expectSuccessCF(receiver ? SystemMsg.Pause, Done)
+		assert(!held.future.isCompleted)
+		assertEquals(seen.currentValue, Some(0))
+		expectSuccessCF(receiver ? SystemMsg.Unpause, Done)
+		expectSuccessCF(held, msg)
+		expectFailureCF(receiver ? WrappedMsg[ChildMsg](Note("fail")), error)
+		expectSuccessCF(receiver ? SystemMsg.Pause, Done)
+		expectSuccessCF(receiver ? SystemMsg.Close, Done)
+	}
+
+	test("a wrapped ask to a missing actor never falls back to the system's behavior") {
+		val sys = Utils.newSystem[String]("dmt-wrap-self")
+		val behavior = Behaviors.registerPF[String, Unit] { case (s, _) => Some(s"system: $s") }
+		expectSuccessCF(sys ? SystemMsg.SetBehavior(behavior), Done)
+		val message = WrappedMsg("hello")
+		val missing = "dmt-wrap-unknown"
+		for (path <- Seq(ActorPath.Local(missing), ActorPath.Remote("", missing), ActorPath.Remote(sys.id, missing))) {
+			expectFailureCF(sys.ask(message, path), Actor.InvalidIdException(missing))
+		}
+		expectSuccessCF(sys.ask(message, ActorPath.Local(sys.id)), WrappedMsg("system: hello"))
+		expectSuccessCF(sys.ask(SystemMsg.Pause, ActorPath.Local(missing)), Done)
+		sys.close()
+	}
+
+	test("a wrapped tell is retried when the target registers after the send") {
+		val sys = Utils.newSystem[String]("dmt-wrap-requeue")
+		val seen = Signal("")
+		val receiver = Utils.create[ChildMsg]("dmt-wrap-late") { case (Note(text), _) => seen ! text; None }
+		sys.tell(WrappedMsg[ChildMsg](Note("late")), ActorPath.Local(receiver.id))
+		refReply(resultCF(sys ? SystemMsg.registerAsChild(receiver)))
+		assert(waitFor(seen, "late"))
 		sys.close()
 	}
 

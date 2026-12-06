@@ -242,6 +242,17 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 
 	import SystemMsg.*
 
+	private def unwrap(w: WrappedMsg[?], p: Option[Promise[SystemMsg]])(using msgTag: ClassTag[Msg]): Unit =
+		if (w.msgTag != msgTag) respondUnhandledMsg(p, mismatch(id, msgTag, w.msg))
+		else {
+			val reply = p.map { envelopeReply =>
+				Promise[Msg]().tap { regularReply =>
+					envelopeReply.completeWith(regularReply.future.map(WrappedMsg[Msg](_)))
+				}
+			}
+			msgStream ! (w.msg.asInstanceOf[Msg], reply)
+		}
+
 	protected def processSysEntry(msg: SysEntry): Unit = msg match {
 		case (Pause, p)              => pause(); respondDone(p)
 		case (Unpause, p)            => unpause(); respondDone(p)
@@ -268,6 +279,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		case (ResetOnClose, p)          => resetOnClose(); respondDone(p)
 		case (reg: RegisterAsChild[?], p) => registerAsChild(reg.ref, p)(using reg.msgTag)
 		case (ask: AskForChild[?], p) => askForChild(ask.actorId, p)(using ask.msgTag)
+		case (w: WrappedMsg[?], p)   => unwrap(w, p)
 		case (other, p)              => respondUnhandledMsg(p, other.toString)
 	}
 

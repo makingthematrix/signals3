@@ -164,17 +164,15 @@ class ActorSystem[Msg : ClassTag] private (
 		case _ => super.processSysEntry(msg)
 	}
 
-	private def requeue[M](rq: Requeue[M], p: Option[Promise[SystemMsg]]): Unit = {
-		given ClassTag[M] = rq.msgTag
+	private def requeue[M](rq: Requeue[M], p: Option[Promise[SystemMsg]]): Unit =
 		actorRef(rq.actorId) match {
-			case Some(entry) => entry.as[M] match {
+			case Some(entry) => entry.as[M](using rq.msgTag) match {
 				case Some(ref) => ref.tell(rq.msg); respondDone(p)
 				case None      => respondUnhandledMsg(p, mismatch(entry.id, entry.msgTag, rq.msg))
 			}
-			case None if rq.tryNumber < 2 => systemStream ! (Requeue[M](rq.actorId, rq.msg, rq.tryNumber + 1), p)
+			case None if rq.tryNumber < 2 => systemStream ! (Requeue[M](rq.actorId, rq.msg, rq.tryNumber + 1)(using rq.msgTag), p)
 			case None => respondInvalidId(p, rq.actorId)
 		}
-	}
 
 	override protected def spawn(data: Spawn, p: Option[Promise[SystemMsg]]): Unit =
 		if (children.containsKey(data.actorId)) respondInvalidId(p, data.actorId)
@@ -225,14 +223,18 @@ class ActorSystem[Msg : ClassTag] private (
 
 	def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = if (!isClosed) {
 		inline def sendToStream() = CloseableFuture.from(Promise[SystemMsg]().tap { p => systemStream ! (msg, Some(p)) })
+		def askActor(actorId: String): CloseableFuture[SystemMsg] = actorRef(actorId) match {
+			case Some(entry) => entry.ref.ask(msg)
+			case None if msg.isInstanceOf[WrappedMsg[?]] => invalidId(actorId)
+			case None => sendToStream()
+		}
 		path match {
 			case Direct                => sendToStream()
 			case Local(`id`)           => sendToStream()
 			case Remote("", `id`)      => sendToStream()
 			case Remote(`id`, `id`)    => sendToStream()
-			case Local(actorId) => actorRef(actorId).fold(sendToStream())(_.ref.ask(msg))
-			case Remote(systemId, actorId) if systemId == "" || systemId == id =>
-				actorRef(actorId).fold(sendToStream())(_.ref.ask(msg))
+			case Local(actorId) => askActor(actorId)
+			case Remote(systemId, actorId) if systemId == "" || systemId == id => askActor(actorId)
 			case Remote(systemId, _)   => remoteSystem(systemId) match {
 				case Some(ref) if systemId != id => ref.ask(msg, path)
 				case _                          => invalidId(systemId)
@@ -268,7 +270,7 @@ class ActorSystem[Msg : ClassTag] private (
 
 	onInit { () =>
 		systems.put(id, (toRemote, tags))
-		actorRefs.put(id, (AnyActorRef(LocalActorRef(this)), tags)) // register yourself as a valid actor
+		actorRefs.put(id, (AnyActorRef(this), tags)) // register yourself as a valid actor
 	}
 
 	override protected def shutdown(): Future[SystemMsg] = {

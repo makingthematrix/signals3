@@ -3,11 +3,13 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: P1–P4 implemented; P5–P8 remain planned.** An ordinary actor can register a child of a
+**Status: P1–P5 implemented; P6–P8 remain planned.** An ordinary actor can register a child of a
 different message type with `RegisterAsChild`. A caller can ask the parent for the reference with
 `AskForChild[M](id)`; a behavior can look it up directly with `MutableActor.getChild[M](id)`.
 `Spawn` stays same-type. The system registry now preserves each actor's declared protocol and discovery
 tags. Regular local path sends and `Requeue` require equal protocol tags; system messages do not.
+Explicit `WrappedMsg` sends now work by path, including across registered systems. The receiver checks
+its protocol tag and queues the payload as a regular message. Automatic wrapping remains in P7.
 Remote routing and conversion are unchanged. Bugs 1–7 have fixes in the sources (see the remaining
 gap in bug 4). The whole plan was prototyped in a throwaway copy of the
 repository under `/tmp`, so it is known to compile and pass as a whole - see the verification record
@@ -57,7 +59,7 @@ P1 implements C1 and C5, P3 implements C3, and P4 implements C4. C2 remains open
 | C2 | Scope of the child side (P7) | Relax `parent`/`system` to `ActorRef[?]`/`ActorSystem[?]` in `Actor`, `ActorImpl`, `ActorBuilder`. Needed for a differently-typed actor to auto-register, to notify its parent/system when it closes, and to send by path. The `LogActor` skeleton already passes both to `ActorImpl` | Stop at the checkpoint (P6): such actors are built with no parent/system and registered by hand; a closed one stays in the registries until someone sends `Unregister`/`ActorClosed` for it; path sends to them are written by hand as `sys.tell(WrappedMsg(msg), path)` |
 | C3 | `MutableActor.getChild[M : ClassTag](id)` (P3) | Add it. Without it the tag stored in `children` is only ever used for the `Ref` response - a behavior has no way to reach a child | Skip it; the registrant keeps the typed ref it registered |
 | C4 | A delivered `Requeue` answers `Done` (P4) | Yes. `Done` acknowledges forwarding, not processing by the destination. A retry retains the original reply promise | Keep the silence on success |
-| C5 | The tag of `WrappedMsg` | `case WrappedMsg[M](msg: M)(using val mTag: ClassTag[M])` - summoned where the message is built, like the other tagged cases (C1). The tag is then the type of the value by construction | The pre-P1 form, `WrappedMsg[M](msg: M, mTag: ClassTag[?])`: the tag is a separate argument, and nothing ties it to the value - `WrappedMsg("text", classTag[LogMsg])` passes the check of a `LogMsg` actor and fails later, inside its behavior. Everything else in the plan works with either form |
+| C5 | The tag of `WrappedMsg` | `case WrappedMsg[M](msg: M)(using val msgTag: ClassTag[M])` - summoned where the message is built, like the other tagged cases (C1). The tag is then the type of the value by construction | The pre-P1 form, `WrappedMsg[M](msg: M, mTag: ClassTag[?])`: the tag is a separate argument, and nothing ties it to the value - `WrappedMsg("text", classTag[LogMsg])` passes the check of a `LogMsg` actor and fails later, inside its behavior. Everything else in the plan works with either form |
 
 ## Current state (verified)
 
@@ -250,7 +252,7 @@ case Register[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty, asChil
 case RegisterAsChild[Msg](actor: ActorRef[Msg], tags: Set[ActorTag] = Set.empty)(using val msgTag: ClassTag[Msg])
 case Ref[Msg](ref: ActorRef[Msg])(using val msgTag: ClassTag[Msg])
 case Requeue[Msg](actorId: String, msg: Msg, tryNumber: Int = 0)(using val msgTag: ClassTag[Msg])
-case WrappedMsg[M](msg: M)(using val mTag: ClassTag[M])        // C5; see D5
+case WrappedMsg[M](msg: M)(using val msgTag: ClassTag[M])      // C5; see D5
 ```
 
 Verified on Scala 3.9.0: the `using val` clause is legal on an enum case, the default arguments keep
@@ -292,13 +294,11 @@ an actor in another system (which revision 2 could not do). The regular-message 
 
 The rules:
 
-1. **The receiving actor checks.** It compares `mTag` with its own tag: equal - the message joins
+1. **The receiving actor checks.** It compares the envelope's `msgTag` with its own tag: equal - the message joins
    its regular messages; not equal - the failure of D4. The systems on the way do not look inside.
-2. **Unwrapping enqueues, it never processes.** System messages are processed even by a paused
-   actor; a regular message must wait. The unwrapped message is appended to the queue of the regular
-   messages directly (`msgs.updateAndGet(_ :+ entry)`), so it is processed in the same beat, right
-   after the system messages - or held, if the actor is paused. (Not through `msgStream`: that is
-   one more asynchronous hop, to a later beat.)
+2. **Unwrapping submits a regular message; it does not run the behavior.** The receiver publishes the
+   payload to `msgStream`. The behavior may process it in the same beat or a later one. A paused actor
+   can unwrap the envelope, but does not process the payload until it resumes.
 3. **An asked wrapped message is answered with a wrapped answer.** `ask(msg: SystemMsg)` returns
    a `SystemMsg`; the receiver wraps the answer of its behavior, the sender unwraps it.
 4. **A wrapped message is for its addressee only.** `ActorSystem.ask(msg: SystemMsg, path)` hands
@@ -309,6 +309,9 @@ The rules:
 5. **An actor wraps only when it has to.** A path send through a system of the actor's own message
    type stays a typed send, so nothing changes for the existing code - in particular the conversion
    at a `ConversionRemoteSystem` bridge keeps applying. A wrapped message is never converted.
+6. **Completion after shutdown is not guaranteed.** If a wrapped ask is still pending when the receiver
+   shuts down, its future may succeed, fail, or remain pending indefinitely. Callers must not rely on
+   shutdown to produce either a reply or a failure.
 
 The child side: `parent: Option[ActorRef[?]]` and `system: Option[ActorSystem[?]]`. Everything
 a parent or a system does with a child, and a child with them, is a system message - except one
@@ -397,7 +400,7 @@ fail the test directly. Assert expected protocol failures explicitly.
 
 1. `SystemMsg.scala`: add `(using val msgTag: ClassTag[Msg])` to `Register`, `RegisterAsChild`, `Ref`,
    and `Requeue` (D3).
-2. `WrappedMsg`: change the case in the sources to `WrappedMsg[M](msg: M)(using val mTag: ClassTag[M])`
+2. `WrappedMsg`: change the case in the sources to `WrappedMsg[M](msg: M)(using val msgTag: ClassTag[M])`
    (C5). Nothing uses it until P5.
 3. `object SystemMsg`: add the `as[M]` extension on `Ref[?]`.
 4. `src/test/.../actors/Utils.scala`: `sysChild[Msg, State]` -> `sysChild[Msg : ClassTag, State]`. It is
@@ -536,25 +539,12 @@ Verify: `scripts/check --clean`; all actor suites.
 Independent of C2: after this phase a regular message reaches a registered actor of any type by
 path - `sys.tell(WrappedMsg(msg), path)` - in the same system or in a registered one.
 
-1. `ActorImpl.processSysEntry`: `case (w: WrappedMsg[?], p) => unwrap(w, p)`, with rules 1-3 of D5:
-   ```scala
-   private def msgTag: ClassTag[Msg] = summon[ClassTag[Msg]]
-
-   private def unwrap(w: WrappedMsg[?], p: Option[Promise[SystemMsg]]): Unit =
-   	if (w.mTag == msgTag) {
-   		// the answer of the behavior travels back wrapped
-   		val rsp = p.map { sp => Promise[Msg]().tap { mp => sp.completeWith(mp.future.map(r => WrappedMsg[Msg](r))) } }
-   		msgs.updateAndGet(_ :+ (w.msg.asInstanceOf[Msg], rsp))     // enqueued, not processed
-   	} else respondUnhandledMsg(p, AnyActorRef.mismatch(id, msgTag, w.msg))
-   ```
-   The cast is the only one on a message, and it follows the tag check. A closed actor needs
-   nothing extra: its shutdown fails the promises of the queued messages, and with them the wrapped
-   answers.
-2. `ActorSystem.ask(msg: SystemMsg, path)`, rule 4 of D5 - in the three branches for a local actor:
-   ```scala
-   def unknownActor(actorId: String) =
-   	if (msg.isInstanceOf[WrappedMsg[?]]) invalidId[SystemMsg](actorId) else sendToStream()
-   ```
+1. `ActorImpl.processSysEntry` delegates to `unwrap`. When the tags match, it publishes the payload
+   to `msgStream`. For asks, a successful regular reply is wrapped and a failure is propagated;
+   completion after shutdown is subject to rule 6 of D5.
+2. `ActorSystem.ask(msg: SystemMsg, path)` rejects a wrapped ask to a missing local actor with
+   `InvalidIdException`. Other system messages retain their existing fallback, and paths explicitly
+   addressed to the system still reach it.
 
 Tests, added to `DifferentMessageTypesSpec`:
 - A wrapped `tell` and `ask` by path to an actor of another type than the system's: delivered; the
@@ -592,7 +582,7 @@ and to stop if C2 is answered with "not now".
    	sys.typed[Msg] match {
    		case Some(typed) => typed.ask(msg, path)                        // as today
    		case None        => sys.ask(WrappedMsg[Msg](msg), path).map {
-   			case w: WrappedMsg[?] if w.mTag == msgTag => w.msg.asInstanceOf[Msg]
+               case w: WrappedMsg[?] if w.msgTag == msgTag => w.msg.asInstanceOf[Msg]
    			case other => throw UnhandledMsgException(String.valueOf(other))
    		}
    	}
@@ -687,8 +677,8 @@ included.
 - **A wrong-typed wrapped `tell` is silent for the sender** - it is logged where it arrives (D4).
   Use `ask`, or a typed reference, where that matters.
 - **The fallback of `ask` for an unknown actor**: see rule 4 of D5 and P5.2.
-- **A wrapped message joins the regular queue at the next processing of system messages.** It keeps
-  no order relative to regular messages sent to the same actor directly.
+- **Wrapped and direct messages have no guaranteed relative order.** A direct regular message can
+  reach the behavior before a wrapped one sent earlier (rule 2 of D5).
 - **Tag queries are not type-aware.** `AskForRef(tags = Set(ActorTag.Log))` returns the first match; if
   a `String` actor carries the `Log` tag too (the existing tests do that), the asker may get a `Ref` for
   which `as[LogMsg]` is empty. See the follow-ups.

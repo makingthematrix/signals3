@@ -88,6 +88,9 @@ enum SystemMsg {
 	case AskForSystem(systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case AskForSystemAsync[Msg](sender: Actor[Msg, ?], systemId: String = "", tags: Set[ActorTag] = Set.empty)
 	case RemoteRef[Msg](ref: RemoteSystem[Msg])
+	/** Carries a regular message through system-message routing without converting it. The receiver
+	  * enqueues the payload only if its declared message tag matches `msgTag` exactly. A successful
+	  * ask returns the behavior's reply in another `WrappedMsg` with the same protocol tag. */
 	case WrappedMsg[Msg](msg: Msg)(using val msgTag: ClassTag[Msg])
 }
 
