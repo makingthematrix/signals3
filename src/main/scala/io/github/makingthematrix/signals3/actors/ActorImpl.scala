@@ -15,7 +15,7 @@ import scala.collection.mutable
 import scala.collection.mutable.Queue as MQueue
 import scala.concurrent.duration.{DurationLong, FiniteDuration}
 import scala.concurrent.{Await, ExecutionContext, Future, Promise}
-import scala.reflect.{ClassTag, TypeTest}
+import scala.reflect.ClassTag
 import scala.util.chaining.*
 import scala.util.{Failure, Success, Try}
 import scala.jdk.CollectionConverters.*
@@ -241,8 +241,6 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	}
 
 	import SystemMsg.*
-
-	protected given RegisterAsChildT: TypeTest[SystemMsg, RegisterAsChild[Msg]] = trusted[SystemMsg, RegisterAsChild[Msg]]
 
 	protected def processSysEntry(msg: SysEntry): Unit = msg match {
 		case (Pause, p)              => pause(); respondDone(p)

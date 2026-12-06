@@ -18,17 +18,20 @@ class ActorSystem[Msg : ClassTag] private (
 )(using ec: ExecutionContext)
 	extends ActorImpl[Msg, Unit](id, (), heartbeat, tags) { self =>
 	import ActorPath.*
+	import AnyActorRef.*
 	import SystemMsg.*
 
 	// The registries of this system's actors and of the other systems registered with it.
 	// ConcurrentHashMaps: the maps are mutated only by this system's own thread (its system message
 	// processing), but read - when routing `tell`/`ask` - from the arbitrary threads of the senders.
-	private val actorRefs  = new ConcurrentHashMap[String, (ActorRef[Msg], Set[ActorTag])]()
+	private val actorRefs  = new ConcurrentHashMap[String, (entry: AnyActorRef, tags: Set[ActorTag])]()
 	private val systems    = new ConcurrentHashMap[String, (RemoteSystem[Msg], Set[ActorTag])]()
 
 	// The thread-safe single lookups used by the routing below. A concurrent unregistration can make
 	// the entry disappear between a `contains` check and a `get` - one lookup with an Option closes that.
-	private def actorRef(actorId: String): Option[ActorRef[Msg]] = Option(actorRefs.get(actorId)).map(_._1)
+	private def actorRef(actorId: String): Option[AnyActorRef] = Option(actorRefs.get(actorId)).map(_.entry)
+	private def actorRef(tags: Set[ActorTag]): Option[AnyActorRef] =
+		actorRefs.asScala.values.collectFirst { case (entry, registered) if tags.subsetOf(registered) => entry }
 	private def remoteSystem(systemId: String): Option[RemoteSystem[Msg]] = Option(systems.get(systemId)).map(_._1)
 
 	private def register(system: RemoteSystem[Msg], tags: Set[ActorTag], p: Option[Promise[SystemMsg]]): Unit =
@@ -38,19 +41,18 @@ class ActorSystem[Msg : ClassTag] private (
 		} else respondInvalidId(p, system.id)
 
 	// An explicit child registration can upgrade the same actor's self-registration, adding tags and a child link.
-	private def register(ref: ActorRef[Msg], tags: Set[ActorTag], asChild: Boolean, p: Option[Promise[SystemMsg]]): Unit =
-		Option(actorRefs.get(ref.id)) match {
-			case Some((actor, oldTags)) if asChild && !children.containsKey(actor.id) && (actor.registrationIdentity eq ref.registrationIdentity) =>
-				// the registration identity part is to prevent a situation when another actor with the same id tries to register as a child
-				actorRefs.replace(actor.id, (actor, oldTags ++ tags))
-				children.put(actor.id, AnyActorRef(actor))
-				respond(p, Ref(actor))
-			case Some(_) =>
-				respondInvalidId(p, ref.id)
+	private def register(entry: AnyActorRef, tags: Set[ActorTag], asChild: Boolean, p: Option[Promise[SystemMsg]]): Unit =
+		Option(actorRefs.get(entry.id)) match {
+			case Some((owner, oldTags)) if asChild && !children.containsKey(entry.id) && owner.msgTag == entry.msgTag &&
+				(owner.ref.registrationIdentity == entry.ref.registrationIdentity) =>
+				actorRefs.replace(owner.id, (owner, oldTags ++ tags))
+				children.put(owner.id, owner)
+				respond(p, owner.toRef)
+			case Some(_) => respondInvalidId(p, entry.id)
 			case None =>
-				actorRefs.put(ref.id, (ref, tags))
-				if (asChild) children.put(ref.id, AnyActorRef(ref))
-				respond(p, Ref(ref))
+				actorRefs.put(entry.id, (entry, tags))
+				if (asChild) children.put(entry.id, entry)
+				respond(p, entry.toRef)
 		}
 
 	private def unregisterSystem(systemId: String, p: Option[Promise[SystemMsg]]): Unit =
@@ -66,27 +68,23 @@ class ActorSystem[Msg : ClassTag] private (
 		} else respondInvalidId(p, actorId)
 	}
 
-	// As in `ActorImpl`, `SystemMsg` cases with type parameters are matched through trusted `TypeTest`
-	// instances created by `SystemMsg.trusted` - the type arguments are erased at runtime, so the tests
-	// verify only the runtime class of the message and take the type arguments on trust.
-	private given RegisterT: TypeTest[SystemMsg, Register[Msg]] = trusted[SystemMsg, Register[Msg]]
-	private given RequeueT: TypeTest[SystemMsg, Requeue[Msg]] = trusted[SystemMsg, Requeue[Msg]]
+	// Only peer-system registration still trusts the erased protocol of the RemoteSystem.
 	private given RegisterSystemT: TypeTest[SystemMsg, RegisterSystem[Msg]] = trusted[SystemMsg, RegisterSystem[Msg]]
 
 	override protected def processSysEntry(msg: SysEntry): Unit = msg match {
 		case (SystemClosed(systemId), p)     => unregisterSystem(systemId, p)
 		case (UnregisterSystem(systemId), p) => unregisterSystem(systemId, p)
 		case (RegisterSystemT(reg), p)       => register(reg.system, reg.tags, p)
-		case (RegisterT(reg), p)             => register(reg.ref, reg.tags, reg.asChild, p)
-		case (RegisterAsChildT(reg), p)      => register(reg.ref, reg.tags, true, p)
+		case (reg: Register[?], p)           => register((reg.ref, reg.msgTag), reg.tags, reg.asChild, p)
+		case (reg: RegisterAsChild[?], p)    => register(AnyActorRef(reg), reg.tags, true, p)
 		case (AskForRef(actorId, systemId, _), p) if (systemId == "" || systemId == id) && actorId.nonEmpty =>
-			Option(actorRefs.get(actorId)) match {
-			case Some((ref, _)) => respond(p, Ref(ref))
+			actorRef(actorId) match {
+			case Some(entry) => respond(p, entry.toRef)
 			case None => respondInvalidId(p, actorId)
 			}
 		case (AskForRef("", systemId, tags), p) if (systemId == "" || systemId == id) && tags.nonEmpty =>
-			actorRefs.asScala.values.collectFirst { case (ref, ts) if tags.subsetOf(ts) => ref } match {
-			case Some(ref) => respond(p, Ref(ref))
+			actorRef(tags) match {
+			case Some(entry) => respond(p, entry.toRef)
 			case None     => respondNoRefFoundForTags(p, tags)
 			}
 		case (AskForRef(actorId, systemId, _), p) if systemId.nonEmpty && systemId != id =>
@@ -112,17 +110,17 @@ class ActorSystem[Msg : ClassTag] private (
 			case None      => respondNoRefFoundForTags(p, tags)
 			}
 		case (AskForRefAsync(sender, actorId, systemId, _), p) if (systemId == "" || systemId == id) && actorId.nonEmpty =>
-			Option(actorRefs.get(actorId)) match {
-			case Some((ref, _)) =>
-				sender ! Ref(ref)
+			actorRef(actorId) match {
+			case Some(entry) =>
+				sender ! entry.toRef
 				respondDone(p)
 			case None =>
 				// Don't send InvalidId to sender - just fail the promise consistently
 				respondInvalidId(p, actorId)
 			}
 		case (AskForRefAsync(sender, "", systemId, tags), p) if (systemId == "" || systemId == id) && tags.nonEmpty =>
-			actorRefs.asScala.values.collectFirst { case (ref, ts) if tags.subsetOf(ts) => ref } match {
-			case Some(ref) => sender ! Ref(ref); respondDone(p)
+			actorRef(tags) match {
+			case Some(entry) => sender ! entry.toRef; respondDone(p)
 			case None      => respondNoRefFoundForTags(p, tags)
 			}
 		case (AskForRefAsync(sender, actorId, systemId, _), p) if systemId.nonEmpty && systemId != id =>
@@ -156,19 +154,26 @@ class ActorSystem[Msg : ClassTag] private (
 				respondDone(p)
 			case None => respondNoRefFoundForTags(p, tags)
 			}
-		case (RequeueT(rq), p) =>
-			actorRef(rq.actorId) match {
-			case Some(ref)            => ref ! rq.msg
-			case None if rq.tryNumber < 2 => this ! Requeue(rq.actorId, rq.msg, rq.tryNumber + 1) // requeue
-			case None                => respondInvalidId(p, rq.actorId)
-			}
+		case (rq: Requeue[m], p) => requeue[m](rq, p)
 		case (rq: SysRequeue, p) =>
 			actorRef(rq.actorId) match {
-			case Some(ref)            => ref ! rq.msg
+			case Some(entry)          => entry.ref ! rq.msg
 			case None if rq.tryNumber < 2 => this ! SysRequeue(rq.actorId, rq.msg, rq.tryNumber + 1) // requeue
 			case None                => respondInvalidId(p, rq.actorId)
 			}
 		case _ => super.processSysEntry(msg)
+	}
+
+	private def requeue[M](rq: Requeue[M], p: Option[Promise[SystemMsg]]): Unit = {
+		given ClassTag[M] = rq.msgTag
+		actorRef(rq.actorId) match {
+			case Some(entry) => entry.as[M] match {
+				case Some(ref) => ref.tell(rq.msg); respondDone(p)
+				case None      => respondUnhandledMsg(p, mismatch(entry.id, entry.msgTag, rq.msg))
+			}
+			case None if rq.tryNumber < 2 => systemStream ! (Requeue[M](rq.actorId, rq.msg, rq.tryNumber + 1), p)
+			case None => respondInvalidId(p, rq.actorId)
+		}
 	}
 
 	override protected def spawn(data: Spawn, p: Option[Promise[SystemMsg]]): Unit =
@@ -180,23 +185,26 @@ class ActorSystem[Msg : ClassTag] private (
 		case Local(`id`)           => systemStream ! (msg, None)
 		case Remote("", `id`)      => systemStream ! (msg, None)
 		case Remote(`id`, `id`)    => systemStream ! (msg, None)
-		case Local(actorId)        => actorRef(actorId) match {
-			case Some(ref) => ref.tell(msg)
-			case None      => this ! SysRequeue(actorId, msg)
-		}
-		case Remote("", actorId)   => actorRef(actorId) match {
-			case Some(ref) => ref.tell(msg)
-			case None      => this ! SysRequeue(actorId, msg)
-		}
-		case Remote(`id`, actorId) => actorRef(actorId) match {
-			case Some(ref) => ref.tell(msg)
-			case None      => this ! SysRequeue(actorId, msg)
-		}
+		case Local(actorId) => tellLocal(actorId, msg)
+		case Remote(systemId, actorId) if systemId == "" || systemId == id => tellLocal(actorId, msg)
 		case Remote(systemId, _) if systemId != id => remoteSystem(systemId) match {
 			case Some(ref) => ref.tell(msg, path)
 			case None      => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
 		}
 		case _ => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
+	}
+
+	private def tellLocal(actorId: String, msg: SystemMsg): Unit = actorRef(actorId) match {
+		case Some(entry) => entry.ref.tell(msg)
+		case None        => this ! SysRequeue(actorId, msg)
+	}
+
+	private def tellLocal(actorId: String, msg: Msg): Unit = actorRef(actorId) match {
+		case Some(entry) => entry.as[Msg] match {
+			case Some(ref) => ref.tell(msg)
+			case None      => respondUnhandledMsg(None, mismatch(actorId, entry.msgTag, msg))
+		}
+		case None => this ! Requeue[Msg](actorId, msg)
 	}
 
 	override def tell(msg: SystemMsg): Unit = tell(msg, Direct)
@@ -206,18 +214,8 @@ class ActorSystem[Msg : ClassTag] private (
 		case Local(`id`)           => msgStream ! (msg, None)
 		case Remote("", `id`)      => msgStream ! (msg, None)
 		case Remote(`id`, `id`)    => msgStream ! (msg, None)
-		case Local(actorId)        => actorRef(actorId) match {
-			case Some(ref) => ref.tell(msg)
-			case None      => this ! Requeue(actorId, msg)
-		}
-		case Remote("", actorId)   => actorRef(actorId) match {
-			case Some(ref) => ref.tell(msg)
-			case None      => this ! Requeue(actorId, msg)
-		}
-		case Remote(`id`, actorId) => actorRef(actorId) match {
-			case Some(ref) => ref.tell(msg)
-			case None      => this ! Requeue(actorId, msg)
-		}
+		case Local(actorId) => tellLocal(actorId, msg)
+		case Remote(systemId, actorId) if systemId == "" || systemId == id => tellLocal(actorId, msg)
 		case Remote(systemId, _) if systemId != id => remoteSystem(systemId) match {
 			case Some(ref) => ref.tell(msg, path)
 			case None      => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
@@ -232,24 +230,23 @@ class ActorSystem[Msg : ClassTag] private (
 			case Local(`id`)           => sendToStream()
 			case Remote("", `id`)      => sendToStream()
 			case Remote(`id`, `id`)    => sendToStream()
-			case Local(actorId)        => actorRef(actorId) match {
-				case Some(ref) => ref.ask(msg)
-				case None      => sendToStream()
-			}
-			case Remote("", actorId)   => actorRef(actorId) match {
-				case Some(ref) => ref.ask(msg)
-				case None      => sendToStream()
-			}
-			case Remote(`id`, actorId) => actorRef(actorId) match {
-				case Some(ref) => ref.ask(msg)
-				case None      => sendToStream()
-			}
+			case Local(actorId) => actorRef(actorId).fold(sendToStream())(_.ref.ask(msg))
+			case Remote(systemId, actorId) if systemId == "" || systemId == id =>
+				actorRef(actorId).fold(sendToStream())(_.ref.ask(msg))
 			case Remote(systemId, _)   => remoteSystem(systemId) match {
 				case Some(ref) if systemId != id => ref.ask(msg, path)
 				case _                          => invalidId(systemId)
 			}
 		}
 	} else ActorIsClosed[SystemMsg]
+
+	private def askLocal(actorId: String, msg: Msg): CloseableFuture[Msg] = actorRef(actorId) match {
+		case Some(entry) => entry.as[Msg] match {
+			case Some(ref) => ref.ask(msg)
+			case None      => unhandledMsg(mismatch(actorId, entry.msgTag, msg))
+		}
+		case None => invalidId(actorId)
+	}
 
 	override def ask(msg: SystemMsg): CloseableFuture[SystemMsg] = ask(msg, Direct)
 
@@ -260,14 +257,8 @@ class ActorSystem[Msg : ClassTag] private (
 			case Local(`id`)           => sendToStream()
 			case Remote("", `id`)      => sendToStream()
 			case Remote(`id`, `id`)    => sendToStream()
-			case Local(actorId)        => actorRef(actorId) match {
-				case Some(ref) => ref.ask(msg)
-				case None      => invalidId(actorId)
-			}
-			case Remote(systemId, actorId) if (systemId == "" || systemId == id) => actorRef(actorId) match {
-				case Some(ref) => ref.ask(msg)
-				case None      => invalidId(actorId)
-			}
+			case Local(actorId) => askLocal(actorId, msg)
+			case Remote(systemId, actorId) if systemId == "" || systemId == id => askLocal(actorId, msg)
 			case Remote(systemId, _)   => remoteSystem(systemId) match {
 				case Some(ref) if systemId != id => ref.ask(msg, path)
 				case _                          => invalidId(systemId)
@@ -277,7 +268,7 @@ class ActorSystem[Msg : ClassTag] private (
 
 	onInit { () =>
 		systems.put(id, (toRemote, tags))
-		actorRefs.put(id, (LocalActorRef(this), tags)) // register yourself as a valid actor
+		actorRefs.put(id, (AnyActorRef(LocalActorRef(this)), tags)) // register yourself as a valid actor
 	}
 
 	override protected def shutdown(): Future[SystemMsg] = {

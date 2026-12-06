@@ -3,10 +3,12 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: P1–P3 implemented; P4–P8 remain planned.** An ordinary actor can register a child of a
+**Status: P1–P4 implemented; P5–P8 remain planned.** An ordinary actor can register a child of a
 different message type with `RegisterAsChild`. A caller can ask the parent for the reference with
 `AskForChild[M](id)`; a behavior can look it up directly with `MutableActor.getChild[M](id)`.
-`Spawn` stays same-type; the system-wide `actorRefs` registry and path routing are unchanged. Bugs 1–7 have fixes in the sources (see the remaining
+`Spawn` stays same-type. The system registry now preserves each actor's declared protocol and discovery
+tags. Regular local path sends and `Requeue` require equal protocol tags; system messages do not.
+Remote routing and conversion are unchanged. Bugs 1–7 have fixes in the sources (see the remaining
 gap in bug 4). The whole plan was prototyped in a throwaway copy of the
 repository under `/tmp`, so it is known to compile and pass as a whole - see the verification record
 at the end for what was run at which stage. The prototype diff is saved (git-ignored) in
@@ -47,14 +49,14 @@ routing in `ActorSystem` of revision 2; a wrong-typed message is an unhandled me
 
 ### To confirm
 
-P1 implements the recommended answers to C1 and C5, and P3 implements C3. C2 and C4 remain open.
+P1 implements C1 and C5, P3 implements C3, and P4 implements C4. C2 remains open.
 
 | # | Decision | Recommended | Alternative |
 |---|----------|-------------|-------------|
 | C1 | Where the `ClassTag` comes from | `Register`, `RegisterAsChild`, `Ref`, and `Requeue` carry it as `(using val msgTag: ClassTag[Msg])` - summoned at the call site, like `Behaviors.registerPBeh` | A `msgTag` member of `ActorRef` itself. Simpler messages, but then the tuples in the maps are redundant, which is not what you asked for |
 | C2 | Scope of the child side (P7) | Relax `parent`/`system` to `ActorRef[?]`/`ActorSystem[?]` in `Actor`, `ActorImpl`, `ActorBuilder`. Needed for a differently-typed actor to auto-register, to notify its parent/system when it closes, and to send by path. The `LogActor` skeleton already passes both to `ActorImpl` | Stop at the checkpoint (P6): such actors are built with no parent/system and registered by hand; a closed one stays in the registries until someone sends `Unregister`/`ActorClosed` for it; path sends to them are written by hand as `sys.tell(WrappedMsg(msg), path)` |
 | C3 | `MutableActor.getChild[M : ClassTag](id)` (P3) | Add it. Without it the tag stored in `children` is only ever used for the `Ref` response - a behavior has no way to reach a child | Skip it; the registrant keeps the typed ref it registered |
-| C4 | A delivered `Requeue` answers `Done` (P4) | Yes. Today an asked `Requeue` never completes when it is delivered; the type check needs a failure answer, so the success answer comes with it | Keep the silence on success |
+| C4 | A delivered `Requeue` answers `Done` (P4) | Yes. `Done` acknowledges forwarding, not processing by the destination. A retry retains the original reply promise | Keep the silence on success |
 | C5 | The tag of `WrappedMsg` | `case WrappedMsg[M](msg: M)(using val mTag: ClassTag[M])` - summoned where the message is built, like the other tagged cases (C1). The tag is then the type of the value by construction | The pre-P1 form, `WrappedMsg[M](msg: M, mTag: ClassTag[?])`: the tag is a separate argument, and nothing ties it to the value - `WrappedMsg("text", classTag[LogMsg])` passes the check of a `LogMsg` actor and fails later, inside its behavior. Everything else in the plan works with either form |
 
 ## Current state (verified)
@@ -383,7 +385,8 @@ Every phase ends with `scripts/check --clean` at 0 errors and no new warnings, a
 `ActorSpec.scala:280`, which was always there and which the bash version did not count. Read
 "0 warnings" below as "that one warning and no other".)
 Suites below are in `io.github.makingthematrix.signals3.actors`; the unrelated-flaky rule of AGENTS.md
-applies (one rerun).
+applies (one rerun). Write tests without `try`, `catch`, or `finally`: let unexpected exceptions
+fail the test directly. Assert expected protocol failures explicitly.
 
 ### P0. Baseline
 
@@ -491,7 +494,7 @@ Verify: `scripts/check --clean`; `DifferentMessageTypesSpec`, `ActorSpec`, `Acto
    			case Some(ref) => ref.tell(rq.msg); respondDone(p)          // C4
    			case None      => respondUnhandledMsg(p, mismatch(entry.id, entry.msgTag, rq.msg))
    		}
-   		case None if rq.tryNumber < 2 => this ! Requeue[M](rq.actorId, rq.msg, rq.tryNumber + 1)
+           case None if rq.tryNumber < 2 => systemStream ! (Requeue[M](rq.actorId, rq.msg, rq.tryNumber + 1), p)
    		case None                     => respondInvalidId(p, rq.actorId)
    	}
    }

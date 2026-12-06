@@ -3,7 +3,7 @@ package io.github.makingthematrix.signals3.actors
 import Actor.InvalidIdException
 import io.github.makingthematrix.signals3.Behaviors.PF
 import SystemMsg.*
-import io.github.makingthematrix.signals3.{Behaviors, Closeable, Logger, Pausable}
+import io.github.makingthematrix.signals3.{Behaviors, Closeable, Logger, Pausable, Signal}
 import io.github.makingthematrix.signals3.Utils.*
 
 import scala.concurrent.{ExecutionContext, TimeoutException}
@@ -47,12 +47,13 @@ object Utils {
 	/** An actor that captures the Ref delivered by AskForRefAsync in a system message. */
 	class CapturingActor[Msg : ClassTag](sys: ActorSystem[Msg])(using ExecutionContext)
 		extends ActorImpl[Msg, Int]("capturing", 0, Actor.defBeat, Set.empty, None, Some(sys)){
-		@volatile var receivedRef: Option[ActorRef[Msg]] = None
+		val received = Signal[Ref[?]]()
+		def receivedRef: Option[ActorRef[Msg]] = received.currentValue.flatMap(_.as[Msg])
 		@volatile var receivedCount: Int = 0
 
 		override protected def processSysEntry(msg: SysEntry): Unit = msg match {
-			case (Ref(ref), p) =>
-				receivedRef = Some(ref.asInstanceOf[ActorRef[Msg]])
+			case (reply: Ref[?], p) =>
+				received ! reply
 				receivedCount += 1
 				respond(p, Done)
 			case other =>

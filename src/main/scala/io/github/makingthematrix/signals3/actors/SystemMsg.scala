@@ -39,7 +39,8 @@ import scala.reflect.{ClassTag, TypeTest}
 	* - `AskForRef(actorId, systemId)` - asks for another actor's reference and expects the response to come through `ask`
 	* - `AskForRefAsync(sender, actorId, systemId)` - asks for another actor's reference and expects the response to come as a separate message
 	* - `Ref(ref)` - a response to `AskForRef` and `AskForRefAsync`; passes another actor's reference to the actor
-	* - `Requeue(actorId, msg, tryNumber)` - requeues a message so it will be processed again
+	* - `Requeue(actorId, msg, tryNumber)` - retries a local send with the declared message tag;
+	*   an ask returns `Done` when forwarded, not when processed by the receiving actor
 	*/
 enum SystemMsg {
 	case Pause, Unpause, Close, Done, InvalidId, InvalidState
@@ -116,21 +117,17 @@ object SystemMsg {
 
 	/**
 		* Creates a "trusted" [[scala.reflect.TypeTest]] used to match on `SystemMsg` cases with type parameters
-		* (like `Register[Msg]`) without giving up the full static type of the matched message.
+		* without giving up the full static type of the matched message.
 		*
 		* The type arguments of such cases are erased at runtime, so a plain type pattern like
-		* `case msg: Register[Msg]` cannot be checked - the compiler emits an unchecked warning
+		* `case msg: RegisterSystem[Msg]` cannot be checked - the compiler emits an unchecked warning
 		* and falls back to testing only the runtime class of the message. A `TypeTest` created by this method
 		* does exactly that check, but in one auditable place: it verifies the runtime class of the scrutinee
-		* and then casts the message to the full type, taking the type arguments on trust. The trust is based on
-		* the invariant that the actor infrastructure creates and routes these messages only between actors
-		* parameterized with the same `Msg` and `State` types.
-		*
-		* The `TypeTest` instances used by `ActorImpl` and `ActorSystem` are defined next to the `match` expressions
-		* which process system messages - see `ActorImpl.processSysEntry` and `ActorSystem.processSysEntry`.
+		* and then casts the message to the full type, taking the type arguments on trust. Only `ActorSystem`'s `RegisterSystem` handler relies on this:
+		* a peer (or its conversion bridge) must expose the local system's message type.
 		*
 		* @tparam S the supertype of the matched values - in practice `SystemMsg`
-		* @tparam T the expected subtype of the matched values, e.g. `SystemMsg.Register[Msg]`
+		* @tparam T the expected subtype of the matched values, e.g. `SystemMsg.RegisterSystem[Msg]`
 		* @return a `TypeTest[S, T]` which matches any value of the runtime class of `T`
 		*/
 	
