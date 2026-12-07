@@ -20,11 +20,8 @@ object ActorPath {
 
 	// Remote actor in a different JVM/process
 	final case class Remote(systemId: String, actorId: String) extends ActorPath
-	
-	case object Direct extends ActorPath {
-		val actorId: String = ""
-		val systemId: String = ""
-	}
+
+	val Direct: Local = Local("")
 	
 	def parse(path: String): Option[ActorPath] = path match {
 		case "" => Some(Direct)

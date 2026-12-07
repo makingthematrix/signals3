@@ -57,8 +57,7 @@ object Utils {
     assertEquals(tryResult(future), Success(expected))
   inline def expectFailureCF[A](future: CloseableFuture[A], expected: Throwable)(using d: FiniteDuration = DefaultTimeout): Unit =
     assertEquals(tryResult(future), Failure(expected))
-
-
+	
   def waitFor[V](signal: Signal[V], expected: V)(using ec: ExecutionContext, duration: FiniteDuration): Boolean =
     waitForResult(signal, expected, duration)(using ec)
   

@@ -1,6 +1,9 @@
 package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.Behaviors.PF
+import io.github.makingthematrix.signals3.actors.Actor.unhandledMsg
+import io.github.makingthematrix.signals3.actors.ActorPath.Direct
+import io.github.makingthematrix.signals3.actors.SystemMsg.WrappedMsg
 import io.github.makingthematrix.signals3.{Behaviors, CanBeClosed, CanBeInitialized, CanBePaused, CloseableFuture, DispatchQueue, IdGenerator, SourceStream, Stream}
 
 import scala.Conversion.into
@@ -62,7 +65,8 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 		* @param msg the message to send to the actor.
 		* @return a `CloseableFuture` of the type `Unit`.
 		*/
-	def ask(msg: SystemMsg): CloseableFuture[SystemMsg]
+	def ask(msg: SystemMsg, actorPath: ActorPath): CloseableFuture[SystemMsg]
+	inline def ask(msg: SystemMsg): CloseableFuture[SystemMsg] = ask(msg, ActorPath.Direct)
 	inline def ?(msg: SystemMsg): CloseableFuture[SystemMsg] = ask(msg)
 
 	/**
@@ -90,7 +94,8 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 		*
 		* @param msg the message to send to the actor.
 		*/
-	def tell(msg: SystemMsg): Unit
+	def tell(msg: SystemMsg, actorPath: ActorPath): Unit
+	inline def tell(msg: SystemMsg): Unit = tell(msg, ActorPath.Direct)
 	inline def !(msg: SystemMsg): Unit = tell(msg)
 
 	/**
@@ -107,7 +112,15 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 	def tell(msg: into[Msg], actorPath: ActorPath): Unit
 	inline def tell(msg: into[Msg]): Unit = tell(msg, ActorPath.Direct)
 	inline def !(msg: into[Msg]): Unit = tell(msg)
-	
+
+	inline def inform[M : ClassTag](msg: M, actorPath: ActorPath = Direct): Unit = tell(SystemMsg.wrap(msg), actorPath)
+
+	def inquire[M: ClassTag](msg: M, actorPath: ActorPath = Direct)(using ExecutionContext): CloseableFuture[M] =
+		ask(SystemMsg.wrap(msg), actorPath).flatMap {
+			case w: WrappedMsg[?] if w.msgTag == summon[ClassTag[M]] => CloseableFuture.successful(w.msg.asInstanceOf[M])
+			case other                                               => unhandledMsg[M](other.toString)
+		}
+
 	/**
 		* Retrieves the current state of the actor
 		* @return the current state
@@ -120,14 +133,14 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 	val isSerial: Boolean
 
 	/**
-		* Returns the parent actor of this actor, if any.
+		* Returns this actor's parent, if any. Its regular message protocol may differ from this actor's.
 		*/
-	def parent: Option[ActorRef[Msg]]
+	def parent: Option[ActorRef[?]]
 
 	/**
-		* Returns the actor system that this actor belongs to, if any.
+		* Returns this actor's system, if any. Its regular message protocol may differ from this actor's.
 		*/
-	def system: Option[ActorSystem[Msg]]
+	def system: Option[ActorSystem[?]]
 	
 	val tags: Set[ActorTag] = Set.empty
 }

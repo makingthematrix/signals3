@@ -3,13 +3,15 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: P1–P5 implemented; P6–P8 remain planned.** An ordinary actor can register a child of a
+**Status: P1–P7 complete; P8 remains planned.** An ordinary actor can register a child of a
 different message type with `RegisterAsChild`. A caller can ask the parent for the reference with
 `AskForChild[M](id)`; a behavior can look it up directly with `MutableActor.getChild[M](id)`.
 `Spawn` stays same-type. The system registry now preserves each actor's declared protocol and discovery
 tags. Regular local path sends and `Requeue` require equal protocol tags; system messages do not.
 Explicit `WrappedMsg` sends now work by path, including across registered systems. The receiver checks
-its protocol tag and queues the payload as a regular message. Automatic wrapping remains in P7.
+its protocol tag and queues the payload as a regular message. An actor can have a parent and system
+of another protocol. It automatically wraps path sends through a differently typed system and checks
+the tag before unwrapping a reply; through its own protocol it uses the existing typed route.
 Remote routing and conversion are unchanged. Bugs 1–7 have fixes in the sources (see the remaining
 gap in bug 4). The whole plan was prototyped in a throwaway copy of the
 repository under `/tmp`, so it is known to compile and pass as a whole - see the verification record
@@ -51,7 +53,7 @@ routing in `ActorSystem` of revision 2; a wrong-typed message is an unhandled me
 
 ### To confirm
 
-P1 implements C1 and C5, P3 implements C3, and P4 implements C4. C2 remains open.
+P1 implements C1 and C5, P3 implements C3, P4 implements C4, and P7 implements C2 (widen ownership).
 
 | # | Decision | Recommended | Alternative |
 |---|----------|-------------|-------------|
@@ -566,29 +568,11 @@ and to stop if C2 is answered with "not now".
 
 ### P7. The child side: a parent and a system of another type (C2)
 
-1. `Actor.scala`: `def parent: Option[ActorRef[?]]`, `def system: Option[ActorSystem[?]]` (+ scaladoc).
-2. `ActorImpl`: the two constructor parameters, and the two branches of `tell/ask(msg, path)` which
-   forward to the system - rule 5 of D5:
-   ```scala
-   private def tellThroughSystem(msg: Msg, path: ActorPath): Unit = system.foreach { sys =>
-   	sys.typed[Msg] match {
-   		case Some(typed) => typed.tell(msg, path)                       // as today
-   		case None        => sys.tell(WrappedMsg[Msg](msg), path)
-   	}
-   }
-
-   private def askThroughSystem(msg: Msg, path: ActorPath): CloseableFuture[Msg] = {
-   	val sys = system.get
-   	sys.typed[Msg] match {
-   		case Some(typed) => typed.ask(msg, path)                        // as today
-   		case None        => sys.ask(WrappedMsg[Msg](msg), path).map {
-               case w: WrappedMsg[?] if w.msgTag == msgTag => w.msg.asInstanceOf[Msg]
-   			case other => throw UnhandledMsgException(String.valueOf(other))
-   		}
-   	}
-   }
-   ```
-   The init `Register`, the two `ActorClosed`, and `spawn` compile unchanged.
+1. `Actor.parent` and `Actor.system` expose `Option[ActorRef[?]]` and `Option[ActorSystem[?]]`.
+2. `ActorImpl` applies rule 5 of D5 only when forwarding through its system. A wrapped ask must
+   return a `WrappedMsg` with the actor's declared tag; a bare or differently tagged reply fails with
+   `UnhandledMsgException`. Self-addressed messages keep using the actor's own mailbox.
+   The init `Register`, the two `ActorClosed`, and `spawn` are unchanged.
 3. `ActorBuilder`: the `parent`/`system` fields and the `copy` parameters; `withParent[P](parent: Actor[P, ?])`,
    `withParent(parent: ActorRef[?])`, both `withParentIf`, `withSystem(system: ActorSystem[?])`, both `withSystemIf`.
 4. `ActorSystem`: one method, and nothing in its routing:
@@ -597,7 +581,7 @@ and to stop if C2 is answered with "not now".
    private[actors] def typed[M](using ct: ClassTag[M]): Option[ActorSystem[M]] =
    	if (ct == summon[ClassTag[Msg]]) Some(this.asInstanceOf[ActorSystem[M]]) else None
    ```
-5. `LogActor`: `parent: ActorRef[?], system: ActorSystem[?]` (one line; or leave it to the LogActor task).
+5. `LogActor` accepts `parent: ActorRef[?]` and `system: ActorSystem[?]` while retaining `LogMsg` as its own protocol.
 
 Tests, added to `DifferentMessageTypesSpec`:
 - An actor of another type built with `.withSystem(sys)` and tags registers itself (found by tags, typed

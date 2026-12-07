@@ -178,14 +178,12 @@ class ActorSystem[Msg : ClassTag] private (
 		if (children.containsKey(data.actorId)) respondInvalidId(p, data.actorId)
 		else respondInvalidState(p, id, Some("a system can't spawn children - create the child with an explicit state and register it with RegisterAsChild"))
 
-	def tell(msg: SystemMsg, path: ActorPath): Unit = if (!isClosed) path match {
-		case Direct                => systemStream ! (msg, None)
-		case Local(`id`)           => systemStream ! (msg, None)
-		case Remote("", `id`)      => systemStream ! (msg, None)
-		case Remote(`id`, `id`)    => systemStream ! (msg, None)
-		case Local(actorId) => tellLocal(actorId, msg)
+	override def tell(msg: SystemMsg, path: ActorPath): Unit = if (!isClosed) path match {
+		case Local(id) if id.isEmpty || id == this.id                      => systemStream ! (msg, None)
+		case Remote(id, `id`) if id.isEmpty || id == this.id               => systemStream ! (msg, None)
+		case Local(actorId)                                                => tellLocal(actorId, msg)
 		case Remote(systemId, actorId) if systemId == "" || systemId == id => tellLocal(actorId, msg)
-		case Remote(systemId, _) if systemId != id => remoteSystem(systemId) match {
+		case Remote(systemId, _) if systemId != id                         => remoteSystem(systemId) match {
 			case Some(ref) => ref.tell(msg, path)
 			case None      => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
 		}
@@ -193,8 +191,8 @@ class ActorSystem[Msg : ClassTag] private (
 	}
 
 	private def tellLocal(actorId: String, msg: SystemMsg): Unit = actorRef(actorId) match {
-		case Some(entry) => entry.ref.tell(msg)
-		case None        => this ! SysRequeue(actorId, msg)
+		case Some((ref, _)) => ref.tell(msg)
+		case None           => this ! SysRequeue(actorId, msg)
 	}
 
 	private def tellLocal(actorId: String, msg: Msg): Unit = actorRef(actorId) match {
@@ -204,14 +202,10 @@ class ActorSystem[Msg : ClassTag] private (
 		}
 		case None => this ! Requeue[Msg](actorId, msg)
 	}
-
-	override def tell(msg: SystemMsg): Unit = tell(msg, Direct)
-
+	
 	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) path match {
-		case Direct                => msgStream ! (msg, None)
-		case Local(`id`)           => msgStream ! (msg, None)
-		case Remote("", `id`)      => msgStream ! (msg, None)
-		case Remote(`id`, `id`)    => msgStream ! (msg, None)
+		case Local(id) if id.isEmpty || id == this.id => msgStream ! (msg, None)
+		case Remote(id, `id`) if id.isEmpty || id == this.id => msgStream ! (msg, None)
 		case Local(actorId) => tellLocal(actorId, msg)
 		case Remote(systemId, actorId) if systemId == "" || systemId == id => tellLocal(actorId, msg)
 		case Remote(systemId, _) if systemId != id => remoteSystem(systemId) match {
@@ -221,49 +215,46 @@ class ActorSystem[Msg : ClassTag] private (
 		case _ => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
 	}
 
-	def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = if (!isClosed) {
+	override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = if (!isClosed) {
 		inline def sendToStream() = CloseableFuture.from(Promise[SystemMsg]().tap { p => systemStream ! (msg, Some(p)) })
+
 		def askActor(actorId: String): CloseableFuture[SystemMsg] = actorRef(actorId) match {
-			case Some(entry) => entry.ref.ask(msg)
+			case Some(entry)                             => entry.ref.ask(msg)
 			case None if msg.isInstanceOf[WrappedMsg[?]] => invalidId(actorId)
-			case None => sendToStream()
+			case None                                    => sendToStream()
 		}
+
 		path match {
-			case Direct                => sendToStream()
-			case Local(`id`)           => sendToStream()
-			case Remote("", `id`)      => sendToStream()
-			case Remote(`id`, `id`)    => sendToStream()
-			case Local(actorId) => askActor(actorId)
-			case Remote(systemId, actorId) if systemId == "" || systemId == id => askActor(actorId)
-			case Remote(systemId, _)   => remoteSystem(systemId) match {
+			case Local(id) if id.isEmpty || id == this.id           => sendToStream()
+			case Remote(id, `id`) if id.isEmpty || id == this.id    => sendToStream()
+			case Local(actorId)                                     => askActor(actorId)
+			case Remote(id, actorId) if id.isEmpty || id == this.id => askActor(actorId)
+			case Remote(systemId, _) => remoteSystem(systemId) match {
 				case Some(ref) if systemId != id => ref.ask(msg, path)
-				case _                          => invalidId(systemId)
+				case _                           => invalidId(systemId)
 			}
 		}
 	} else ActorIsClosed[SystemMsg]
 
-	private def askLocal(actorId: String, msg: Msg): CloseableFuture[Msg] = actorRef(actorId) match {
-		case Some(entry) => entry.as[Msg] match {
-			case Some(ref) => ref.ask(msg)
-			case None      => unhandledMsg(mismatch(actorId, entry.msgTag, msg))
-		}
-		case None => invalidId(actorId)
-	}
-
-	override def ask(msg: SystemMsg): CloseableFuture[SystemMsg] = ask(msg, Direct)
-
 	override def ask(msg: into[Msg], path: ActorPath): CloseableFuture[Msg] = if (!isClosed) {
 		inline def sendToStream() = CloseableFuture.from(Promise[Msg]().tap { p => msgStream ! (msg, Some(p)) })
+
+		def askActor(actorId: String, msg: Msg) = actorRef(actorId) match {
+			case Some(entry) => entry.as[Msg] match {
+				case Some(ref) => ref.ask(msg)
+				case None      => unhandledMsg(mismatch(actorId, entry.msgTag, msg))
+			}
+			case None => invalidId(actorId)
+		}
+
 		path match {
-			case Direct                => sendToStream()
-			case Local(`id`)           => sendToStream()
-			case Remote("", `id`)      => sendToStream()
-			case Remote(`id`, `id`)    => sendToStream()
-			case Local(actorId) => askLocal(actorId, msg)
-			case Remote(systemId, actorId) if systemId == "" || systemId == id => askLocal(actorId, msg)
-			case Remote(systemId, _)   => remoteSystem(systemId) match {
+			case Local(id) if id.isEmpty || id == this.id                      => sendToStream()
+			case Remote(id, `id`) if id.isEmpty || id == this.id               => sendToStream()
+			case Local(actorId)                                                => askActor(actorId, msg)
+			case Remote(systemId, actorId) if systemId == "" || systemId == id => askActor(actorId, msg)
+			case Remote(systemId, _)                                           => remoteSystem(systemId) match {
 				case Some(ref) if systemId != id => ref.ask(msg, path)
-				case _                          => invalidId(systemId)
+				case _                           => invalidId(systemId)
 			}
 		}
 	} else ActorIsClosed[Msg]

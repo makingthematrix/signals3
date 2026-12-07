@@ -51,8 +51,8 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
                                       val executionContext: Option[ExecutionContext] = None,
                                       val tags: Set[ActorTag] = Set.empty,
                                       val onBeatIds: Set[String] = Set.empty,
-                                      val parent: Option[ActorRef[Msg]] = None,
-                                      val system: Option[ActorSystem[Msg]] = None,
+                                      val parent: Option[ActorRef[?]] = None,
+                                      val system: Option[ActorSystem[?]] = None,
                                       val onPauseIds: Set[String] = Set.empty,
                                       val onUnpauseIds: Set[String] = Set.empty,
                                       val onCloseIds: Set[String] = Set.empty,
@@ -70,8 +70,8 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
                    executionContext: Option[ExecutionContext] = executionContext,
                    tags: Set[ActorTag] = tags,
                    onBeatIds: Set[String] = onBeatIds,
-                   parent: Option[ActorRef[Msg]] = parent,
-                   system: Option[ActorSystem[Msg]] = system,
+                   parent: Option[ActorRef[?]] = parent,
+                   system: Option[ActorSystem[?]] = system,
                    onPauseIds: Set[String] = onPauseIds,
                    onUnpauseIds: Set[String] = onUnpauseIds,
                    onCloseIds: Set[String] = onCloseIds,
@@ -460,15 +460,15 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 
   inline def withNoBeatIf(p: => Boolean): ActorBuilder[Msg, State] = if (p) withNoBeat() else this
 
-  inline def withParent(parent: Actor[Msg, ?]): ActorBuilder[Msg, State] =
-    withParent(LocalActorRef[Msg](parent))
+  inline def withParent[P](parent: Actor[P, ?]): ActorBuilder[Msg, State] =
+    withParent(LocalActorRef(parent))
 
-  inline def withParent(parent: ActorRef[Msg]): ActorBuilder[Msg, State] = copy(parent = Some(parent))
+  inline def withParent(parent: ActorRef[?]): ActorBuilder[Msg, State] = copy(parent = Some(parent))
 
-  inline def withParentIf(p: => Boolean, parent: => ActorRef[Msg]): ActorBuilder[Msg, State] =
+  inline def withParentIf(p: => Boolean, parent: => ActorRef[?]): ActorBuilder[Msg, State] =
     if (p) withParent(parent) else this
 
-  inline def withParentIf(p: => Boolean, parent: => ActorRef[Msg], orElse: => ActorRef[Msg]): ActorBuilder[Msg, State] =
+  inline def withParentIf(p: => Boolean, parent: => ActorRef[?], orElse: => ActorRef[?]): ActorBuilder[Msg, State] =
     withParent(if (p) parent else orElse)
 
   inline def withNoParent(): ActorBuilder[Msg, State] = copy(parent = None)
@@ -476,12 +476,12 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
   inline def withNoParentIf(p: => Boolean): ActorBuilder[Msg, State] =
     if (p) withNoParent() else this
 
-  inline def withSystem(system: ActorSystem[Msg]): ActorBuilder[Msg, State] = copy(system = Some(system))
+  inline def withSystem(system: ActorSystem[?]): ActorBuilder[Msg, State] = copy(system = Some(system))
 
-  inline def withSystemIf(p: => Boolean, system: => ActorSystem[Msg]): ActorBuilder[Msg, State] =
+  inline def withSystemIf(p: => Boolean, system: => ActorSystem[?]): ActorBuilder[Msg, State] =
     if (p) withSystem(system) else this
 
-  inline def withSystemIf(p: => Boolean, system: => ActorSystem[Msg], orElse: => ActorSystem[Msg]): ActorBuilder[Msg, State] =
+  inline def withSystemIf(p: => Boolean, system: => ActorSystem[?], orElse: => ActorSystem[?]): ActorBuilder[Msg, State] =
     withSystem(if (p) system else orElse)
 
   inline def withNoSystem(): ActorBuilder[Msg, State] = copy(system = None)

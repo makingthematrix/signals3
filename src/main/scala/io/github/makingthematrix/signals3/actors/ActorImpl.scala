@@ -5,7 +5,7 @@ import io.github.makingthematrix.signals3.actors.HeartBeatStrategy.*
 import io.github.makingthematrix.signals3.generators.GeneratorStream
 import io.github.makingthematrix.signals3.{Behaviors, Closeable, CloseableFuture, CloseableSourceStream, Initializable, Logger, Pausable, SerialDispatchQueue, SourceStream, Stream}
 import io.github.makingthematrix.signals3.Behaviors.*
-import io.github.makingthematrix.signals3.actors.SystemMsg.{Done, Ref}
+import io.github.makingthematrix.signals3.actors.SystemMsg.{Done, Ref, WrappedMsg}
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
@@ -30,12 +30,13 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
                                             protected var _state: State,
                                             protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
                                             override val tags: Set[ActorTag] = Set.empty,
-                                            override val parent: Option[ActorRef[Msg]] = None,
-                                            override val system: Option[ActorSystem[Msg]] = None
+                                            override val parent: Option[ActorRef[?]] = None,
+                                            override val system: Option[ActorSystem[?]] = None
                                            )(using ec: ExecutionContext)
 	extends MutableActor[Msg, State] with Closeable with Pausable with Initializable {
 	import ActorImpl.*
 	import AnyActorRef.*
+	import ActorPath.*
 
 	protected type MsgEntry = (msg: Msg, rsp: Option[Promise[Msg]])
 	protected type SysEntry = (msg: SystemMsg, rsp: Option[Promise[SystemMsg]])
@@ -131,36 +132,54 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		respondDone(p)
 	}
 
-	override def ask(msg: SystemMsg): CloseableFuture[SystemMsg] =
-		if (!isClosed) {
-			val p = Promise[SystemMsg]()
-			systemStream ! (msg, Some(p))
-			CloseableFuture.from(p)
-		} else ActorIsClosed[SystemMsg]
+	override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = if (!isClosed) {
+		inline def sendToStream() = CloseableFuture.from(Promise[SystemMsg]().tap { p => systemStream ! (msg, Some(p)) })
+		path match {
+			case Local(id) if id.isEmpty || id == this.id => sendToStream()
+			case Remote("", `id`) => sendToStream()
+			case Remote(sId, `id`) if system.exists(_.id == sId) => sendToStream()
+			case _ if system.nonEmpty => system.get.ask(msg, path)
+			case _ => Actor.wrongPath(path)
+		}
+	} else ActorIsClosed[SystemMsg]
 
 	override def ask(msg: into[Msg], path: ActorPath): CloseableFuture[Msg] = if (!isClosed) {
-		import ActorPath.*
 		inline def sendToStream() = CloseableFuture.from(Promise[Msg]().tap { p => msgStream ! (msg, Some(p)) })
 		path match {
-			case Direct                                          => sendToStream()
-			case Local(`id`)                                     => sendToStream()
+			case Local(id) if id.isEmpty || id == this.id        => sendToStream()
 			case Remote("", `id`)                                => sendToStream()
 			case Remote(sId, `id`) if system.exists(_.id == sId) => sendToStream()
-			case _ if system.nonEmpty                            => system.get.ask(msg, path)
-			case _                                               => Actor.wrongPath(path)
+			case _ if system.nonEmpty                            => system.get.typed[Msg] match {
+				case Some(typed) => typed.ask(msg, path)
+				case None        => system.get.inquire(msg, path)
+			}
+			case _ => Actor.wrongPath(path)
 		}
 	} else ActorIsClosed[Msg]
 
-	override def tell(msg: SystemMsg): Unit = if (!isClosed) { systemStream ! (msg, None) }
+	/** A typed route only when the caller and this system declare the same protocol. */
+	protected def typed[M](using tag: ClassTag[M]): Option[ActorSystem[M]] =
+		if (tag == summon[ClassTag[Msg]]) Some(this.asInstanceOf[ActorSystem[M]]) else None
+
+	override def tell(msg: SystemMsg, path: ActorPath): Unit = if (!isClosed) path match {
+		case Local(id) if id.isEmpty || id == this.id        => systemStream ! (msg, None)
+		case Remote("", `id`)                                => systemStream ! (msg, None)
+		case Remote(sId, `id`) if system.exists(_.id == sId) => systemStream ! (msg, None)
+		case _ if system.nonEmpty                            => system.get.tell(msg, path)
+		case _                                               => Logger.error(s"Actor $id, wrong path for system message $msg: $path")
+	}
 
 	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) {
 		import ActorPath.*
 		path match {
-			case Direct                                          => msgStream ! (msg, None)
-			case Local(`id`)                                     => msgStream ! (msg, None)
+			case Local(id) if id.isEmpty || id == this.id        => msgStream ! (msg, None)
 			case Remote("", `id`)                                => msgStream ! (msg, None)
 			case Remote(sId, `id`) if system.exists(_.id == sId) => msgStream ! (msg, None)
-			case _ if system.nonEmpty                            => system.get.tell(msg, path)
+			case _ if system.nonEmpty                            =>
+				system.get.typed[Msg] match {
+					case Some(typed) => typed.tell(msg, path)
+					case None        => system.get.inform(msg, path)
+				}
 			case _ => Logger.error(s"ActorImpl.tell, wrong path: $path")
 		}
 	}
@@ -247,7 +266,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		else {
 			val reply = p.map { envelopeReply =>
 				Promise[Msg]().tap { regularReply =>
-					envelopeReply.completeWith(regularReply.future.map(WrappedMsg[Msg](_)))
+					envelopeReply.completeWith(regularReply.future.map(SystemMsg.wrap[Msg](_)))
 				}
 			}
 			msgStream ! (w.msg.asInstanceOf[Msg], reply)
