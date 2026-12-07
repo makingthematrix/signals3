@@ -48,7 +48,7 @@ object Utils {
 	class CapturingActor[Msg : ClassTag](sys: ActorSystem[Msg])(using ExecutionContext)
 		extends ActorImpl[Msg, Int]("capturing", 0, Actor.defBeat, Set.empty, None, Some(sys)){
 		val received = Signal[Ref[?]]()
-		def receivedRef: Option[ActorRef[Msg]] = received.currentValue.flatMap(_.as[Msg])
+		def receivedRef: Option[ActorRef[Msg]] = received.currentValue.map(checkedRef[Msg])
 		@volatile var receivedCount: Int = 0
 
 		override protected def processSysEntry(msg: SysEntry): Unit = msg match {
@@ -138,7 +138,7 @@ object Utils {
 	                        (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
 		val actor = ActorBuilder[Msg, State](state).withId(id).setBehaviorPF(pf).withSystem(sys).build()
 		resultCF(sys ? Register(LocalActorRef(actor), tags, asChild = true)) match {
-			case Ref(ref) => assertEquals(ref.id, actor.id)
+			case r: Ref[?] => assertEquals(checkedRef[Msg](r).id, actor.id)
 			case other => fail(s"Expected Ref(${actor.id}), got $other")
 		}
 		actor
@@ -152,18 +152,19 @@ object Utils {
 	                                            (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
 		val actor = ActorBuilder[Msg, State](state).withId(id).setBehaviorIf(pbehId.nonEmpty, pbehId).withSystem(sys).build()
 		resultCF(sys ? Register(LocalActorRef(actor), tags, asChild = true)) match {
-			case Ref(ref) => assertEquals(ref.id, actor.id)
+			case r: Ref[?] => assertEquals(checkedRef[Msg](r).id, actor.id)
 			case other => fail(s"Expected Ref(${actor.id}), got $other")
 		}
 		actor
 	}
 
-	/** Looks up a direct child by id. Returns `None` if the id is unknown or the child's declared
-		* message `ClassTag` differs from `M`'s. Use the protocol's root type, not a message subtype;
-		* generic type arguments cannot be distinguished after erasure. */
+	private def checkedRef[M](r: Ref[?])(using tag: ClassTag[M]): ActorRef[M] =
+		r.as[M].getOrElse(fail(s"Actor '${r.ref.id}' has protocol ${r.msgTag}; expected $tag"))
+
+	/** Asks the parent for a direct child and requires its declared protocol to be `M`. */
 	def getChild[Msg, M: ClassTag](actor: Actor[Msg, ?], childId: String)(using FiniteDuration): ActorRef[M] =
 		tryResultCF(actor ? SystemMsg.askForChild[M](childId)) match {
-			case Success(ref: Ref[?]) => ref.as[M].getOrElse(fail(s"The child with $childId exists, but there's a type mismatch"))
+			case Success(ref: Ref[?]) => checkedRef[M](ref)
 			case Success(other) => fail(s"Expecting a child (haha) but got $other")
 			case Failure(ex) => fail(s"Exception thrown: ${ex.getMessage}")
 		}
@@ -203,12 +204,12 @@ object Utils {
 	            (using ExecutionContext): Actor[String, Int] & Closeable & Pausable =
 		sysChild(sys, id, 0)
 	
-	def awaitRef[Msg](sys: ActorSystem[Msg], id: String)(using timeout: FiniteDuration = 5.seconds): ActorRef[Msg] = {
+	def awaitRef[Msg: ClassTag](sys: ActorSystem[Msg], id: String)(using timeout: FiniteDuration = 5.seconds): ActorRef[Msg] = {
 		val start = System.currentTimeMillis()
 		while (System.currentTimeMillis() - start < timeout.toMillis) {
 			try {
 				tryResultCF(sys ? AskForRef(id)) match {
-					case Success(Ref(ref)) => return ref.asInstanceOf[ActorRef[Msg]]
+					case Success(r: Ref[?]) => return checkedRef[Msg](r)
 					case Failure(InvalidIdException(`id`)) => Thread.sleep(50)
 					case other => fail(s"Unexpected response: $other")
 				}
@@ -247,20 +248,16 @@ object Utils {
 	/** Looks up an actor on a peer system and returns the (remote) ref. */
 	def remoteRef(sys: ActorSystem[String], actorId: String, systemId: String): ActorRef[String] =
 		tryResultCF(sys ? AskForRef(actorId, systemId)) match {
-			case Success(Ref(ref)) => ref.asInstanceOf[ActorRef[String]]
+			case Success(r: Ref[?]) => checkedRef[String](r)
 			case other             => fail(s"Unexpected AskForRef response: $other")
 		}
 	
-	def spawn[Msg](parent: Actor[Msg, ?])(data: SystemMsg.Spawn): ActorRef[Msg] =
-		tryResultCF(parent ? data) match {
-			case Success(Ref(child))                              => child.asInstanceOf[ActorRef[Msg]]
-			case Failure(InvalidIdException(id)) if id == data.actorId => fail(s"Spawn with id $id was rejected as invalid")
-			case other                                                 => fail(s"Unexpected spawn response: $other")
-		}
+	def spawn[Msg: ClassTag](parent: Actor[Msg, ?])(data: SystemMsg.Spawn): ActorRef[Msg] =
+		spawn(LocalActorRef(parent))(data)
 
-	def spawn[Msg](parent: ActorRef[Msg])(data: SystemMsg.Spawn): ActorRef[Msg] =
+	def spawn[Msg: ClassTag](parent: ActorRef[Msg])(data: SystemMsg.Spawn): ActorRef[Msg] =
 		tryResultCF(parent ? data) match {
-			case Success(Ref(child))                              => child.asInstanceOf[ActorRef[Msg]]
+			case Success(r: Ref[?])                                    => checkedRef[Msg](r)
 			case Failure(InvalidIdException(id)) if id == data.actorId => fail(s"Spawn with id $id was rejected as invalid")
 			case other                                                 => fail(s"Unexpected spawn response: $other")
 		}
@@ -274,7 +271,7 @@ object Utils {
 			.setBehavior(pbehId)
 			.build()
 		resultCF(sys ? Register(LocalActorRef(a), tags.toSet)) match {
-			case Ref(ref) if ref.id == a.id => a
+			case r: Ref[?] if checkedRef[String](r).id == a.id => a
 			case other => fail(s"registering '$id' with tags ${tags.map(_.name).mkString(",")} failed: $other")
 		}
 	}
@@ -282,7 +279,7 @@ object Utils {
 	/** Looks up an actor by tags - all tags in the query must match. */
 	def refByTags(sys: ActorSystem[String], tags: ActorTag*): ActorRef[String] =
 		resultCF(sys ? AskForRef(tags = tags.toSet)) match {
-			case Ref(ref) => ref.asInstanceOf[ActorRef[String]]
+			case r: Ref[?] => checkedRef[String](r)
 			case other => fail(s"Expected a Ref for tags ${tags.map(_.name).mkString(",")}, got $other")
 		}
 
@@ -292,7 +289,7 @@ object Utils {
 		val start = System.currentTimeMillis()
 		while (System.currentTimeMillis() - start < 5000) {
 			tryResultCF(sys ? AskForRef(tags = tags.toSet)) match {
-				case Success(Ref(ref)) => return ref.asInstanceOf[ActorRef[String]]
+				case Success(r: Ref[?]) => return checkedRef[String](r)
 				case Failure(_)        => Thread.sleep(50) // not registered (yet)
 				case other             => fail(s"Unexpected AskForRef response: $other")
 			}
@@ -303,8 +300,8 @@ object Utils {
 	/** Looks up a system by id or by tags. */
 	def systemRef(sys: ActorSystem[String], msg: SystemMsg): ActorRef[String] =
 		resultCF(sys ? msg) match {
-			case Ref(ref) => ref.asInstanceOf[ActorRef[String]]
-			case other    => fail(s"Expected a Ref of a system, got $other")
+			case r: Ref[?] => checkedRef[String](r)
+			case other     => fail(s"Expected a Ref of a system, got $other")
 		}
 
 	/** Waits until the capturing actor receives a Ref. */

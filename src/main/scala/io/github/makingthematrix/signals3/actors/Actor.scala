@@ -28,7 +28,19 @@ import scala.util.{Failure, Success}
 	* This implementation is designed to be lightweight and easy to use, with a focus on simplicity and performance, so
 	* that it might make sense in both those use cases: as a big gateway between components, or as a small, independent entity.
   *
-	* @tparam Msg The type of the incoming message
+	* ## Message types
+	*
+	* Use a non-generic enum for a protocol with several messages, a sealed trait with case classes or
+	* objects, or a single case class for one message shape. Actors exchanging a hierarchy declare its
+	* root as `Msg`, not one case. For example, an actor of `Shape` accepts `Circle(1)`; a wrapped send
+	* must also declare `Shape`, as in `actor.inform[Shape](Circle(1), path)`.
+	*
+	* Lookup and wrapped delivery compare declared `ClassTag`s for equality, not assignability. They
+	* cannot distinguish `List[Int]` from `List[String]` after erasure. Avoid parameterized protocols,
+	* `Any`/`AnyRef`, and open hierarchies. Plain values are useful when their meaning is unambiguous:
+	* `Unit` for a trigger, a number for a measurement, `Boolean` for a switch, or `String` for text.
+	*
+	* @tparam Msg The declared regular-message protocol (see Message types above).
 	* @tparam State The type of the internal state
 	*/
 trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitialized {
@@ -58,12 +70,8 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 	/**
 		* Sends a system message to the actor, expecting a response in the form of a `CloseableFuture`.
 		*
-		* This is a direct way to send a system message to the actor a request a response. The message will be processed
-		* asynchronously, depending on the heartbeat strategy. When it is processed, the sender will be notified of the it
-		* because the associated `CloseableFuture` will finish with success.
-		*
-		* @param msg the message to send to the actor.
-		* @return a `CloseableFuture` of the type `Unit`.
+		* @param actorPath the destination; the one-argument overload addresses this actor.
+		* @return the system reply, or a failed future if the request fails.
 		*/
 	def ask(msg: SystemMsg, actorPath: ActorPath): CloseableFuture[SystemMsg]
 	inline def ask(msg: SystemMsg): CloseableFuture[SystemMsg] = ask(msg, ActorPath.Direct)
@@ -88,7 +96,7 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 	/**
 		* Sends a system message to the actor.
 		*
-		* System messages are defined in [[ActorImpl.SystemMsg]]. They are processed asynchronously, just like regular messages
+		* System messages are defined in [[SystemMsg]]. They are processed asynchronously, just like regular messages
 		* but they are not affected by the actor being paused (since  a system message might be used to unpause or close
 		* a paused actor). No response will be returned to the sender.
 		*
@@ -113,8 +121,15 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 	inline def tell(msg: into[Msg]): Unit = tell(msg, ActorPath.Direct)
 	inline def !(msg: into[Msg]): Unit = tell(msg)
 
+	/** Sends a wrapped regular message to `actorPath` (this actor by default), without a reply.
+	  * Use the destination's declared protocol for `M`, including the root type for a hierarchy.
+	  * No conversion is applied. A receiver that rejects the protocol logs the mismatch. */
 	inline def inform[M : ClassTag](msg: M, actorPath: ActorPath = Direct): Unit = tell(SystemMsg.wrap(msg), actorPath)
 
+	/** Asks `actorPath` (this actor by default) using the destination's declared protocol `M`.
+	  * Specify the root type when sending a case of a hierarchy. Returns the unwrapped reply as `M`;
+	  * a protocol mismatch or malformed reply fails the future with `UnhandledMsgException`.
+	  * An ask still pending when the receiver shuts down is not guaranteed to complete. */
 	def inquire[M: ClassTag](msg: M, actorPath: ActorPath = Direct)(using ExecutionContext): CloseableFuture[M] =
 		ask(SystemMsg.wrap(msg), actorPath).flatMap {
 			case w: WrappedMsg[?] if w.msgTag == summon[ClassTag[M]] => CloseableFuture.successful(w.msg.asInstanceOf[M])

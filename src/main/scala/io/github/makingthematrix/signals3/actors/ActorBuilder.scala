@@ -38,7 +38,8 @@ import scala.reflect.ClassTag
   * configured through the builder. Behaviors added to the actor at runtime (through system
   * messages) still take over the processing from the earlier ones - see `ActorImpl.addBehavior`.
   *
-  * @tparam Msg   The type of incoming messages the actor will process
+  * @tparam Msg   The declared protocol of the actor being built, independent of its parent's or system's
+  *               protocol. Use the root for a hierarchy; see Message types in [[Actor]].
   * @tparam State The type of internal state maintained by the actor
   */
 final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
@@ -552,7 +553,7 @@ object ActorBuilder {
   /**
     * Creates a new ActorBuilder with the specified initial state.
     *
-    * @tparam Msg   The type of incoming messages
+    * @tparam Msg   The actor's declared protocol (see Message types in [[Actor]]).
     * @tparam State The type of internal state
     * @return A new ActorBuilder instance
     */

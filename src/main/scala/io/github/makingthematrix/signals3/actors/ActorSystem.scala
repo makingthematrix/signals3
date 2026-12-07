@@ -11,6 +11,10 @@ import scala.reflect.{ClassTag, TypeTest}
 import scala.util.chaining.scalaUtilChainingOps
 import scala.util.{Failure, Success}
 
+/** Registers actors by id and discovery tags and routes messages by path. Registered actors may
+  * have different protocols. Use `inform` or `inquire` for a destination with another protocol.
+  * @tparam Msg the protocol of the system's ordinary typed routes, not of every registered actor;
+  *             see Message types in [[Actor]]. */
 class ActorSystem[Msg : ClassTag] private (
   override val id: String,
   override protected val heartbeat: HeartBeatStrategy,

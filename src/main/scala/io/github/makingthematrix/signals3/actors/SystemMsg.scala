@@ -30,17 +30,23 @@ import scala.reflect.{ClassTag, TypeTest}
 	*   is silently ignored
 	* - `ResetOnInit`, `ResetOnPause`, `ResetOnUnpause`, `ResetOnClose` - detach all the ids of the
 	*   given lifecycle event; the functions stay registered in the `Behaviors` library
-	* - `Spawn(...)` - the actor should spawn a new sub-actor with the specified parameters: id, initial
-	*   state, the id of its behavior, heartbeat, and the ids of the behaviors for all five lifecycle events
+	* - `Spawn(...)` - spawn a child with the parent's protocol and current state. Options include its id,
+	*   behavior, heartbeat, and the ids of the behaviors for all five lifecycle events
 	*   (`onInit`, `onBeat`, `onPause`, `onUnpause`, `onClose`).
 	* - `ActorClosed(actorId)` - informs that another actor has closed
-	* - `Register(actor)` - used to register a new actor with the system or another actor dictionary
+	* - `Register(ref, tags, asChild)` - register the reference and its declared protocol in the system,
+	*   optionally as a child. Its protocol need not match the system's (see Message types in [[Actor]]).
+	* - `RegisterAsChild(ref, tags)` - register a direct child with its own declared protocol.
 	* - `Unregister(actorId)` - used to unregister an actor from the system or another actor dictionary
 	* - `AskForRef(actorId, systemId)` - asks for another actor's reference and expects the response to come through `ask`
 	* - `AskForRefAsync(sender, actorId, systemId)` - asks for another actor's reference and expects the response to come as a separate message
-	* - `Ref(ref)` - a response to `AskForRef` and `AskForRefAsync`; passes another actor's reference to the actor
-	* - `Requeue(actorId, msg, tryNumber)` - retries a local send with the declared message tag;
-	*   an ask returns `Done` when forwarded, not when processed by the receiving actor
+	* - `Ref(ref)` - a lookup or registration reply carrying a reference and its declared protocol.
+	*   Use `as[M]` for repeated typed sends; for a hierarchy, request the root declared by the actor.
+	* - `Requeue(actorId, msg, tryNumber)` - retries a local send with the declared tag. When constructing
+	*   one explicitly, use `Requeue[Protocol](...)`, not the inferred type of a single case. An ask
+	*   returns `Done` when forwarded, not when processed by the receiving actor.
+	* - `WrappedMsg` - carries a regular message through system routes without conversion. The receiver
+	*   checks the protocol and wraps successful ask replies; use `inform`/`inquire` for this path.
 	*/
 enum SystemMsg {
 	case Pause, Unpause, Close, Done, InvalidId, InvalidState
@@ -90,7 +96,8 @@ enum SystemMsg {
 	case RemoteRef[Msg](ref: RemoteSystem[Msg])
 	/** Carries a regular message through system-message routing without converting it. The receiver
 	  * enqueues the payload only if its declared message tag matches `msgTag` exactly. A successful
-	  * ask returns the behavior's reply in another `WrappedMsg` with the same protocol tag. */
+	  * ask returns the behavior's reply in another `WrappedMsg` with the same protocol tag. Specify
+	  * the receiver's protocol when wrapping a subtype: `WrappedMsg[Shape](Circle(1))`. */
 	case WrappedMsg[Msg](msg: Msg)(using val msgTag: ClassTag[Msg])
 }
 
@@ -110,7 +117,8 @@ object SystemMsg {
 
 	extension (r: Ref[?]) {
 		/** Returns the reference only if the declared message tags are equal, not merely assignable.
-		  * A `ClassTag` does not distinguish erased type arguments. */
+		  * Request the actor's declared `Msg`, the root for a hierarchy. A `ClassTag` does not
+		  * distinguish erased type arguments. */
 		def as[M](using tag: ClassTag[M]): Option[ActorRef[M]] =
 			if (r.msgTag == tag)
 				Some(r.ref.asInstanceOf[ActorRef[M]])

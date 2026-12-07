@@ -3,8 +3,6 @@
 ## Open
 
 ### To do
-- [ ] Simplify ActorSystem and maybe unite it with ActorRef
-- [ ] Make it easier to create children who use different type of messages
 - [ ] LogActor as a special subclass of ActorImpl
 - [ ] When an actor receives a reference of LogActor, it starts to gather logging and debugging data (not before)
 - [ ] PersistenceActor as a special subclass of ActorImpl
@@ -17,12 +15,16 @@
   - https://dev.to/raquo/existential-crisis-implementing-mapk-in-scala-3-2fo1
   - https://typelevel.org/vault/
 - [ ] Write specs and Scaladoc
+    - [ ] Carry the actor message-type guidance from D7 in `DifferentMessageTypes.md` into the actor specifications.
 - [ ] Refactor for safety and performance
 - [ ] ReadWriteUpdate rewritten in signals3 with actors
 - [ ] ANN rewritten in signals3 with actors
 - [ ] Look into what other features can be added
 
 ## Done
+
+- [x] Simplify ActorSystem and maybe unite it with ActorRef (kept separate: path routing vs. addressing one actor)
+- [x] Make it easier to create children who use different type of messages
 
 - [x] `Pausable`
 - [x] Pausing and closing through special messages

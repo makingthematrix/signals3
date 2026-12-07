@@ -3,7 +3,7 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: P1–P6 complete; P7 refactored at `1a3280ea`, with review items below; P8 remains planned.** An ordinary actor can register a child of a
+**Status: P1–P8 complete.** An ordinary actor can register a child of a
 different message type with `RegisterAsChild`. A caller can ask the parent for the reference with
 `AskForChild[M](id)`; a behavior can look it up directly with `MutableActor.getChild[M](id)`.
 `Spawn` stays same-type. The system registry now preserves each actor's declared protocol and discovery
@@ -113,9 +113,8 @@ are system messages. That is why the refactoring is mostly mechanical.
    covers both.
 2. **FIXED.** Stale docs in `SystemMsg.scala`: the scaladoc listed `NewChild(child)`, and the `trusted`
    scaladoc explained itself with `Spawn[State]`, which has no type parameter any more. The `NewChild`
-   entry is gone and the examples use `Register[Msg]`. Two leftovers of the same kind remain, for P8.3:
-   the `trusted` scaladoc still speaks of actors "parameterized with the same `Msg` and `State`
-   types" (no remaining case has a `State`), and the `Spawn(...)` entry still lists an "initial state".
+   entry is gone. The trusted type test now documents its use for `RegisterSystem[Msg]` only;
+   `Spawn` documents inherited state, not an initial-state parameter.
 
 3. **FIXED.** **`Unregister` of a child left it in the system's `children`.** `ActorSystem` handled
    `Unregister(id)` in a case of its own (`unregisterActor`), removing the actor from `actorRefs` only.
@@ -352,8 +351,7 @@ message, at the far end.
 
 The type checks see only what a `ClassTag` sees - the erased class of the declared `Msg` - and compare
 it for equality. That is exact for a closed, non-generic type, so this is what the documentation
-recommends. The statement below is the source for the Scaladoc (P7) and for the specifications when
-they are written (the repository has no spec files yet; TODO item "Write specs and Scaladoc").
+recommends. This guidance is in `Actor` Scaladoc and tracked for the future actor specifications.
 
 > **Message types.** Declare the message type of an actor as one of:
 > - an **enum** - the default choice;
@@ -558,7 +556,7 @@ Tests, added to `DifferentMessageTypesSpec`:
 - A wrapped message of the wrong type: `ask` fails with `UnhandledMsgException`, nothing is delivered.
 - A paused actor holds a wrapped message and processes it after `Unpause`.
 - For a hierarchy-based protocol, test delivery of a case under the root tag; use an unrelated
-  protocol for a rejected request. See the P7 review items for the current test fixture.
+  protocol for a rejected request. The fixture declares `ChildMsg`, delivers `Note`, and rejects `String`.
 - An asked `WrappedMsg` for an unknown actor fails with `InvalidIdException` - on a system which has
   a behavior and the same message type, so that a system taking the message itself would answer it.
 - A wrapped `tell` to an actor which registers a moment later is delivered (`SysRequeue`).
@@ -601,23 +599,16 @@ Verify: `scripts/check --clean`; all actor suites. `ConversionActorSpec` and `Ac
 must pass unchanged: actors of the system's own type keep the typed path, the conversion bridges
 included.
 
-**P7 review items (`1a3280ea`):**
-- Keep the typed-system cast on `ActorSystem`, not `ActorImpl`. Equal tags prove the protocol, not
-  that an ordinary actor is a system. Current routing only calls `typed` on `system.get`.
-- Exercise public `inform[ChildMsg]`/`inquire[ChildMsg]` with a `ChildMsg` receiver and a `Note`
-  payload; retain `String` for the wrong-protocol case. The refactored test uses a `Note` receiver.
-  Keep malformed-reply tests separate. Cover `Local("")` as direct, and the new ordinary-actor
-  system-message path overloads (self, forwarded, no system).
-- Clean compile: 0 errors, 1 warning (unused `awaitCF` import in `DifferentMessageTypesSpec`).
-  The five focused suites passed 125/125 on this revision; rerun all actor suites after changes.
+**P7 review closed:** `typed` lives on `ActorSystem`. The public wrapping test declares the root
+protocol and distinguishes an unrelated request from a malformed reply. P8 covers ordinary-actor
+system-message paths: `Local("")` as direct, forwarding through an owner, and an ask with no route.
 
 ### P8. Test helpers, docs, TODO, full run
 
-1. `actors/Utils.scala` in the tests: replace the blind casts with the checked accessor in `awaitRef`,
-   `remoteRef`, both `spawn`, `refByTags`, `awaitRefByTags`, `systemRef`, and `CapturingActor`
-   (`case (r: Ref[?], p) => receivedRef = r.as[Msg]...`). `awaitRef` and `spawn` get `Msg : ClassTag`.
-   All 206 existing tests then verify the tag of every `Ref` the system hands out. (The 12 casts inside
-   the spec files can stay or follow.)
+1. The actor test helpers check `Ref.as[M]` instead of casting the result of registration, spawn,
+   or discovery. `awaitRef` and both `spawn` overloads require `ClassTag[Msg]`. `CapturingActor`
+   retains the tagged reply so callers can request a different protocol explicitly. A mismatch in a
+   typed helper reports the id and both tags. Suite-local casts were outside this cleanup.
 2. **The preferred message types (E2, D7).** Put the statement of D7:
    - in full into the class scaladoc of `Actor` (a "Message types" section), with `@tparam Msg`
      pointing to it;
@@ -628,9 +619,7 @@ included.
      user: `Ref.as`, `MutableActor.getChild`, `WrappedMsg`;
    - the declared-type note of D2 in `Requeue`, `WrappedMsg`, `Actor.inform` and `Actor.inquire`;
      document the direct default, the reply type, and the failed-future versus log distinction.
-   For the specifications: there are none in the repository yet, so add a sub-item to the TODO entry
-   "Write specs and Scaladoc" - "message types: the statement of D7 in DifferentMessageTypes.md" - so
-   it is carried over when they are written.
+   `TODO.md` tracks D7 for inclusion in the future actor specifications.
 3. Other docs: `SystemMsg` scaladoc (the two leftovers of bug 2, the `Requeue` answer of C4, and an
    entry for `WrappedMsg` with the rules of D5 a user sees: who checks, the wrapped answer, no
    conversion, when to prefer a typed reference), `Actor.parent`/`system`,
@@ -639,7 +628,9 @@ included.
    `assert(a == b)` - munit's `assertEquals` refuses `ClassTag[?]` against `ClassTag[X]`.
 4. `TODO.md`: move "Simplify ActorSystem and maybe unite it with ActorRef" and "Make it easier to create
    children who use different type of messages" to Done.
-5. `scripts/check --clean`, then `sbt test` (676 existing + the new suite).
+5. Final verification: `scripts/check --clean` — 0 errors, 0 warnings; actor suites — 225/225;
+   `scripts/spec --all` (`sbt test`) — 695/695. `Compile / doc` generated the API docs with five
+   warnings (one classpath option and four existing unresolved links).
 
 ---
 

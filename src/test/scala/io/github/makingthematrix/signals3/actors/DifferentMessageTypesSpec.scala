@@ -1,7 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.Threading.defaultContext
-import io.github.makingthematrix.signals3.Utils.{awaitCF, expectFailureCF, expectSuccessCF, result, resultCF, waitFor}
+import io.github.makingthematrix.signals3.Utils.{expectFailureCF, expectSuccessCF, result, resultCF, waitFor}
 import io.github.makingthematrix.signals3.{Behaviors, DispatchQueue, Logger, Signal}
 import munit.FunSuite
 
@@ -344,6 +344,28 @@ class DifferentMessageTypesSpec extends FunSuite {
 		sender.close()
 		peer.close()
 		sys.close()
+	}
+
+	test("ordinary actors address themselves with Local(empty) and forward other system messages by path") {
+		val isolated = Utils.create[String]("dmt-isolated") { case (s, _) => Some(s) }
+		val direct = ActorPath.Local("")
+		assertEquals(direct, ActorPath.Direct)
+		isolated.tell(SystemMsg.Pause, direct)
+		assert(waitFor(isolated.isPausedSignal, true))
+		expectSuccessCF(isolated.ask(SystemMsg.Unpause, direct), Done)
+		val path = ActorPath.Local("dmt-path-target")
+		expectFailureCF(isolated.ask(SystemMsg.Pause, path), Actor.WrongPathException(path))
+		isolated.close()
+
+		val sys = serialSystem("dmt-path-owner")
+		val target = ActorBuilder[ChildMsg]().withId(path.actorId).withSystem(sys).build()
+		assert(refReply(resultCF(sys ? AskForRef(target.id))).as[ChildMsg].nonEmpty)
+		val sender = ActorBuilder[ChildMsg]().withSystem(sys).build()
+		sender.tell(SystemMsg.Pause, path)
+		assert(waitFor(target.isPausedSignal, true))
+		expectSuccessCF(sender.ask(SystemMsg.Unpause, path), Done)
+		assert(!target.isPaused)
+		Utils.close(sender, target, sys)
 	}
 
 	test("an Int system routes by its declared primitive tag") {

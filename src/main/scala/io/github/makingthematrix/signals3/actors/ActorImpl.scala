@@ -23,7 +23,7 @@ import scala.jdk.CollectionConverters.*
 /**
 	* Represents an implementation of a mutable actor with a customizable state, behaviors, and heartbeat strategy.
 	*
-	* @tparam Msg   The type of messages processed by this actor.
+	* @tparam Msg   The declared regular-message protocol; see Message types in [[Actor]].
 	* @tparam State The type representing the internal state of the actor.
 	*/
 private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val id: String,

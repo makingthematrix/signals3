@@ -14,7 +14,7 @@ import scala.reflect.ClassTag
 	*
 	* Mainly used by the `Behavior` functions.
 	*
-	* @tparam Msg   The type of the incoming message
+	* @tparam Msg   The declared regular-message protocol; see Message types in [[Actor]].
 	* @tparam State The type of the internal state
 	*/
 trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
@@ -133,5 +133,7 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		*/
 	protected[actors] def unwindBehavior(): Unit
 
+	/** Looks up a direct child by id and declared protocol. Use the child's `Msg` (the root of
+	  * a hierarchy); a missing id or unequal `ClassTag` gives `None`. */
 	def getChild[M](childId: String)(using msgTag: ClassTag[M]): Option[ActorRef[M]]
 }
