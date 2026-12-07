@@ -62,11 +62,17 @@ These are behaviors of the test infrastructure which have cost real debugging ti
   needs explicit type application (`registerPF[String, Int] { ... }`) - otherwise `State` is
   inferred arbitrarily from the pattern, the stored ClassTag does not match the actor's, and the
   behavior silently never runs.
+- For a hierarchy-based actor protocol, build the child with the root type and send cases under
+  that declared type (e.g. `actor.inquire[Shape](Circle(1), path)`). Use an unrelated protocol such
+  as `String` for wrong-message tests. A subtype payload is valid; its inferred `ClassTag` isn't the root tag.
 - Some tests use the persistent global registry deliberately; their order within a suite can
   matter. If removing or moving a test changes which tests fail in a suite, suspect registry
   pollution first before suspecting the production code.
 
 ## Coding Standards
+- Never throw exceptions in production code, including inside future callbacks. Report failures
+  through the API's error channel: for actor requests, return a failed `CloseableFuture` or fail the
+  reply promise; for fire-and-forget messages, log the error with `Logger.error`.
 - Use Scala 3 with braces syntax.
 - Use standard Scala library and collections if possible.
 - Try to re-use existing code and avoid duplicating functionality.

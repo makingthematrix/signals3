@@ -178,12 +178,17 @@ class ActorSystem[Msg : ClassTag] private (
 		if (children.containsKey(data.actorId)) respondInvalidId(p, data.actorId)
 		else respondInvalidState(p, id, Some("a system can't spawn children - create the child with an explicit state and register it with RegisterAsChild"))
 
+
+	/** A typed route only when the caller and this system declare the same protocol. */
+	private[actors] def typed[M](using tag: ClassTag[M]): Option[ActorSystem[M]] =
+		if (tag == summon[ClassTag[Msg]]) Some(this.asInstanceOf[ActorSystem[M]]) else None
+		
 	override def tell(msg: SystemMsg, path: ActorPath): Unit = if (!isClosed) path match {
-		case Local(id) if id.isEmpty || id == this.id                      => systemStream ! (msg, None)
-		case Remote(id, `id`) if id.isEmpty || id == this.id               => systemStream ! (msg, None)
-		case Local(actorId)                                                => tellLocal(actorId, msg)
-		case Remote(systemId, actorId) if systemId == "" || systemId == id => tellLocal(actorId, msg)
-		case Remote(systemId, _) if systemId != id                         => remoteSystem(systemId) match {
+		case Local(id) if id.isEmpty || id == this.id             => systemStream ! (msg, None)
+		case Remote(sysId, `id`) if sysId.isEmpty || sysId == id  => systemStream ! (msg, None)
+		case Local(actorId)                                       => tellLocal(actorId, msg)
+		case Remote(sysId, actorId) if sysId == "" || sysId == id => tellLocal(actorId, msg)
+		case Remote(sysId, _) if sysId != id                      => remoteSystem(sysId) match {
 			case Some(ref) => ref.tell(msg, path)
 			case None      => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
 		}
@@ -202,13 +207,13 @@ class ActorSystem[Msg : ClassTag] private (
 		}
 		case None => this ! Requeue[Msg](actorId, msg)
 	}
-	
+
 	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) path match {
-		case Local(id) if id.isEmpty || id == this.id => msgStream ! (msg, None)
-		case Remote(id, `id`) if id.isEmpty || id == this.id => msgStream ! (msg, None)
-		case Local(actorId) => tellLocal(actorId, msg)
-		case Remote(systemId, actorId) if systemId == "" || systemId == id => tellLocal(actorId, msg)
-		case Remote(systemId, _) if systemId != id => remoteSystem(systemId) match {
+		case Local(id) if id.isEmpty || id == this.id             => msgStream ! (msg, None)
+		case Remote(sysId, `id`) if sysId.isEmpty || sysId == id  => msgStream ! (msg, None)
+		case Local(actorId)                                       => tellLocal(actorId, msg)
+		case Remote(sysId, actorId) if sysId == "" || sysId == id => tellLocal(actorId, msg)
+		case Remote(sysId, _) if sysId != id                      => remoteSystem(sysId) match {
 			case Some(ref) => ref.tell(msg, path)
 			case None      => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
 		}
@@ -225,13 +230,13 @@ class ActorSystem[Msg : ClassTag] private (
 		}
 
 		path match {
-			case Local(id) if id.isEmpty || id == this.id           => sendToStream()
-			case Remote(id, `id`) if id.isEmpty || id == this.id    => sendToStream()
-			case Local(actorId)                                     => askActor(actorId)
-			case Remote(id, actorId) if id.isEmpty || id == this.id => askActor(actorId)
-			case Remote(systemId, _) => remoteSystem(systemId) match {
-				case Some(ref) if systemId != id => ref.ask(msg, path)
-				case _                           => invalidId(systemId)
+			case Local(id) if id.isEmpty || id == this.id               => sendToStream()
+			case Remote(sysId, `id`) if sysId.isEmpty || sysId == id    => sendToStream()
+			case Local(actorId)                                         => askActor(actorId)
+			case Remote(sysId, actorId) if sysId.isEmpty || sysId == id => askActor(actorId)
+			case Remote(sysId, _)                                       => remoteSystem(sysId) match {
+				case Some(ref) => ref.ask(msg, path)
+				case _         => invalidId(sysId)
 			}
 		}
 	} else ActorIsClosed[SystemMsg]
@@ -248,13 +253,13 @@ class ActorSystem[Msg : ClassTag] private (
 		}
 
 		path match {
-			case Local(id) if id.isEmpty || id == this.id                      => sendToStream()
-			case Remote(id, `id`) if id.isEmpty || id == this.id               => sendToStream()
-			case Local(actorId)                                                => askActor(actorId, msg)
-			case Remote(systemId, actorId) if systemId == "" || systemId == id => askActor(actorId, msg)
-			case Remote(systemId, _)                                           => remoteSystem(systemId) match {
-				case Some(ref) if systemId != id => ref.ask(msg, path)
-				case _                           => invalidId(systemId)
+			case Local(id) if id.isEmpty || id == this.id             => sendToStream()
+			case Remote(sysId, `id`) if sysId.isEmpty || sysId == id  => sendToStream()
+			case Local(actorId)                                       => askActor(actorId, msg)
+			case Remote(sysId, actorId) if sysId == "" || sysId == id => askActor(actorId, msg)
+			case Remote(sysId, _)                                     => remoteSystem(sysId) match {
+				case Some(ref) => ref.ask(msg, path)
+				case _         => invalidId(sysId)
 			}
 		}
 	} else ActorIsClosed[Msg]

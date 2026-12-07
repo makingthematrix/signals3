@@ -189,7 +189,7 @@ class DifferentMessageTypesSpec extends FunSuite {
 	test("wrapped messages are checked at the receiver and replies carry its declared protocol") {
 		val (local, remote) = Utils.crossRegistered("dmt-wrap-source", "dmt-wrap-destination")
 		val seen = Signal(Vector.empty[String])
-		val receiver = Utils.create[Note]("dmt-wrap-notes") { case (Note(text), _) =>
+		val receiver = Utils.create[ChildMsg]("dmt-wrap-notes") { case (Note(text), _) =>
 			seen.mutate(_ :+ text)
 			Some(Note(s"reply: $text"))
 		}
@@ -200,13 +200,13 @@ class DifferentMessageTypesSpec extends FunSuite {
 
 		expectFailureCF(
 			local.inquire("wrong declared type", path),
-			Actor.UnhandledMsgException(mismatch(receiver.id, classTag[Note], str))
+			Actor.UnhandledMsgException(mismatch(receiver.id, classTag[ChildMsg], str))
 		)
 
-		local.inform(Note("tell"), path)
+		local.inform[ChildMsg](Note("tell"), path)
 		assert(waitFor(seen, Vector("tell")))
 
-		assertEquals(resultCF(local.inquire(Note("ask"), path)), Note("reply: ask"))
+		assertEquals(resultCF(local.inquire[ChildMsg](Note("ask"), path)), Note("reply: ask"))
 		assertEquals(seen.currentValue, Some(Vector("tell", "ask")))
 
 		Utils.close(local, remote)

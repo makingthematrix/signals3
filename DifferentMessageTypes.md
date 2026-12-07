@@ -3,7 +3,7 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
-**Status: P1–P7 complete; P8 remains planned.** An ordinary actor can register a child of a
+**Status: P1–P6 complete; P7 refactored at `1a3280ea`, with review items below; P8 remains planned.** An ordinary actor can register a child of a
 different message type with `RegisterAsChild`. A caller can ask the parent for the reference with
 `AskForChild[M](id)`; a behavior can look it up directly with `MutableActor.getChild[M](id)`.
 `Spawn` stays same-type. The system registry now preserves each actor's declared protocol and discovery
@@ -231,21 +231,22 @@ private[actors] object AnyActorRef {
 What follows from the rule:
 
 - The check compares *declared* types; the message value is never inspected. No special case for
-  primitive types, and the cost per message is one `ClassTag` comparison - two for a wrapped `ask`,
-  whose answer comes back tagged as well.
+  primitive types. A wrapped request and its reply are checked separately.
 - Related types are different types. An actor of `Any`, or an actor whose `Msg` is one case of
   a hierarchy (`ActorBuilder[Circle]` under `sealed trait Shape`), is not reachable by path from
   a `Shape` sender. Actors which talk to each other declare the same `Msg` - the root of the hierarchy.
 - The tag is taken where the message container is built. `tell`/`ask` have the expected type `Msg`,
   so any argument works. Only a site *without* an expected type infers the tag from the argument:
-  a `Requeue(actorId, msg)` or a `WrappedMsg(msg)` built by hand.
+  a `Requeue(actorId, msg)`, `SystemMsg.wrap(msg)`, `inform(msg, path)` or `inquire(msg, path)`, for example.
   - an enum case is typed as its enum: `WrappedMsg(Note.Text("x"))` carries the tag of `Note`;
   - a case class of a sealed trait is typed as itself: `WrappedMsg(Circle(1))` carries the tag of
     `Circle` and is rejected by a `Shape` actor; with the root type - `WrappedMsg[Shape](Circle(1))` -
     it is delivered.
 
-  Verified in tests, for both messages. The library builds its own `Requeue`s and `WrappedMsg`s with
-  the declared type of the sender, so this concerns only hand-made ones; it goes into their scaladoc.
+  Declare a child that handles shapes as `ActorBuilder[Shape]`, not `ActorBuilder[Circle]`.
+  `actor.inquire[Shape](Circle(1), path)` sends a valid case under the root tag and returns a
+  `CloseableFuture[Shape]`. For a wrong-protocol test use an unrelated type, e.g. `String`.
+  A deliberately malformed wire tag tests a different property from an invalid payload.
 
 ### D3. `SystemMsg`
 
@@ -301,14 +302,16 @@ The rules:
 2. **Unwrapping submits a regular message; it does not run the behavior.** The receiver publishes the
    payload to `msgStream`. The behavior may process it in the same beat or a later one. A paused actor
    can unwrap the envelope, but does not process the payload until it resumes.
-3. **An asked wrapped message is answered with a wrapped answer.** `ask(msg: SystemMsg)` returns
-   a `SystemMsg`; the receiver wraps the answer of its behavior, the sender unwraps it.
+3. **An asked wrapped message is answered with a wrapped answer.** The receiver uses `SystemMsg.wrap`
+   with its declared protocol. `Actor.inquire[M]` checks the reply tag before returning the payload.
+   A bare or differently tagged reply returns a failed `CloseableFuture` via `unhandledMsg`; this
+   branch neither throws explicitly nor logs. A fire-and-forget rejection logs instead (D4).
 4. **A wrapped message is for its addressee only.** `ActorSystem.ask(msg: SystemMsg, path)` hands
    a system message for a local actor it does not know to the system itself. For a `WrappedMsg` that
    is wrong - the system would answer a message meant for somebody else (reproduced in the
    prototype) - so it fails with `InvalidId`. (`tell` needs nothing: it retries with `SysRequeue`
    and then gives up.)
-5. **An actor wraps only when it has to.** A path send through a system of the actor's own message
+5. **Ordinary `tell`/`ask` wrap only when they have to.** A path send through a system of the actor's own message
    type stays a typed send, so nothing changes for the existing code - in particular the conversion
    at a `ConversionRemoteSystem` bridge keeps applying. A wrapped message is never converted.
 6. **Completion after shutdown is not guaranteed.** If a wrapped ask is still pending when the receiver
@@ -323,10 +326,11 @@ How a message gets wrapped:
 
 - Inside a behavior nothing changes: `a.tell(msg, path)` / `a.ask(msg, path)` wrap on their own when
   the system is of another type.
-- From outside, or to an actor of a type which is not the sender's own:
-  `sys.tell(WrappedMsg(msg), path)` / `sys.ask(...)`, or `ref ! WrappedMsg(msg)` on a reference of
-  any type. An `ActorRef` has no path form - it points at one actor; the path forms are those of
-  `ActorSystem` and `RemoteSystem`.
+- To select a protocol explicitly, use `actor.inform[M](msg, path)` or `actor.inquire[M](msg, path)`
+  on an `Actor` (including an `ActorSystem`). Both **always** wrap, even for matching protocols;
+  omitting the path addresses the actor itself. Prefer ordinary typed sends for conversion bridges.
+- `Actor` now routes system messages by path too. An `ActorRef` still addresses just one actor:
+  use its typed `!`/`?` or send an explicit `WrappedMsg`.
 
 When to use which: a typed reference (`Ref.as[M]`, `getChild[M]`) for an actor one talks to regularly -
 it is checked once, at retrieval, and by the compiler from then on; a wrapped message for a send by
@@ -386,9 +390,9 @@ Notes for the wording:
 ## The plan
 
 Every phase ends with `scripts/check --clean` at 0 errors and no new warnings, and the listed suites green.
-(Since the scripts were rewritten, `--clean` reports 1 warning - the feature warning at
-`ActorSpec.scala:280`, which was always there and which the bash version did not count. Read
-"0 warnings" below as "that one warning and no other".)
+The old `ActorSpec.scala:280` warning in the prototype record is historical, not a warning allowance.
+Follow the production rule in `AGENTS.md`: never throw exceptions, including in callbacks. Return
+request failures through the future/promise; log errors for sends that have no reply channel.
 Suites below are in `io.github.makingthematrix.signals3.actors`; the unrelated-flaky rule of AGENTS.md
 applies (one rerun). Write tests without `try`, `catch`, or `finally`: let unexpected exceptions
 fail the test directly. Assert expected protocol failures explicitly.
@@ -553,8 +557,8 @@ Tests, added to `DifferentMessageTypesSpec`:
   answer of the `ask` is a `WrappedMsg` with the actor's tag.
 - A wrapped message of the wrong type: `ask` fails with `UnhandledMsgException`, nothing is delivered.
 - A paused actor holds a wrapped message and processes it after `Unpause`.
-- The declared type decides (D2): `WrappedMsg(Circle(1))` is rejected by a `Shape` actor,
-  `WrappedMsg[Shape](Circle(1))` is delivered.
+- For a hierarchy-based protocol, test delivery of a case under the root tag; use an unrelated
+  protocol for a rejected request. See the P7 review items for the current test fixture.
 - An asked `WrappedMsg` for an unknown actor fails with `InvalidIdException` - on a system which has
   a behavior and the same message type, so that a system taking the message itself would answer it.
 - A wrapped `tell` to an actor which registers a moment later is delivered (`SysRequeue`).
@@ -575,12 +579,11 @@ and to stop if C2 is answered with "not now".
    The init `Register`, the two `ActorClosed`, and `spawn` are unchanged.
 3. `ActorBuilder`: the `parent`/`system` fields and the `copy` parameters; `withParent[P](parent: Actor[P, ?])`,
    `withParent(parent: ActorRef[?])`, both `withParentIf`, `withSystem(system: ActorSystem[?])`, both `withSystemIf`.
-4. `ActorSystem`: one method, and nothing in its routing:
-   ```scala
-   // This system as a system of `M`, if `M` is its message type.
-   private[actors] def typed[M](using ct: ClassTag[M]): Option[ActorSystem[M]] =
-   	if (ct == summon[ClassTag[Msg]]) Some(this.asInstanceOf[ActorSystem[M]]) else None
-   ```
+4. `Actor` exposes path-taking `tell`/`ask` for `SystemMsg`. Ordinary actors handle self paths locally
+   and delegate other paths to their system; without one, tell logs and ask returns `wrongPath`.
+   `ActorSystem` resolves registry entries and registered peers. Its missing-local-actor fallback for
+   ordinary system asks is unchanged; wrapped asks must not fall back to the system (D5.4).
+   `ActorPath.Direct` is now `Local("")`, not a third path variant. `parse("")` still returns `Direct`.
 5. `LogActor` accepts `parent: ActorRef[?]` and `system: ActorSystem[?]` while retaining `LogMsg` as its own protocol.
 
 Tests, added to `DifferentMessageTypesSpec`:
@@ -598,6 +601,16 @@ Verify: `scripts/check --clean`; all actor suites. `ConversionActorSpec` and `Ac
 must pass unchanged: actors of the system's own type keep the typed path, the conversion bridges
 included.
 
+**P7 review items (`1a3280ea`):**
+- Keep the typed-system cast on `ActorSystem`, not `ActorImpl`. Equal tags prove the protocol, not
+  that an ordinary actor is a system. Current routing only calls `typed` on `system.get`.
+- Exercise public `inform[ChildMsg]`/`inquire[ChildMsg]` with a `ChildMsg` receiver and a `Note`
+  payload; retain `String` for the wrong-protocol case. The refactored test uses a `Note` receiver.
+  Keep malformed-reply tests separate. Cover `Local("")` as direct, and the new ordinary-actor
+  system-message path overloads (self, forwarded, no system).
+- Clean compile: 0 errors, 1 warning (unused `awaitCF` import in `DifferentMessageTypesSpec`).
+  The five focused suites passed 125/125 on this revision; rerun all actor suites after changes.
+
 ### P8. Test helpers, docs, TODO, full run
 
 1. `actors/Utils.scala` in the tests: replace the blind casts with the checked accessor in `awaitRef`,
@@ -613,7 +626,8 @@ included.
      none today), and in the `Register`/`RegisterAsChild`/`Ref` entries of the `SystemMsg` scaladoc;
    - the "same `Msg`, the root of the hierarchy" sentence where the equality rule is visible to the
      user: `Ref.as`, `MutableActor.getChild`, `WrappedMsg`;
-   - the declared-type note of D2 in the `Requeue` and `WrappedMsg` entries.
+   - the declared-type note of D2 in `Requeue`, `WrappedMsg`, `Actor.inform` and `Actor.inquire`;
+     document the direct default, the reply type, and the failed-future versus log distinction.
    For the specifications: there are none in the repository yet, so add a sub-item to the TODO entry
    "Write specs and Scaladoc" - "message types: the statement of D7 in DifferentMessageTypes.md" - so
    it is carried over when they are written.
@@ -636,6 +650,9 @@ included.
 | `Register`, `RegisterAsChild`, `Ref`, `Requeue` need a `ClassTag[Msg]` where they are built | source-compatible at concrete call sites; generic code needs `Msg : ClassTag` |
 | `WrappedMsg[M](msg)` - a regular message as a system message, for sends by path (E3) | new |
 | `Ref.as[M]`, `MutableActor.getChild[M]`, `AskForChild[M]` (C3) | new |
+| `Actor.inform[M]` / `inquire[M]` | new explicit wrapped tell / checked wrapped ask |
+| `Actor.tell` / `ask` for `SystemMsg` take a path; one-argument calls use `Direct` | custom `Actor` implementations must implement the path overloads |
+| `ActorPath.Direct` is `Local("")` | `case Local(id)` now also matches `Direct`; match the stable value first when distinguishing it |
 | A path send or a `Requeue` to an actor of another declared message type is rejected with `UnhandledMsgException` instead of delivered blindly (E4) | behaviour |
 | An asked `Requeue` answers `Done` when delivered (C4) | behaviour |
 | `sys ? Spawn(<existing child id>)` answers `InvalidId`; a system drops its closed children | bug fix - already in the sources |

@@ -157,10 +157,6 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		}
 	} else ActorIsClosed[Msg]
 
-	/** A typed route only when the caller and this system declare the same protocol. */
-	protected def typed[M](using tag: ClassTag[M]): Option[ActorSystem[M]] =
-		if (tag == summon[ClassTag[Msg]]) Some(this.asInstanceOf[ActorSystem[M]]) else None
-
 	override def tell(msg: SystemMsg, path: ActorPath): Unit = if (!isClosed) path match {
 		case Local(id) if id.isEmpty || id == this.id        => systemStream ! (msg, None)
 		case Remote("", `id`)                                => systemStream ! (msg, None)
