@@ -51,7 +51,7 @@ private[actors] object AnyActorRef {
 		}
 	}
 
-	inline def mismatch[Msg](actorId: String, expected: ClassTag[?], msg: Msg): String =
+	inline def mismatch[Msg](actorId: ActorId, expected: ClassTag[?], msg: Msg): String =
 		s"actor $actorId works with messages of the type $expected and can't take: $msg"
 }
 

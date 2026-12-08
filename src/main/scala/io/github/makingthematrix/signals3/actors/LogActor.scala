@@ -4,9 +4,9 @@ import LogActor.*
 
 import scala.concurrent.ExecutionContext
 
-class LogActor(override val id: String, parent: ActorRef[?], system: ActorSystem[?])(using ExecutionContext)
+class LogActor(override val id: ActorId, parent: ActorRef[?], system: ActorSystem[?])(using ExecutionContext)
 	extends ActorImpl[LogMsg, Unit](id, (), tags = Set(ActorTag.Log), parent = Some(parent), system = Some(system)) {
-
+	
 }
 
 object LogActor {

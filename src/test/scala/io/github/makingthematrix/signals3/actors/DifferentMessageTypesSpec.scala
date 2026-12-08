@@ -295,9 +295,8 @@ class DifferentMessageTypesSpec extends FunSuite {
 		sys.close()
 	}
 
-	for (remote <- List(false, true)) {
-		val route = if (remote) "remote" else "local"
-		test(s"a behavior routes $route tells and asks through a differently typed system") {
+	test("a behavior routes true/false tells and asks through a differently typed system") {
+		for (remote <- List(false, true)) {
 			val sys = serialSystem("dmt-route-source")
 			val owner = if (remote) serialSystem("dmt-route-dest") else sys
 			if (remote) expectSuccessCF(sys ? SystemMsg.RegisterSystem(owner.toRemote), Done)

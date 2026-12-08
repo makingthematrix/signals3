@@ -67,7 +67,7 @@ enum SystemMsg {
 	case ResetOnPause
 	case ResetOnUnpause
 	case ResetOnClose
-	case Spawn(actorId: String = "",
+	case Spawn(actorId: ActorId = "",
 	           behavior: String = "",
 	           heartbeat: Option[HeartBeatStrategy] = None,
 	           onInit: Set[String] = Set.empty,
@@ -78,21 +78,21 @@ enum SystemMsg {
 	           useSerialDispatch: Boolean = false,
 	           executionContext: Option[ExecutionContext] = None
 	          )
-	case ActorClosed(actorId: String)
+	case ActorClosed(actorId: ActorId)
 	case Register[Msg](ref: ActorRef[Msg], tags: Set[ActorTag] = Set.empty, asChild: Boolean = false)(using val msgTag: ClassTag[Msg])
 	case RegisterAsChild[Msg](ref: ActorRef[Msg], tags: Set[ActorTag] = Set.empty)(using val msgTag: ClassTag[Msg])
-	case Unregister(actorId: String)
-	case AskForRef(actorId: String = "", systemId: String = "", tags: Set[ActorTag] = Set.empty)
-	case AskForChild[Msg](actorId: String)(using val msgTag: ClassTag[Msg])
-	case AskForRefAsync[Msg](sender: Actor[Msg, ?], actorId: String = "", systemId: String = "", tags: Set[ActorTag] = Set.empty)
+	case Unregister(actorId: ActorId)
+	case AskForRef(actorId: ActorId = "", systemId: ActorId = "", tags: Set[ActorTag] = Set.empty)
+	case AskForChild[Msg](actorId: ActorId)(using val msgTag: ClassTag[Msg])
+	case AskForRefAsync[Msg](sender: Actor[Msg, ?], actorId: ActorId = "", systemId: ActorId = "", tags: Set[ActorTag] = Set.empty)
 	case Ref[Msg](ref: ActorRef[Msg])(using val msgTag: ClassTag[Msg])
-	case Requeue[Msg](actorId: String, msg: Msg, tryNumber: Int = 0)(using val msgTag: ClassTag[Msg])
-	case SysRequeue(actorId: String, msg: SystemMsg, tryNumber: Int = 0)
+	case Requeue[Msg](actorId: ActorId, msg: Msg, tryNumber: Int = 0)(using val msgTag: ClassTag[Msg])
+	case SysRequeue(actorId: ActorId, msg: SystemMsg, tryNumber: Int = 0)
 	case RegisterSystem[Msg](system: RemoteSystem[Msg], tags: Set[ActorTag] = Set.empty)
-	case SystemClosed(systemId: String)
-	case UnregisterSystem(systemId: String)
-	case AskForSystem(systemId: String = "", tags: Set[ActorTag] = Set.empty)
-	case AskForSystemAsync[Msg](sender: Actor[Msg, ?], systemId: String = "", tags: Set[ActorTag] = Set.empty)
+	case SystemClosed(systemId: ActorId)
+	case UnregisterSystem(systemId: ActorId)
+	case AskForSystem(systemId: ActorId = "", tags: Set[ActorTag] = Set.empty)
+	case AskForSystemAsync[Msg](sender: Actor[Msg, ?], systemId: ActorId = "", tags: Set[ActorTag] = Set.empty)
 	case RemoteRef[Msg](ref: RemoteSystem[Msg])
 	/** Carries a regular message through system-message routing without converting it. The receiver
 	  * enqueues the payload only if its declared message tag matches `msgTag` exactly. A successful
@@ -113,7 +113,7 @@ object SystemMsg {
 
 	inline def wrap[Msg : ClassTag](msg: Msg): WrappedMsg[Msg] = WrappedMsg(msg)
 
-	inline def askForChild[Msg : ClassTag](actorId: String): AskForChild[Msg] = AskForChild[Msg](actorId)
+	inline def askForChild[Msg : ClassTag](actorId: ActorId): AskForChild[Msg] = AskForChild[Msg](actorId)
 
 	extension (r: Ref[?]) {
 		/** Returns the reference only if the declared message tags are equal, not merely assignable.

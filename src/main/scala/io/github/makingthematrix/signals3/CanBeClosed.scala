@@ -61,7 +61,7 @@ trait CanBeClosed {
    * @param id The id of a [[Behaviors]] behavior.
    * @return `true` if the id was added; `false` if there is no behavior registered under it.
    */
-  inline final def onClose(id: String): Boolean = registry.addId(id)
+  inline final def onClose(id: BehId): Boolean = registry.addId(id)
 
   /**
    * Registers a failure behavior with a function taking the exception; the function is registered
@@ -78,7 +78,7 @@ trait CanBeClosed {
    * @param id The id of a [[Behaviors]] failure behavior.
    * @return `true` if the id was added; `false` if there is no failure behavior registered under it.
    */
-  inline final def onCloseFailedId(id: String): Boolean = registry.addFailId(id)
+  inline final def onCloseFailedId(id: BehId): Boolean = registry.addFailId(id)
 
   final def isClosedSignal(using ExecutionContext): Signal[Boolean] = FlagSignal().tap { signal =>
     if (isClosed) signal.set() else {
@@ -87,5 +87,5 @@ trait CanBeClosed {
     }
   }
 
-	inline final def removeOnClose(id: String): Unit = registry.remove(id)
+	inline final def removeOnClose(id: BehId): Unit = registry.remove(id)
 }

@@ -1,6 +1,6 @@
 package io.github.makingthematrix.signals3.priv
 
-import io.github.makingthematrix.signals3.{Behaviors, Logger}
+import io.github.makingthematrix.signals3.{Behaviors, BehId, Logger}
 import io.github.makingthematrix.signals3.Behaviors.TF
 import io.github.makingthematrix.signals3.actors.MutableActor
 
@@ -51,12 +51,12 @@ private[signals3] final class BehaviorRegistry(name: String) {
 	// them - while other threads register; the iteration is weakly consistent (it may miss an id added
 	// in the middle of the run - such an id simply runs at the next firing of the event).
 	// There is no run order of the behaviors.
-	private val behs = ConcurrentHashMap.newKeySet[String]()
-	private val fails = ConcurrentHashMap.newKeySet[String]()
+	private val behs = ConcurrentHashMap.newKeySet[BehId]()
+	private val fails = ConcurrentHashMap.newKeySet[BehId]()
 	// The ids registered by `addOneShot`/`addFailOneShot`. They are the only ids unregistered from
 	// Behaviors automatically - after a successful run of the event. Everything else stays there
 	// until the user unregisters it manually.
-	private val oneshots = ConcurrentHashMap.newKeySet[String]()
+	private val oneshots = ConcurrentHashMap.newKeySet[BehId]()
 
 	/**
 		* Registers the given block of code in [[Behaviors]] under a newly generated
@@ -65,7 +65,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		* @param f The code to run when the lifecycle event fires.
 		* @return The generated id of the registered function.
 		*/
-	def add(f: () => Any): String = Behaviors.registerF(f, s"on$name-").tap { id => behs.add(id) }
+	def add(f: () => Any): BehId = Behaviors.registerF(f, s"on$name-").tap { id => behs.add(id) }
 	
 	/**
 		* Registers the given block of code in [[Behaviors]] under a newly generated id, adds that id to
@@ -80,7 +80,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		oneshots.add(id)
 	}
 
-	def add[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): String =
+	def add[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): BehId =
 		Behaviors.registerTF(tf, s"on$name-").tap { id => behs.add(id) }
 
 	def addOneShot[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): Unit = {
@@ -101,7 +101,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		* @return `true` if the id was added; `false` if there is no behavior registered under it
 		*         in [[Behaviors]].
 		*/
-	def addId(id: String): Boolean =
+	def addId(id: BehId): Boolean =
 		if (Behaviors.isRegistered(id)) {
 			behs.add(id)
 			true
@@ -114,7 +114,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		* @param f The function to run if the lifecycle event fails.
 		* @return The generated id of the registered function.
 		*/
-	def addFail(f: Throwable => Any): String =
+	def addFail(f: Throwable => Any): BehId =
 		Behaviors.registerFailCase(f, s"on${name}Failed-").tap { id => fails.add(id) }
 
 	/**
@@ -137,7 +137,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		* @return `true` if the id was added; `false` if there is no failure behavior registered under it
 		*         in [[Behaviors]].
 		*/
-	def addFailId(id: String): Boolean = Behaviors.getFail(id) match {
+	def addFailId(id: BehId): Boolean = Behaviors.getFail(id) match {
 		case Some(_) => fails.add(id); true
 		case None    => false
 	}
@@ -236,7 +236,7 @@ private[signals3] final class BehaviorRegistry(name: String) {
 		oneshots.clear()
 	}
 
-	def remove(id: String): Unit = {
+	def remove(id: BehId): Unit = {
 		behs.remove(id)
 		fails.remove(id)
 		if (oneshots.contains(id)) Behaviors.unregister(id)

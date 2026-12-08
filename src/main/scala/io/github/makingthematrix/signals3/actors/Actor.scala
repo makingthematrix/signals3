@@ -47,7 +47,7 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 	/**
 		* The actor's unique identifier.
 		*/
-	val id: String
+	val id: ActorId
 
 	/** The input stream for handling incoming messages of type `Msg`.
 		*
@@ -121,12 +121,23 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 	inline def tell(msg: into[Msg]): Unit = tell(msg, ActorPath.Direct)
 	inline def !(msg: into[Msg]): Unit = tell(msg)
 
-	/** Sends a wrapped regular message to `actorPath` (this actor by default), without a reply.
+	/** `inform` is a posh version of `tell` that allows for sending messages of a different type than
+		* the main [[Msg]] type of the given system. It comes with some additional steps, so if you don't need it,
+		* stick to `tell`, either directly, or by providing a conversion between your message type and [[Msg]].
+		* 
+		* `inform` sends a wrapped regular message to `actorPath` (this actor by default), without a reply.
 	  * Use the destination's declared protocol for `M`, including the root type for a hierarchy.
-	  * No conversion is applied. A receiver that rejects the protocol logs the mismatch. */
+	  * No conversion is applied. A receiver that rejects the protocol logs the mismatch.
+		* */
 	inline def inform[M : ClassTag](msg: M, actorPath: ActorPath = Direct): Unit = tell(SystemMsg.wrap(msg), actorPath)
-
-	/** Asks `actorPath` (this actor by default) using the destination's declared protocol `M`.
+	inline def !*[M : ClassTag](t: (M, ActorPath)): Unit = inform(t._1, t._2)
+	inline def !*[M : ClassTag](msg: M): Unit = inform(msg)
+	
+	/**`inquire` is a posh version of `ask` that allows for sending messages of a different type than
+		* the main [[Msg]] type of the given system. It comes with some additional steps, so if you don't need it,
+		* stick to `ask`, either directly, or by providing a conversion between your message type and [[Msg]].
+		* 
+		*  `inquire` sks `actorPath` (this actor by default) using the destination's declared protocol `M`.
 	  * Specify the root type when sending a case of a hierarchy. Returns the unwrapped reply as `M`;
 	  * a protocol mismatch or malformed reply fails the future with `UnhandledMsgException`.
 	  * An ask still pending when the receiver shuts down is not guaranteed to complete. */
@@ -135,6 +146,8 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 			case w: WrappedMsg[?] if w.msgTag == summon[ClassTag[M]] => CloseableFuture.successful(w.msg.asInstanceOf[M])
 			case other                                               => unhandledMsg[M](other.toString)
 		}
+	inline def ?*[M: ClassTag](t: (M, ActorPath))(using ExecutionContext): CloseableFuture[M] = inquire(t._1, t._2)
+	inline def ?*[M: ClassTag](msg: M)(using ExecutionContext): CloseableFuture[M] = inquire(msg)
 
 	/**
 		* Retrieves the current state of the actor
@@ -277,7 +290,7 @@ object Actor {
 		*/
 	def apply[Msg : ClassTag, State : ClassTag](state: State, pf: PF[Msg, State], beat: HeartBeatStrategy)
 	                          (using ExecutionContext): Actor[Msg, State] =
-		new ActorImpl[Msg, State](IdGenerator.generate(), state, beat).tap { actor =>
+		new ActorImpl[Msg, State](ActorId(), state, beat).tap { actor =>
 			actor.setBehavior(Behaviors.registerPF(pf))
 			actor.initialize()
 		}

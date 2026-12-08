@@ -6,7 +6,7 @@ import io.github.makingthematrix.signals3.actors.ActorPath.Direct
 import scala.Conversion.into
 
 trait RemoteSystem[Msg] {
-	val id: String
+	val id: ActorId
 
 	def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg]
 	def tell(msg: SystemMsg, path: ActorPath): Unit
@@ -25,7 +25,7 @@ trait RemoteSystem[Msg] {
 
 class ConversionRemoteSystem[Msg, Rsp](system: RemoteSystem[Rsp])(using cMsg: Conversion[Msg, Rsp], cRsp: Conversion[Rsp, Msg])
 	extends RemoteSystem[Msg] {
-	override val id: String = system.id
+	override val id: ActorId = system.id
 
 	override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = system.ask(msg, path)
 

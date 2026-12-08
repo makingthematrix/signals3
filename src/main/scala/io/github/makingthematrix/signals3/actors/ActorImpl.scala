@@ -26,22 +26,24 @@ import scala.jdk.CollectionConverters.*
 	* @tparam Msg   The declared regular-message protocol; see Message types in [[Actor]].
 	* @tparam State The type representing the internal state of the actor.
 	*/
-private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val id: String,
-                                            protected var _state: State,
-                                            protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
-                                            override val tags: Set[ActorTag] = Set.empty,
-                                            override val parent: Option[ActorRef[?]] = None,
-                                            override val system: Option[ActorSystem[?]] = None
-                                           )(using ec: ExecutionContext)
+private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
+	override val id: ActorId,
+  protected var _state: State,
+  protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
+  override val tags: Set[ActorTag] = Set.empty,
+  override val parent: Option[ActorRef[?]] = None,
+  override val system: Option[ActorSystem[?]] = None
+)(using ec: ExecutionContext)
 	extends MutableActor[Msg, State] with Closeable with Pausable with Initializable {
 	import ActorImpl.*
 	import AnyActorRef.*
 	import ActorPath.*
+	import ActorId.*
 
 	protected type MsgEntry = (msg: Msg, rsp: Option[Promise[Msg]])
 	protected type SysEntry = (msg: SystemMsg, rsp: Option[Promise[SystemMsg]])
 
-	protected val children = new ConcurrentHashMap[String, AnyActorRef]()
+	protected val children = new ConcurrentHashMap[ActorId, AnyActorRef]()
 
 	// a mutable queue of messages incoming from other actors and other sources; see the ! operator.
 	private val msgs = new AtomicReference[MQueue[MsgEntry]](emptyQueue)
@@ -131,14 +133,13 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		if (currentBehavior.nonEmpty) behaviorStack.pop()
 		respondDone(p)
 	}
-
+	
 	override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = if (!isClosed) {
 		inline def sendToStream() = CloseableFuture.from(Promise[SystemMsg]().tap { p => systemStream ! (msg, Some(p)) })
 		path match {
-			case Local(id) if id.isEmpty || id == this.id => sendToStream()
-			case Remote("", `id`) => sendToStream()
-			case Remote(sId, `id`) if system.exists(_.id == sId) => sendToStream()
-			case _ if system.nonEmpty => system.get.ask(msg, path)
+			case Local(id) if id.emptyOrSame(this.id)                           => sendToStream()
+			case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => sendToStream()
+			case _ if system.nonEmpty                                           => system.get.ask(msg, path)
 			case _ => Actor.wrongPath(path)
 		}
 	} else ActorIsClosed[SystemMsg]
@@ -146,10 +147,9 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	override def ask(msg: into[Msg], path: ActorPath): CloseableFuture[Msg] = if (!isClosed) {
 		inline def sendToStream() = CloseableFuture.from(Promise[Msg]().tap { p => msgStream ! (msg, Some(p)) })
 		path match {
-			case Local(id) if id.isEmpty || id == this.id        => sendToStream()
-			case Remote("", `id`)                                => sendToStream()
-			case Remote(sId, `id`) if system.exists(_.id == sId) => sendToStream()
-			case _ if system.nonEmpty                            => system.get.typed[Msg] match {
+			case Local(id) if id.emptyOrSame(this.id)                           => sendToStream()
+			case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => sendToStream()
+			case _ if system.nonEmpty                                           => system.get.typed[Msg] match {
 				case Some(typed) => typed.ask(msg, path)
 				case None        => system.get.inquire(msg, path)
 			}
@@ -158,24 +158,21 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	} else ActorIsClosed[Msg]
 
 	override def tell(msg: SystemMsg, path: ActorPath): Unit = if (!isClosed) path match {
-		case Local(id) if id.isEmpty || id == this.id        => systemStream ! (msg, None)
-		case Remote("", `id`)                                => systemStream ! (msg, None)
-		case Remote(sId, `id`) if system.exists(_.id == sId) => systemStream ! (msg, None)
-		case _ if system.nonEmpty                            => system.get.tell(msg, path)
-		case _                                               => Logger.error(s"Actor $id, wrong path for system message $msg: $path")
+		case Local(id) if id.emptyOrSame(this.id)                           => systemStream ! (msg, None)
+		case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => systemStream ! (msg, None)
+		case _ if system.nonEmpty                                           => system.get.tell(msg, path)
+		case _ => Logger.error(s"Actor $id, wrong path for system message $msg: $path")
 	}
 
 	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) {
 		import ActorPath.*
 		path match {
-			case Local(id) if id.isEmpty || id == this.id        => msgStream ! (msg, None)
-			case Remote("", `id`)                                => msgStream ! (msg, None)
-			case Remote(sId, `id`) if system.exists(_.id == sId) => msgStream ! (msg, None)
-			case _ if system.nonEmpty                            =>
-				system.get.typed[Msg] match {
-					case Some(typed) => typed.tell(msg, path)
-					case None        => system.get.inform(msg, path)
-				}
+			case Local(id) if id.emptyOrSame(this.id)                           => msgStream ! (msg, None)
+			case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => msgStream ! (msg, None)
+			case _ if system.nonEmpty                                           => system.get.typed[Msg] match {
+				case Some(typed) => typed.tell(msg, path)
+				case None        => system.get.inform(msg, path)
+			}
 			case _ => Logger.error(s"ActorImpl.tell, wrong path: $path")
 		}
 	}
@@ -209,16 +206,16 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		
 	inline final protected def respondDone(pOpt: Option[Promise[SystemMsg]]): Unit = respond(pOpt, Done)
 	
-	final protected def respondInvalidId(pOpt: Option[Promise[SystemMsg]], id: String): Unit = {
+	final protected def respondInvalidId(pOpt: Option[Promise[SystemMsg]], id: ActorId): Unit = {
 		respond(pOpt, invalidId(id)); if (pOpt.isEmpty) Logger.error(s"Invalid ID: $id.")
 	}
 
-	final protected def respondInvalidState[S](pOpt: Option[Promise[SystemMsg]], id: String, state: Option[S]): Unit = {
+	final protected def respondInvalidState[S](pOpt: Option[Promise[SystemMsg]], id: ActorId, state: Option[S]): Unit = {
 		respond(pOpt, invalidState(id, state)); if (pOpt.isEmpty) Logger.error(s"Invalid state: $id, $state")
 	}
 
-	final protected def respondUnhandledMsg(pOpt: Option[Promise[SystemMsg]], msg: String): Unit = {
-		respond(pOpt, unhandledMsg(msg)); if (pOpt.isEmpty) Logger.error(s"Unhandled msg: $msg")
+	final protected def respondUnhandledMsg(pOpt: Option[Promise[SystemMsg]], error: String): Unit = {
+		respond(pOpt, unhandledMsg(error)); if (pOpt.isEmpty) Logger.error(s"Unhandled msg: $error")
 	}
 
 	final protected def respondActorIsClosed(pOpt: Option[Promise[SystemMsg]]): Unit = {
@@ -260,42 +257,42 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 	private def unwrap(w: WrappedMsg[?], p: Option[Promise[SystemMsg]])(using msgTag: ClassTag[Msg]): Unit =
 		if (w.msgTag != msgTag) respondUnhandledMsg(p, mismatch(id, msgTag, w.msg))
 		else {
-			val reply = p.map { envelopeReply =>
-				Promise[Msg]().tap { regularReply =>
-					envelopeReply.completeWith(regularReply.future.map(SystemMsg.wrap[Msg](_)))
+			val reply = p.map { outerP =>
+				Promise[Msg]().tap { innerP =>
+					outerP.completeWith(innerP.future.map(SystemMsg.wrap[Msg](_)))
 				}
 			}
 			msgStream ! (w.msg.asInstanceOf[Msg], reply)
 		}
 
 	protected def processSysEntry(msg: SysEntry): Unit = msg match {
-		case (Pause, p)              => pause(); respondDone(p)
-		case (Unpause, p)            => unpause(); respondDone(p)
-		case (Close, p)              => if (p.isEmpty) close() else respond(p, shutdown().map(_ => Done))
-		case (SetBehavior(pbehId), p) => setBehavior(pbehId, p)
-		case (UnwindBehavior, p)     => unwindBehavior(p)
-		case (data: Spawn, p)       => spawn(data, p)
-		case (ActorClosed(id), p)    => removeChild(id, p)
-		case (Unregister(id), p)        => removeChild(id, p)
-		case (AddOnBeat(tbehId), p)  => addOnBeat(tbehId, p)
-		case (AddOnInit(behId), p)       => addOnInit(behId, p)
-		case (AddOnPause(behId), p)     => addOnPause(behId, p)
-		case (AddOnUnpause(behId), p)   => addOnUnpause(behId, p)
-		case (AddOnClose(behId), p)     => addOnClose(behId, p)
-		case (RemoveOnBeat(tbehId), p) => removeOnBeat(tbehId); respondDone(p)
-		case (RemoveOnInit(behId), p)   => removeOnInit(behId); respondDone(p)
-		case (RemoveOnPause(behId), p)  => removeOnPause(behId); respondDone(p)
-		case (RemoveOnUnpause(behId), p) => removeOnUnpause(behId); respondDone(p)
-		case (RemoveOnClose(behId), p)  => removeOnClose(behId); respondDone(p)
-		case (ResetOnBeat, p)        => resetOnBeat(); respondDone(p)
-		case (ResetOnInit, p)           => resetOnInit(); respondDone(p)
-		case (ResetOnPause, p)          => resetOnPause(); respondDone(p)
-		case (ResetOnUnpause, p)        => resetOnUnpause(); respondDone(p)
-		case (ResetOnClose, p)          => resetOnClose(); respondDone(p)
+		case (Pause, p)                   => pause(); respondDone(p)
+		case (Unpause, p)                 => unpause(); respondDone(p)
+		case (Close, p)                   => if (p.isEmpty) close() else respond(p, shutdown().map(_ => Done))
+		case (SetBehavior(pbehId), p)     => setBehavior(pbehId, p)
+		case (UnwindBehavior, p)          => unwindBehavior(p)
+		case (data: Spawn, p)             => spawn(data, p)
+		case (ActorClosed(id), p)         => removeChild(id, p)
+		case (Unregister(id), p)          => removeChild(id, p)
+		case (AddOnBeat(tbehId), p)       => addOnBeat(tbehId, p)
+		case (AddOnInit(behId), p)        => addOnInit(behId, p)
+		case (AddOnPause(behId), p)       => addOnPause(behId, p)
+		case (AddOnUnpause(behId), p)     => addOnUnpause(behId, p)
+		case (AddOnClose(behId), p)       => addOnClose(behId, p)
+		case (RemoveOnBeat(tbehId), p)    => removeOnBeat(tbehId); respondDone(p)
+		case (RemoveOnInit(behId), p)     => removeOnInit(behId); respondDone(p)
+		case (RemoveOnPause(behId), p)    => removeOnPause(behId); respondDone(p)
+		case (RemoveOnUnpause(behId), p)  => removeOnUnpause(behId); respondDone(p)
+		case (RemoveOnClose(behId), p)    => removeOnClose(behId); respondDone(p)
+		case (ResetOnBeat, p)             => resetOnBeat(); respondDone(p)
+		case (ResetOnInit, p)             => resetOnInit(); respondDone(p)
+		case (ResetOnPause, p)            => resetOnPause(); respondDone(p)
+		case (ResetOnUnpause, p)          => resetOnUnpause(); respondDone(p)
+		case (ResetOnClose, p)            => resetOnClose(); respondDone(p)
 		case (reg: RegisterAsChild[?], p) => registerAsChild(reg.ref, p)(using reg.msgTag)
-		case (ask: AskForChild[?], p) => askForChild(ask.actorId, p)(using ask.msgTag)
-		case (w: WrappedMsg[?], p)   => unwrap(w, p)
-		case (other, p)              => respondUnhandledMsg(p, other.toString)
+		case (ask: AskForChild[?], p)     => askForChild(ask.actorId, p)(using ask.msgTag)
+		case (w: WrappedMsg[?], p)        => unwrap(w, p)
+		case (other, p)                   => respondUnhandledMsg(p, other.toString)
 	}
 
 	private def addOnBeat(tbehId: String, p: Option[Promise[SystemMsg]]): Unit = {
@@ -343,7 +340,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](override val i
 		)
 	}
 	
-	protected def removeChild(id: String, p: Option[Promise[SystemMsg]] = None): Unit =
+	protected def removeChild(id: ActorId, p: Option[Promise[SystemMsg]] = None): Unit =
 		if (children.containsKey(id)) {
 			children.remove(id)
 			respondDone(p)

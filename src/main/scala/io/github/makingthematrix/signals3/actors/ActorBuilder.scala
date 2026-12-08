@@ -43,7 +43,7 @@ import scala.reflect.ClassTag
   * @tparam State The type of internal state maintained by the actor
   */
 final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
-	                                    val id: String,
+	                                    val id: ActorId,
                                       val state: State,
                                       val pbehId: String = "",
                                       val heartbeat: HeartBeatStrategy = defBeat,
@@ -62,7 +62,7 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 
   // The single point of copying all the fields - every `with*` method goes through it,
   // so no field can be accidentally dropped on the way.
-  private def copy(id: String = id,
+  private def copy(id: ActorId = id,
                    state: State = state,
                    pbehId: String = pbehId,
                    heartbeat: HeartBeatStrategy = heartbeat,
@@ -87,12 +87,12 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
     * @param newId The new id
     * @return A new builder with the new id
     */
-  inline def withId(newId: String): ActorBuilder[Msg, State] = copy(id = newId)
+  inline def withId(newId: ActorId): ActorBuilder[Msg, State] = copy(id = newId)
 
-  inline def withIdIf(p: => Boolean, newId: => String): ActorBuilder[Msg, State] =
+  inline def withIdIf(p: => Boolean, newId: => ActorId): ActorBuilder[Msg, State] =
     if (p) withId(newId) else this
 
-  inline def withIdIf(p: => Boolean, newId: => String, orElse: => String): ActorBuilder[Msg, State] =
+  inline def withIdIf(p: => Boolean, newId: => ActorId, orElse: => ActorId): ActorBuilder[Msg, State] =
     withId(if (p) newId else orElse)
 
   /**
@@ -558,7 +558,7 @@ object ActorBuilder {
     * @return A new ActorBuilder instance
     */
   def apply[Msg : ClassTag, State : ClassTag](id: String, state: State): ActorBuilder[Msg, State] = new ActorBuilder(id = id, state = state)
-  inline def apply[Msg : ClassTag, State : ClassTag](state: State): ActorBuilder[Msg, State] = apply(id = IdGenerator.generate(), state = state)
+  inline def apply[Msg : ClassTag, State : ClassTag](state: State): ActorBuilder[Msg, State] = apply(id = ActorId(), state = state)
   inline def apply[Msg : ClassTag](): ActorBuilder[Msg, Unit] = ActorBuilder[Msg, Unit](state = ())
 
 	def apply[Msg : ClassTag, State : ClassTag](state: State, spawn: SystemMsg.Spawn): ActorBuilder[Msg, State] = {
