@@ -4,7 +4,7 @@ import io.github.makingthematrix.signals3.Behaviors.PF
 import io.github.makingthematrix.signals3.actors.Actor.unhandledMsg
 import io.github.makingthematrix.signals3.actors.ActorPath.Direct
 import io.github.makingthematrix.signals3.actors.SystemMsg.WrappedMsg
-import io.github.makingthematrix.signals3.{Behaviors, CanBeClosed, CanBeInitialized, CanBePaused, CloseableFuture, DispatchQueue, IdGenerator, SourceStream, Stream}
+import io.github.makingthematrix.signals3.{BehId, Behaviors, CanBeClosed, CanBeInitialized, CanBePaused, CloseableFuture, DispatchQueue, SourceStream, Stream}
 
 import scala.Conversion.into
 import scala.annotation.static
@@ -208,24 +208,24 @@ object Actor {
 		* A special type of failure indicating that the actor could not be closed because one of its
 		* `onClose` behaviors threw an exception. The actor stays open and the close can be retried.
 		*/
-	final case class CloseFailedException(actorId: String) extends IllegalStateException(s"Failed to close actor $actorId")
+	final case class CloseFailedException(actorId: ActorId) extends IllegalStateException(s"Failed to close actor $actorId")
 
 	/**
 		* A special type of failure indicating that the actor ID is invalid
 		*/
-	final case class InvalidIdException(actorId: String) extends IllegalArgumentException(s"Invalid id: $actorId")
+	final case class InvalidIdException(id: ActorId | BehId) extends IllegalArgumentException(s"Invalid id: $id")
 	
 	/**
 		* A special type of response, indicating that an invalid actor ID was provided.
 		* @return a failed `CloseableFuture` with an `InvalidIdException`.
 		*/
-	inline def invalidId[Msg](id: String)(using ExecutionContext): CloseableFuture[Msg] =
+	inline def invalidId[Msg](id: ActorId | BehId)(using ExecutionContext): CloseableFuture[Msg] =
 		CloseableFuture.failed(InvalidIdException(id))
 
 	/**
 		* A special type of failure indicating that the actor ID is invalid
 		*/
-	final case class InvalidStateException[State](actorId: String, state: Option[State]) 
+	final case class InvalidStateException[State](actorId: ActorId, state: Option[State]) 
 		extends IllegalStateException(s"Actor $actorId, invalid state: $state")
 
 	/**
@@ -234,8 +234,8 @@ object Actor {
 		*
 		* @return a failed `CloseableFuture` with an `InvalidStateException`.
 		*/
-	inline def invalidState[Msg, State](id: String, state: Option[State])(using ExecutionContext): CloseableFuture[Msg] =
-		CloseableFuture.failed(InvalidStateException(id, state))
+	inline def invalidState[Msg, State](actorId: ActorId, state: Option[State])(using ExecutionContext): CloseableFuture[Msg] =
+		CloseableFuture.failed(InvalidStateException(actorId, state))
 	
 	/**
 		* A special type of failure indicating that an unhandled message was received.

@@ -2,7 +2,7 @@ package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.Behaviors.TF
 import io.github.makingthematrix.signals3.priv.BehaviorRegistry
-import io.github.makingthematrix.signals3.SourceStream
+import io.github.makingthematrix.signals3.{BehId, SourceStream}
 
 import scala.reflect.ClassTag
 
@@ -64,7 +64,7 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* @return The generated id of the registered function - save it to unregister the function
 		*         in [[io.github.makingthematrix.signals3.Behaviors]] manually, if you ever need to.
 		*/
-	inline final def onBeat(f: () => Any): String = registry.add(f)
+	inline final def onBeat(f: () => Any): BehId = registry.add(f)
 
 	/**
 		* Registers a beat behavior: the actor-taking function is adapted (with `this` as the argument)
@@ -76,7 +76,7 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* @return The generated id of the registered function - save it to unregister the function
 		*         in [[io.github.makingthematrix.signals3.Behaviors]] manually, if you ever need to.
 		*/
-	inline final def onBeat(tf: TF[Msg, State]): String = registry.add(tf)
+	inline final def onBeat(tf: TF[Msg, State]): BehId = registry.add(tf)
 	/**
 		* Attaches an already registered beat behavior by its id. The behavior can be shared with
 		* other actors - unregistering it stays in the hands of whoever registered it.
@@ -84,7 +84,7 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* @param id The id of a [[Behaviors]] total behavior.
 		* @return `true` if the id was added; `false` if there is no total behavior registered under it.
 		*/
-	inline final def onBeat(id: String): Boolean = registry.addId(id)
+	inline final def onBeat(id: BehId): Boolean = registry.addId(id)
 
 	/**
 		* Registers a failure behavior which runs if a beat behavior throws an exception.
@@ -94,7 +94,7 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* @return The generated id of the registered function - save it to `Behaviors.unregister` the
 		*         function manually, if you ever need to.
 		*/
-	inline final def onBeatFailed(f: Throwable => Any): String = registry.addFail(f)
+	inline final def onBeatFailed(f: Throwable => Any): BehId = registry.addFail(f)
 
 	/**
 		* Attaches an already registered failure behavior by its id.
@@ -102,7 +102,7 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* @param id The id of a [[Behaviors]] failure behavior.
 		* @return `true` if the id was added; `false` if there is no failure behavior registered under it.
 		*/
-	final def onBeatFailedId(id: String): Boolean = registry.addFailId(id)
+	final def onBeatFailedId(id: BehId): Boolean = registry.addFailId(id)
 
 	/**
 		* Removes all behavior and failure ids from the actor's beat registry: until new ones are added,
@@ -112,7 +112,7 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		*/
 	inline final def resetOnBeat(): Unit = registry.reset()
 	
-	inline final def removeOnBeat(id: String): Unit = registry.remove(id)
+	inline final def removeOnBeat(id: BehId): Unit = registry.remove(id)
 
 	/**
 		* Sets the partial behavior which handles the incoming messages.
@@ -124,7 +124,7 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		*
 		* @param id The id of a behavior registered in [[Behaviors]].
 		*/
-	protected[actors] def setBehavior(id: String): Unit
+	protected[actors] def setBehavior(id: BehId): Unit
 
 	/**
 		* Unwinds the actor's behavior stack: the current behavior is popped and the previously set
@@ -135,5 +135,5 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 
 	/** Looks up a direct child by id and declared protocol. Use the child's `Msg` (the root of
 	  * a hierarchy); a missing id or unequal `ClassTag` gives `None`. */
-	def getChild[M](childId: String)(using msgTag: ClassTag[M]): Option[ActorRef[M]]
+	def getChild[M](childId: ActorId)(using msgTag: ClassTag[M]): Option[ActorRef[M]]
 }

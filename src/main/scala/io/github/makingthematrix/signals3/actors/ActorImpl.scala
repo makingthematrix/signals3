@@ -3,7 +3,7 @@ package io.github.makingthematrix.signals3.actors
 import io.github.makingthematrix.signals3.actors.Actor.*
 import io.github.makingthematrix.signals3.actors.HeartBeatStrategy.*
 import io.github.makingthematrix.signals3.generators.GeneratorStream
-import io.github.makingthematrix.signals3.{Behaviors, Closeable, CloseableFuture, CloseableSourceStream, Initializable, Logger, Pausable, SerialDispatchQueue, SourceStream, Stream}
+import io.github.makingthematrix.signals3.{BehId, Behaviors, Closeable, CloseableFuture, CloseableSourceStream, Initializable, Logger, Pausable, SerialDispatchQueue, SourceStream, Stream}
 import io.github.makingthematrix.signals3.Behaviors.*
 import io.github.makingthematrix.signals3.actors.SystemMsg.{Done, Ref, WrappedMsg}
 
@@ -56,8 +56,8 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	// the id of the actor's behavior - a partial function which tries to process an
 	// incoming message; the functions live in `Behaviors` and are retrieved by the id at the moment
 	// a message is processed; see the processMessages method.
-	private val behaviorStack = mutable.Stack[String]()
-	private final inline def currentBehavior: Option[String] = behaviorStack.headOption
+	private val behaviorStack = mutable.Stack[BehId]()
+	private final inline def currentBehavior: Option[BehId] = behaviorStack.headOption
 
 	// the "beating heart" of the actor; depending on the strategy, accumulated messages are processed at each beat or when the message appears (reactive).
 	private lazy val beat = GeneratorStream.heartbeat(() => interval())
@@ -111,9 +111,9 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		*
 		* @param id The id of a behavior registered in [[Behaviors]].
 		*/
-	override protected[actors] def setBehavior(id: String): Unit = setBehavior(id, None)
+	override protected[actors] def setBehavior(id: BehId): Unit = setBehavior(id, None)
 
-	protected def setBehavior(id: String, p: Option[Promise[SystemMsg]]): Unit =
+	protected def setBehavior(id: BehId, p: Option[Promise[SystemMsg]]): Unit =
 		if (currentBehavior.contains(id)) respondDone(p)
 		else Behaviors.getPBeh[Msg, State](id) match {
 			case Some(_) =>
@@ -206,7 +206,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		
 	inline final protected def respondDone(pOpt: Option[Promise[SystemMsg]]): Unit = respond(pOpt, Done)
 	
-	final protected def respondInvalidId(pOpt: Option[Promise[SystemMsg]], id: ActorId): Unit = {
+	final protected def respondInvalidId(pOpt: Option[Promise[SystemMsg]], id: ActorId | BehId): Unit = {
 		respond(pOpt, invalidId(id)); if (pOpt.isEmpty) Logger.error(s"Invalid ID: $id.")
 	}
 
@@ -236,14 +236,14 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		else respondInvalidId(p, entry.id)
 	}
 
-	private def askForChild(childId: String, p: Option[Promise[SystemMsg]])(using requested: ClassTag[?]): Unit =
+	private def askForChild(childId: ActorId, p: Option[Promise[SystemMsg]])(using requested: ClassTag[?]): Unit =
 		Option(children.get(childId)) match {
 			case None => respondInvalidId(p, childId) // TODO: implement nested search
 			case Some(entry) if entry.msgTag == requested => respond(p, entry.toRef)
 			case Some(entry) => respondUnhandledMsg(p, s"Child '$childId' has message type ${entry.msgTag}; requested $requested")
 		}
 
-	override def getChild[M](childId: String)(using ClassTag[M]): Option[ActorRef[M]] =
+	override def getChild[M](childId: ActorId)(using ClassTag[M]): Option[ActorRef[M]] =
 		Option(children.get(childId)).flatMap(_.as[M])
 
 	// Processes system messages; should NOT be called directly - always from `processMessages`
@@ -295,31 +295,31 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		case (other, p)                   => respondUnhandledMsg(p, other.toString)
 	}
 
-	private def addOnBeat(tbehId: String, p: Option[Promise[SystemMsg]]): Unit = {
+	private def addOnBeat(tbehId: BehId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (isClosed) respondActorIsClosed(p)
 		else if (onBeat(tbehId)) respondDone(p)
 		else respondInvalidId(p, tbehId)
 	}
 
-	private def addOnInit(behId: String, p: Option[Promise[SystemMsg]]): Unit = {
+	private def addOnInit(behId: BehId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (isInitialized) respondActorIsInit(p)
 		else if (onInit(behId)) respondDone(p)
 		else respondInvalidId(p, behId)
 	}
 
-	private def addOnPause(behId: String, p: Option[Promise[SystemMsg]]): Unit = {
+	private def addOnPause(behId: BehId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (isClosed) respondActorIsClosed(p)
 		else if (onPause(behId)) respondDone(p)
 		else respondInvalidId(p, behId)
 	}
 
-	private def addOnUnpause(behId: String, p: Option[Promise[SystemMsg]]): Unit = {
+	private def addOnUnpause(behId: BehId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (isClosed) respondActorIsClosed(p)
 		else if (onUnpause(behId)) respondDone(p)
 		else respondInvalidId(p, behId)
 	}
 
-	private def addOnClose(behId: String, p: Option[Promise[SystemMsg]]): Unit = {
+	private def addOnClose(behId: BehId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (isClosed) respondActorIsClosed(p)
 		else if (onClose(behId)) respondDone(p)
 		else respondInvalidId(p, behId)

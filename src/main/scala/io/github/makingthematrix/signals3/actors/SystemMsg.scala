@@ -1,5 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
+import io.github.makingthematrix.signals3.BehId
+
 import scala.annotation.static
 import scala.concurrent.ExecutionContext
 import scala.reflect.{ClassTag, TypeTest}
@@ -50,31 +52,31 @@ import scala.reflect.{ClassTag, TypeTest}
 	*/
 enum SystemMsg {
 	case Pause, Unpause, Close, Done, InvalidId, InvalidState
-	case SetBehavior(pbehId: String)
+	case SetBehavior(pbehId: BehId)
 	case UnwindBehavior
-	case AddOnBeat(tbehId: String)
-	case AddOnInit(behId: String)
-	case AddOnPause(behId: String)
-	case AddOnUnpause(behId: String)
-	case AddOnClose(behId: String)
-	case RemoveOnBeat(tbehId: String)
-	case RemoveOnInit(behId: String)
-	case RemoveOnPause(behId: String)
-	case RemoveOnUnpause(behId: String)
-	case RemoveOnClose(behId: String)
+	case AddOnBeat(tbehId: BehId)
+	case AddOnInit(behId: BehId)
+	case AddOnPause(behId: BehId)
+	case AddOnUnpause(behId: BehId)
+	case AddOnClose(behId: BehId)
+	case RemoveOnBeat(tbehId: BehId)
+	case RemoveOnInit(behId: BehId)
+	case RemoveOnPause(behId: BehId)
+	case RemoveOnUnpause(behId: BehId)
+	case RemoveOnClose(behId: BehId)
 	case ResetOnBeat
 	case ResetOnInit
 	case ResetOnPause
 	case ResetOnUnpause
 	case ResetOnClose
-	case Spawn(actorId: ActorId = "",
-	           behavior: String = "",
+	case Spawn(actorId: ActorId = ActorId.Empty,
+	           behavior: BehId = BehId.Empty,
 	           heartbeat: Option[HeartBeatStrategy] = None,
-	           onInit: Set[String] = Set.empty,
-	           onBeat: Set[String] = Set.empty,
-	           onPause: Set[String] = Set.empty,
-	           onUnpause: Set[String] = Set.empty,
-	           onClose: Set[String] = Set.empty,
+	           onInit: Set[BehId] = Set.empty,
+	           onBeat: Set[BehId] = Set.empty,
+	           onPause: Set[BehId] = Set.empty,
+	           onUnpause: Set[BehId] = Set.empty,
+	           onClose: Set[BehId] = Set.empty,
 	           useSerialDispatch: Boolean = false,
 	           executionContext: Option[ExecutionContext] = None
 	          )
@@ -82,17 +84,17 @@ enum SystemMsg {
 	case Register[Msg](ref: ActorRef[Msg], tags: Set[ActorTag] = Set.empty, asChild: Boolean = false)(using val msgTag: ClassTag[Msg])
 	case RegisterAsChild[Msg](ref: ActorRef[Msg], tags: Set[ActorTag] = Set.empty)(using val msgTag: ClassTag[Msg])
 	case Unregister(actorId: ActorId)
-	case AskForRef(actorId: ActorId = "", systemId: ActorId = "", tags: Set[ActorTag] = Set.empty)
+	case AskForRef(actorId: ActorId = ActorId.Empty, systemId: ActorId = ActorId.Empty, tags: Set[ActorTag] = Set.empty)
 	case AskForChild[Msg](actorId: ActorId)(using val msgTag: ClassTag[Msg])
-	case AskForRefAsync[Msg](sender: Actor[Msg, ?], actorId: ActorId = "", systemId: ActorId = "", tags: Set[ActorTag] = Set.empty)
+	case AskForRefAsync[Msg](sender: Actor[Msg, ?], actorId: ActorId = ActorId.Empty, systemId: ActorId = ActorId.Empty, tags: Set[ActorTag] = Set.empty)
 	case Ref[Msg](ref: ActorRef[Msg])(using val msgTag: ClassTag[Msg])
 	case Requeue[Msg](actorId: ActorId, msg: Msg, tryNumber: Int = 0)(using val msgTag: ClassTag[Msg])
 	case SysRequeue(actorId: ActorId, msg: SystemMsg, tryNumber: Int = 0)
 	case RegisterSystem[Msg](system: RemoteSystem[Msg], tags: Set[ActorTag] = Set.empty)
 	case SystemClosed(systemId: ActorId)
 	case UnregisterSystem(systemId: ActorId)
-	case AskForSystem(systemId: ActorId = "", tags: Set[ActorTag] = Set.empty)
-	case AskForSystemAsync[Msg](sender: Actor[Msg, ?], systemId: ActorId = "", tags: Set[ActorTag] = Set.empty)
+	case AskForSystem(systemId: ActorId = ActorId.Empty, tags: Set[ActorTag] = Set.empty)
+	case AskForSystemAsync[Msg](sender: Actor[Msg, ?], systemId: ActorId = ActorId.Empty, tags: Set[ActorTag] = Set.empty)
 	case RemoteRef[Msg](ref: RemoteSystem[Msg])
 	/** Carries a regular message through system-message routing without converting it. The receiver
 	  * enqueues the payload only if its declared message tag matches `msgTag` exactly. A successful

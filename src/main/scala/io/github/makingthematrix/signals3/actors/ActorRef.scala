@@ -26,7 +26,7 @@ trait ActorRef[Msg] {
 	
 	val path: ActorPath
 	val isLocal: Boolean
-	val id: String
+	val id: ActorId
 }
 
 /** A registry entry accepts a reference of any message type and stores its declared tag alongside it.
@@ -40,7 +40,7 @@ private[actors] object AnyActorRef {
 	inline def apply[Msg](reg: RegisterAsChild[Msg]): AnyActorRef = (reg.ref, reg.msgTag)
 
 	extension (entry: AnyActorRef) {
-		inline def id: String = entry.ref.id
+		inline def id: ActorId = entry.ref.id
 
 		inline def as[M](using tag: ClassTag[M]): Option[ActorRef[M]] =
 			if (entry.msgTag == tag) Some(entry.ref.asInstanceOf[ActorRef[M]]) else None
@@ -67,7 +67,7 @@ class LocalActorRef[Msg] private[actors] (private val actor: Actor[Msg, ?]) exte
 	
 	override val path: ActorPath = ActorPath.Local(actor.id)
 	override val isLocal: Boolean = true
-	override val id: String = actor.id
+	override val id: ActorId = actor.id
 }
 
 object LocalActorRef {
@@ -83,5 +83,5 @@ class RemoteActorRef[Msg] private[actors](val path: ActorPath.Remote, private va
 	override def ask(msg: into[Msg]): CloseableFuture[Msg] = system.ask(msg, path)
 
 	override val isLocal: Boolean = false
-	override val id: String = path.actorId
+	override val id: ActorId = path.actorId
 }

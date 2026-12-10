@@ -37,7 +37,7 @@ class ActorSystem[Msg : ClassTag] private (
 	private def actorRef(actorId: ActorId): Option[AnyActorRef] = Option(actorRefs.get(actorId)).map(_.entry)
 	private def actorRef(tags: Set[ActorTag]): Option[AnyActorRef] =
 		actorRefs.asScala.values.collectFirst { case (entry, registered) if tags.subsetOf(registered) => entry }
-	private def remoteSystem(sysId: String): Option[RemoteSystem[Msg]] = Option(systems.get(sysId)).map(_._1)
+	private def remoteSystem(sysId: ActorId): Option[RemoteSystem[Msg]] = Option(systems.get(sysId)).map(_._1)
 
 	private def register(system: RemoteSystem[Msg], tags: Set[ActorTag], p: Option[Promise[SystemMsg]]): Unit =
 		if (!systems.containsKey(system.id)) {
@@ -60,13 +60,13 @@ class ActorSystem[Msg : ClassTag] private (
 				respond(p, entry.toRef)
 		}
 
-	private def unregisterSystem(sysId: String, p: Option[Promise[SystemMsg]]): Unit =
+	private def unregisterSystem(sysId: ActorId, p: Option[Promise[SystemMsg]]): Unit =
 		if (systems.containsKey(sysId)) {
       systems.remove(sysId)
       respondDone(p)
     } else respondInvalidId(p, sysId)
 
-	override protected def removeChild(actorId: String, p: Option[Promise[SystemMsg]]): Unit = {
+	override protected def removeChild(actorId: ActorId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (actorRefs.containsKey(actorId)) {
 			actorRefs.remove(actorId)
 			if (children.containsKey(actorId)) super.removeChild(actorId, p) else respondDone(p)
@@ -87,7 +87,7 @@ class ActorSystem[Msg : ClassTag] private (
 				case Some(entry) => respond(p, entry.toRef)
 					case None      => respondInvalidId(p, actorId)
 			}
-		case (AskForRef("", sysId, tags), p) if sysId.emptyOrSame(this.id) && tags.nonEmpty =>
+		case (AskForRef(ActorId.Empty, sysId, tags), p) if sysId.emptyOrSame(this.id) && tags.nonEmpty =>
 			actorRef(tags) match {
 				case Some(entry) => respond(p, entry.toRef)
 				case None        => respondNoRefFoundForTags(p, tags)
@@ -100,14 +100,14 @@ class ActorSystem[Msg : ClassTag] private (
 					case _        => invalidId(actorId) // Handle unexpected responses
 				})
 			}
-		case (AskForSystem(sysId, tags), p) if (sysId == "" && tags.isEmpty) || sysId == id =>
+		case (AskForSystem(sysId, tags), p) if (sysId.isEmpty && tags.isEmpty) || sysId == id =>
 			respond(p, Ref(LocalActorRef(this)))
 		case (AskForSystem(sysId, tags), p) if sysId.nonEmpty =>
 			remoteSystem(sysId) match {
 				case Some(ref) => respond(p, Ref(RemoteActorRef(ActorPath.Remote(sysId, sysId), ref)))
 				case None      => respondInvalidId(p, sysId)
 			}
-		case (AskForSystem("", tags), p) if tags.nonEmpty =>
+		case (AskForSystem(ActorId.Empty, tags), p) if tags.nonEmpty =>
 			systems.asScala.values.collectFirst { case (ref, ts) if tags.subsetOf(ts) => ref } match {
 				case Some(ref) => respond(p, Ref(RemoteActorRef(ActorPath.Remote(ref.id, ref.id), ref)))
 				case None      => respondNoRefFoundForTags(p, tags)
@@ -121,7 +121,7 @@ class ActorSystem[Msg : ClassTag] private (
 					// Don't send InvalidId to sender - just fail the promise consistently
 					respondInvalidId(p, actorId)
 			}
-		case (AskForRefAsync(sender, "", sysId, tags), p) if sysId.emptyOrSame(this.id) && tags.nonEmpty =>
+		case (AskForRefAsync(sender, ActorId.Empty, sysId, tags), p) if sysId.emptyOrSame(this.id) && tags.nonEmpty =>
 			actorRef(tags) match {
 				case Some(entry) => sender ! entry.toRef; respondDone(p)
 				case None        => respondNoRefFoundForTags(p, tags)
@@ -140,7 +140,7 @@ class ActorSystem[Msg : ClassTag] private (
 					case Failure(t)                           => p.foreach(_.failure(t))
 				}
 			}
-		case (AskForSystemAsync(sender, sysId, tags), p) if (sysId == "" && tags.isEmpty) || sysId == id =>
+		case (AskForSystemAsync(sender, sysId, tags), p) if (sysId.isEmpty && tags.isEmpty) || sysId == id =>
 			sender ! Ref(LocalActorRef(this))
 			respondDone(p)
 		case (AskForSystemAsync(sender, sysId, tags), p) if sysId.nonEmpty =>
@@ -150,7 +150,7 @@ class ActorSystem[Msg : ClassTag] private (
 					respondDone(p)
 				case None      => respondInvalidId(p, sysId)
 			}
-		case (AskForSystemAsync(sender, "", tags), p) if tags.nonEmpty =>
+		case (AskForSystemAsync(sender, ActorId.Empty, tags), p) if tags.nonEmpty =>
 			systems.asScala.values.collectFirst { case (ref, ts) if tags.subsetOf(ts) => ref } match {
 				case Some(ref) =>
 					sender ! Ref(RemoteActorRef(ActorPath.Remote(ref.id, ref.id), ref))
@@ -291,8 +291,8 @@ class ActorSystem[Msg : ClassTag] private (
 
 object ActorSystem {
 	def apply[Msg : ClassTag](id: ActorId, heartbeat: HeartBeatStrategy, tags: Set[ActorTag])(using ExecutionContext): ActorSystem[Msg] = {
-		assert(id != "")
-		new ActorSystem[Msg](id, heartbeat, tags + ActorTag.System).tap { _.initialize() }
+		val newId = if (id.nonEmpty) id else ActorId.prefix("system")
+		new ActorSystem[Msg](newId, heartbeat, tags + ActorTag.System).tap { _.initialize() }
 	}
 
 	inline def apply[Msg : ClassTag](id: ActorId, heartbeat: HeartBeatStrategy)(using ExecutionContext): ActorSystem[Msg] =

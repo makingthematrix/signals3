@@ -1,6 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
 import munit.FunSuite
+import ActorId.*
 
 /**
  * Unit tests for [[ActorPath]]: parsing of the string form and the `asString` format.
@@ -12,11 +13,11 @@ class ActorPathSpec extends FunSuite {
   }
 
   test("parsing a local path yields Local") {
-    assertEquals(ActorPath.parse("local://abc"), Some(ActorPath.Local("abc")))
+    assertEquals(ActorPath.parse("local://abc"), Some(ActorPath.Local("abc".act)))
   }
 
   test("parsing a remote path yields Remote") {
-    assertEquals(ActorPath.parse("sys1://actor1"), Some(ActorPath.Remote("sys1", "actor1")))
+    assertEquals(ActorPath.parse("sys1://actor1"), Some(ActorPath.Remote("sys1".act, "actor1".act)))
   }
 
   test("parsing garbage yields None") {
@@ -25,13 +26,13 @@ class ActorPathSpec extends FunSuite {
   }
 
   test("asString formats the system id and the actor id") {
-    assertEquals(ActorPath.Remote("sys1", "a1").asString, "sys1://a1")
-    assertEquals(ActorPath.Local("a1").asString, "://a1")
+    assertEquals(ActorPath.Remote("sys1".act, "a1".act).asString, "sys1://a1")
+    assertEquals(ActorPath.Local("a1".act).asString, "://a1")
     assertEquals(ActorPath.Direct.asString, "://")
   }
 
   test("Remote paths round-trip through asString and parse") {
-    val path = ActorPath.Remote("sys1", "a1")
+    val path = ActorPath.Remote("sys1".act, "a1".act)
     assertEquals(ActorPath.parse(path.asString), Some(path))
   }
 }

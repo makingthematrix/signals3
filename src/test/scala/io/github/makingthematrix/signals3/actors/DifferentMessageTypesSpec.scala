@@ -8,6 +8,7 @@ import munit.FunSuite
 import scala.concurrent.{ExecutionContext, Promise}
 import scala.concurrent.duration.*
 import scala.reflect.classTag
+import ActorId.*
 
 class DifferentMessageTypesSpec extends FunSuite {
 	import AnyActorRef.*
@@ -16,8 +17,8 @@ class DifferentMessageTypesSpec extends FunSuite {
 	private given FiniteDuration = 5.seconds
 
 	private enum ParentMsg {
-		case SendTo(id: String)
-		case FindPeer(id: String)
+		case SendTo(id: ActorId)
+		case FindPeer(id: ActorId)
 		case Found, Missing
 	}
 	private sealed trait ChildMsg
@@ -29,7 +30,7 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("an erased registry entry preserves the reference and its declared tag in a Ref reply") {
-		val actor = Utils.create[CharSequence]("dmt-entry") { case (msg, _) => Some(msg) }
+		val actor = Utils.create[CharSequence]("dmt-entry".act) { case (msg, _) => Some(msg) }
 		val ref = LocalActorRef(actor)
 		val entry = AnyActorRef(ref)
 		assertEquals(entry.id, actor.id)
@@ -43,8 +44,8 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("a parent can register a child of another message type") {
-		val parent = Utils.create[ParentMsg]("parent") { case (msg, _) => Some(msg) }
-		val child  = Utils.create[ChildMsg]("child") { case (msg, _) => Some(msg) }
+		val parent = Utils.create[ParentMsg]("parent".act) { case (msg, _) => Some(msg) }
+		val child  = Utils.create[ChildMsg]("child".act) { case (msg, _) => Some(msg) }
 
 		val reg = SystemMsg.registerAsChild[ChildMsg](child)
 		resultCF(parent ? reg) match {
@@ -52,9 +53,9 @@ class DifferentMessageTypesSpec extends FunSuite {
 			case other => fail(s"Expected a ref, got $other")
 		}
 		assert(Utils.getChild[ParentMsg, ChildMsg](parent, child.id) == reg.ref)
-		expectFailureCF(parent ? SystemMsg.askForChild[ChildMsg]("missing"), Actor.InvalidIdException("missing"))
+		expectFailureCF(parent ? SystemMsg.askForChild[ChildMsg]("missing".act), Actor.InvalidIdException("missing".act))
 		val mismatch = intercept[Actor.UnhandledMsgException] { resultCF(parent ? SystemMsg.askForChild[Note](child.id)) }
-		assert(mismatch.msg.contains(child.id))
+		assert(mismatch.msg.contains(child.id.str))
 		assert(mismatch.msg.contains(classTag[ChildMsg].toString))
 		assert(mismatch.msg.contains(classTag[Note].toString))
 		parent.close()
@@ -65,14 +66,14 @@ class DifferentMessageTypesSpec extends FunSuite {
 		import ParentMsg.*
 		val received = Signal("")
 
-		val parent = Utils.create[ParentMsg]("parent") {
+		val parent = Utils.create[ParentMsg]("parent".act) {
 			case (SendTo(id), actor) =>
 				actor.getChild[ChildMsg](id) match {
 					case Some(ref) => ref ! Note("from parent"); Some(Found)
 					case None      => Some(Missing)
 				}
 		}
-		val child = Utils.create[ChildMsg]("child") { case (n@Note(text), _) => received ! text; Some(n) }
+		val child = Utils.create[ChildMsg]("child".act) { case (n@Note(text), _) => received ! text; Some(n) }
 		val reg = SystemMsg.registerAsChild[ChildMsg](child)
 		val ref = resultCF(parent ? reg) match {
 			case r: Ref[?] =>
@@ -83,7 +84,7 @@ class DifferentMessageTypesSpec extends FunSuite {
 
 		expectSuccessCF(ref ? Note("direct"), Note("direct"))
 		expectFailureCF(parent ? reg, Actor.InvalidIdException(child.id))
-		expectSuccessCF(parent ? SendTo("unknown"), Missing)
+		expectSuccessCF(parent ? SendTo("unknown".act), Missing)
 		expectSuccessCF(parent ? SendTo(child.id), Found)
 		assert(waitFor(received, "from parent"))
 
@@ -94,12 +95,12 @@ class DifferentMessageTypesSpec extends FunSuite {
 
 	test("a spawned child is found under the parent's message type") {
 		import ParentMsg.*
-		val parent = Utils.create[ParentMsg]("dmt-spawner") {
+		val parent = Utils.create[ParentMsg]("dmt-spawner".act) {
 			case (FindPeer(id), actor) =>
 				if (actor.getChild[ParentMsg](id).isDefined) Some(Found) else Some(Missing)
 		}
 
-		val id = "dmt-spawned"
+		val id = "dmt-spawned".act
 		resultCF(parent ? Spawn(actorId = id)) match {
 			case r: Ref[?] => assert(r.as[ParentMsg].exists(_.id == id))
 			case other => fail(s"Expected Ref, got $other")
@@ -109,9 +110,9 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("system registration and discovery preserve the registered protocol and discovery tags") {
-		val sys = Utils.newSystem[String]("dmt-discovery")
+		val sys = Utils.newSystem[String]("dmt-discovery".act)
 		val received = Signal("")
-		val actor = Utils.create[ChildMsg]("dmt-logger") { case (n @ Note(text), _) => received ! text; Some(n) }
+		val actor = Utils.create[ChildMsg]("dmt-logger".act) { case (n @ Note(text), _) => received ! text; Some(n) }
 		val reg = SystemMsg.register(actor, Set(ActorTag.Log))
 		val registered = refReply(resultCF(sys ? reg))
 		assert(registered.as[ChildMsg].contains(reg.ref))
@@ -144,9 +145,9 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("local routing rejects unequal declared tags even when the actor accepts Any") {
-		val sys = Utils.newSystem[String]("dmt-routing")
+		val sys = Utils.newSystem[String]("dmt-routing".act)
 		val deliveries = Signal(0)
-		val actor = Utils.create[Any]("dmt-any") { case (msg, _) => deliveries.mutate(_ + 1); Some(msg) }
+		val actor = Utils.create[Any]("dmt-any".act) { case (msg, _) => deliveries.mutate(_ + 1); Some(msg) }
 		val reply = refReply(resultCF(sys ? SystemMsg.registerAsChild(actor)))
 		val path = ActorPath.Local(actor.id)
 		val logger = new Utils.CapturingLogger
@@ -155,7 +156,7 @@ class DifferentMessageTypesSpec extends FunSuite {
 		Logger.reset()
 		assertEquals(logger.errorsMentioning(actor.id), 1)
 		val expected = Actor.UnhandledMsgException(mismatch(actor.id, classTag[Any], "wrong"))
-		Seq(path, ActorPath.Remote("", actor.id), ActorPath.Remote(sys.id, actor.id)).foreach { local =>
+		Seq(path, ActorPath.Remote(ActorId.Empty, actor.id), ActorPath.Remote(sys.id, actor.id)).foreach { local =>
 			expectFailureCF(sys.ask("wrong", local), expected)
 		}
 		// System messages are not subject to the regular protocol check.
@@ -168,18 +169,18 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("Requeue uses the sender's declared protocol and acknowledges forwarding") {
-		val sys = Utils.newSystem[String]("dmt-requeue")
+		val sys = Utils.newSystem[String]("dmt-requeue".act)
 		val received = Signal("")
-		val actor = Utils.create[ChildMsg]("dmt-notes") { case (n @ Note(text), _) => received ! text; Some(n) }
+		val actor = Utils.create[ChildMsg]("dmt-notes".act) { case (n @ Note(text), _) => received ! text; Some(n) }
 		refReply(resultCF(sys ? SystemMsg.registerAsChild(actor)))
 		val note = Note("requeued")
 		expectFailureCF(sys ? Requeue(actor.id, note), Actor.UnhandledMsgException(mismatch(actor.id, classTag[ChildMsg], note)))
 		expectSuccessCF(sys ? Requeue[ChildMsg](actor.id, note), Done)
 		assert(waitFor(received, note.text))
-		expectFailureCF(sys ? Requeue[ChildMsg]("dmt-absent", note), Actor.InvalidIdException("dmt-absent"))
+		expectFailureCF(sys ? Requeue[ChildMsg]("dmt-absent".act, note), Actor.InvalidIdException(ActorId("dmt-absent")))
 
 		val gotEnum = Signal(false)
-		val peer = Utils.create[ParentMsg]("dmt-enum") { case (msg, _) => gotEnum ! (msg == ParentMsg.Found); Some(msg) }
+		val peer = Utils.create[ParentMsg]("dmt-enum".act) { case (msg, _) => gotEnum ! (msg == ParentMsg.Found); Some(msg) }
 		refReply(resultCF(sys ? SystemMsg.registerAsChild(peer)))
 		expectSuccessCF(sys ? Requeue(peer.id, ParentMsg.Found), Done)
 		assert(waitFor(gotEnum, true))
@@ -187,9 +188,9 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("wrapped messages are checked at the receiver and replies carry its declared protocol") {
-		val (local, remote) = Utils.crossRegistered("dmt-wrap-source", "dmt-wrap-destination")
+		val (local, remote) = Utils.crossRegistered("dmt-wrap-source".act, "dmt-wrap-destination".act)
 		val seen = Signal(Vector.empty[String])
-		val receiver = Utils.create[ChildMsg]("dmt-wrap-notes") { case (Note(text), _) =>
+		val receiver = Utils.create[ChildMsg]("dmt-wrap-notes".act) { case (Note(text), _) =>
 			seen.mutate(_ :+ text)
 			Some(Note(s"reply: $text"))
 		}
@@ -215,7 +216,7 @@ class DifferentMessageTypesSpec extends FunSuite {
 	test("wrapped asks wait in a paused actor's regular queue and propagate failures") {
 		val seen = Signal(0)
 		val error = new IllegalArgumentException("dmt-wrap-failure")
-		val receiver = ActorBuilder[ChildMsg]().withId("dmt-wrap-paused").withSerialDispatch().setBehaviorPF {
+		val receiver = ActorBuilder[ChildMsg]().withId("dmt-wrap-paused".act).withSerialDispatch().setBehaviorPF {
 			case (Note("fail"), _) => throw error
 			case (n, _) => seen.mutate(_ + 1); Some(n)
 		}.build()
@@ -234,12 +235,12 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("a wrapped ask to a missing actor never falls back to the system's behavior") {
-		val sys = Utils.newSystem[String]("dmt-wrap-self")
+		val sys = Utils.newSystem[String]("dmt-wrap-self".act)
 		val behavior = Behaviors.registerPF[String, Unit] { case (s, _) => Some(s"system: $s") }
 		expectSuccessCF(sys ? SystemMsg.SetBehavior(behavior), Done)
 		val message = WrappedMsg("hello")
-		val missing = "dmt-wrap-unknown"
-		for (path <- Seq(ActorPath.Local(missing), ActorPath.Remote("", missing), ActorPath.Remote(sys.id, missing))) {
+		val missing = "dmt-wrap-unknown".act
+		for (path <- Seq(ActorPath.Local(missing), ActorPath.Remote(ActorId.Empty, missing), ActorPath.Remote(sys.id, missing))) {
 			expectFailureCF(sys.ask(message, path), Actor.InvalidIdException(missing))
 		}
 		expectSuccessCF(sys.ask(message, ActorPath.Local(sys.id)), WrappedMsg("system: hello"))
@@ -248,9 +249,9 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("a wrapped tell is retried when the target registers after the send") {
-		val sys = Utils.newSystem[String]("dmt-wrap-requeue")
+		val sys = Utils.newSystem[String]("dmt-wrap-requeue".act)
 		val seen = Signal("")
-		val receiver = Utils.create[ChildMsg]("dmt-wrap-late") { case (Note(text), _) => seen ! text; None }
+		val receiver = Utils.create[ChildMsg]("dmt-wrap-late".act) { case (Note(text), _) => seen ! text; None }
 		sys.tell(WrappedMsg[ChildMsg](Note("late")), ActorPath.Local(receiver.id))
 		refReply(resultCF(sys ? SystemMsg.registerAsChild(receiver)))
 		assert(waitFor(seen, "late"))
@@ -258,15 +259,15 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	// A query submitted after build/close observes the preceding lifecycle notification in FIFO order.
-	private def serialSystem(id: String): ActorSystem[String] = {
+	private def serialSystem(id: ActorId): ActorSystem[String] = {
 		given ExecutionContext = DispatchQueue(DispatchQueue.Serial, defaultContext)
 		Utils.newSystem[String](id)
 	}
 
 	test("a differently typed actor registers by tag and notifies both owners on close") {
-		val sys = serialSystem("dmt-owners")
+		val sys = serialSystem("dmt-owners".act)
 		val parent = ActorBuilder[String]().withSerialDispatch().build()
-		val builder = ActorBuilder[ChildMsg]().withId("dmt-owned").withParent(parent).withSystem(sys).addTag(ActorTag.Log)
+		val builder = ActorBuilder[ChildMsg]().withId("dmt-owned".act).withParent(parent).withSystem(sys).addTag(ActorTag.Log)
 			.setBehaviorPF { case (n, _) => Some(n) }
 		val child = builder.build()
 		val found = refReply(resultCF(sys ? AskForRef(tags = Set(ActorTag.Log))))
@@ -284,9 +285,9 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("spawn inherits the parent's protocol in a differently typed system") {
-		val sys = serialSystem("dmt-spawn-owner")
+		val sys = serialSystem("dmt-spawn-owner".act)
 		val parent = ActorBuilder[ChildMsg]().withSystem(sys).setBehaviorPF { case (n, _) => Some(n) }.build()
-		val id = "dmt-inherited"
+		val id = "dmt-inherited".act
 		assert(refReply(resultCF(parent ? Spawn(actorId = id))).as[ChildMsg].nonEmpty)
 		val entry = refReply(resultCF(sys ? AskForRef(id)))
 		assert(entry.as[String].isEmpty)
@@ -297,8 +298,8 @@ class DifferentMessageTypesSpec extends FunSuite {
 
 	test("a behavior routes true/false tells and asks through a differently typed system") {
 		for (remote <- List(false, true)) {
-			val sys = serialSystem("dmt-route-source")
-			val owner = if (remote) serialSystem("dmt-route-dest") else sys
+			val sys = serialSystem("dmt-route-source".act)
+			val owner = if (remote) serialSystem("dmt-route-dest".act) else sys
 			if (remote) expectSuccessCF(sys ? SystemMsg.RegisterSystem(owner.toRemote), Done)
 			val told = Signal(false)
 			val receiver = ActorBuilder[ChildMsg]().withSystem(owner).setBehaviorPF {
@@ -326,9 +327,9 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("a path ask rejects an unwrapped reply or a reply tagged with a narrower protocol") {
-		val sys = serialSystem("dmt-reply-tags")
+		val sys = serialSystem("dmt-reply-tags".act)
 		val wrongTag = WrappedMsg[Note](Note("reply"))
-		val peer = new ActorImpl[ChildMsg, Unit]("dmt-bad-replies", (), system = Some(sys)) {
+		val peer = new ActorImpl[ChildMsg, Unit]("dmt-bad-replies".act, (), system = Some(sys)) {
 			override protected def processSysEntry(entry: SysEntry): Unit = entry match {
 				case (w: WrappedMsg[?], p) => respond(p, if (w.msg == Note("bare")) Done else wrongTag)
 				case _ => super.processSysEntry(entry)
@@ -346,17 +347,16 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("ordinary actors address themselves with Local(empty) and forward other system messages by path") {
-		val isolated = Utils.create[String]("dmt-isolated") { case (s, _) => Some(s) }
-		val direct = ActorPath.Local("")
-		assertEquals(direct, ActorPath.Direct)
+		val isolated = Utils.create[String]("dmt-isolated".act) { case (s, _) => Some(s) }
+		val direct = ActorPath.Direct
 		isolated.tell(SystemMsg.Pause, direct)
 		assert(waitFor(isolated.isPausedSignal, true))
 		expectSuccessCF(isolated.ask(SystemMsg.Unpause, direct), Done)
-		val path = ActorPath.Local("dmt-path-target")
+		val path = ActorPath.Local("dmt-path-target".act)
 		expectFailureCF(isolated.ask(SystemMsg.Pause, path), Actor.WrongPathException(path))
 		isolated.close()
 
-		val sys = serialSystem("dmt-path-owner")
+		val sys = serialSystem("dmt-path-owner".act)
 		val target = ActorBuilder[ChildMsg]().withId(path.actorId).withSystem(sys).build()
 		assert(refReply(resultCF(sys ? AskForRef(target.id))).as[ChildMsg].nonEmpty)
 		val sender = ActorBuilder[ChildMsg]().withSystem(sys).build()
@@ -368,8 +368,8 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("an Int system routes by its declared primitive tag") {
-		val sys = Utils.newSystem[Int]("dmt-primitive")
-		val actor = Utils.create[Int]("dmt-increment") { case (n, _) => Some(n + 1) }
+		val sys = Utils.newSystem[Int]("dmt-primitive".act)
+		val actor = Utils.create[Int]("dmt-increment".act) { case (n, _) => Some(n + 1) }
 		refReply(resultCF(sys ? SystemMsg.registerAsChild(actor)))
 		expectSuccessCF(sys.ask(41, ActorPath.Local(actor.id)), 42)
 		sys.close()

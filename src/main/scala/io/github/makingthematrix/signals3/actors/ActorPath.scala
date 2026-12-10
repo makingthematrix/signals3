@@ -1,6 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
 import scala.annotation.static
+import ActorId.*
 
 sealed trait ActorPath {
 	val actorId: ActorId
@@ -15,18 +16,18 @@ object ActorPath {
 
 	// Local actor within the same actor system
 	final case class Local(actorId: ActorId) extends ActorPath {
-		val systemId: ActorId = ""
+		val systemId: ActorId = ActorId.Empty
 	}
 
 	// Remote actor in a different JVM/process
 	final case class Remote(systemId: ActorId, actorId: ActorId) extends ActorPath
 
-	val Direct: Local = Local("")
+	val Direct: Local = Local(ActorId.Empty)
 	
 	def parse(path: String): Option[ActorPath] = path match {
-		case ""                        => Some(Direct)
-		case LocalPattern(actorId)     => Some(Local(actorId))
-		case RemotePattern(system, id) => Some(Remote(system, id))
+		case ""                            => Some(Direct)
+		case LocalPattern(actorId)         => Some(Local(actorId.act))
+		case RemotePattern(sysId, actorId) => Some(Remote(sysId.act, actorId.act))
 		case _ => None
 	}
 }

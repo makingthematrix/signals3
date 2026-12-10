@@ -3,8 +3,9 @@ package io.github.makingthematrix.signals3.actors
 import Actor.InvalidIdException
 import io.github.makingthematrix.signals3.Behaviors.PF
 import SystemMsg.*
-import io.github.makingthematrix.signals3.{Behaviors, Closeable, Logger, Pausable, Signal}
+import io.github.makingthematrix.signals3.{BehId, Behaviors, Closeable, Logger, Pausable, Signal, SourceSignal}
 import io.github.makingthematrix.signals3.Utils.*
+import ActorId.*
 
 import scala.concurrent.{ExecutionContext, TimeoutException}
 import scala.reflect.ClassTag
@@ -41,13 +42,16 @@ object Utils {
 		override def error(msg: String, throwable: Throwable): Unit = add("ERROR", s"$msg: ${throwable.getMessage}")
 
 		def all: List[String] = msgs.synchronized { msgs.toList }
-		def errorsMentioning(id: String): Int = all.count(m => m.startsWith("ERROR") && m.contains(id))
+		def errorsMentioning(id: ActorId | BehId): Int = all.count(m => m.startsWith("ERROR") && m.contains(id match {
+		  case actorId: ActorId => actorId.str
+			case behId: BehId => behId.str
+		}))
 	}
 
 	/** An actor that captures the Ref delivered by AskForRefAsync in a system message. */
 	class CapturingActor[Msg : ClassTag](sys: ActorSystem[Msg])(using ExecutionContext)
-		extends ActorImpl[Msg, Int]("capturing", 0, Actor.defBeat, Set.empty, None, Some(sys)){
-		val received = Signal[Ref[?]]()
+		extends ActorImpl[Msg, Int]("capturing".act, 0, Actor.defBeat, Set.empty, None, Some(sys)){
+		val received: SourceSignal[Ref[?]] = Signal[Ref[?]]()
 		def receivedRef: Option[ActorRef[Msg]] = received.currentValue.map(checkedRef[Msg])
 		@volatile var receivedCount: Int = 0
 
@@ -72,7 +76,7 @@ object Utils {
 			.setBehaviorPF(pf)
 			.build()
 
-	def create[Msg : ClassTag](id: String)(pf: PF[Msg, Unit])(using ExecutionContext): Actor[Msg, Unit] & Closeable & Pausable =
+	def create[Msg : ClassTag](id: ActorId)(pf: PF[Msg, Unit])(using ExecutionContext): Actor[Msg, Unit] & Closeable & Pausable =
 		ActorBuilder[Msg]()
 			.withId(id)
 			.setBehaviorPF(pf)
@@ -83,7 +87,7 @@ object Utils {
 			.setBehaviorPF(pf)
 			.build()
 
-	def create[Msg : ClassTag, State : ClassTag](id: String, state: State, pf: PF[Msg, State])(using ExecutionContext): Actor[Msg, State] & Closeable & Pausable =
+	def create[Msg : ClassTag, State : ClassTag](id: ActorId, state: State, pf: PF[Msg, State])(using ExecutionContext): Actor[Msg, State] & Closeable & Pausable =
 		ActorBuilder[Msg, State](state)
 			.withId(id)
 			.setBehaviorPF(pf)
@@ -131,7 +135,7 @@ object Utils {
 		* @return The registered child.
 		*/
 	def sysChild[Msg : ClassTag, State: ClassTag](sys: ActorSystem[Msg],
-	                                              id: String,
+	                                              id: ActorId,
 	                                              state: State,
 	                                              pf: PF[Msg, State] = defPF[Msg, State],
 	                                              tags: Set[ActorTag] = Set.empty)
@@ -145,9 +149,9 @@ object Utils {
 	}
 
 	def sysChild2[Msg: ClassTag, State: ClassTag](sys: ActorSystem[Msg],
-	                                             id: String,
+	                                             id: ActorId,
 	                                             state: State,
-	                                             pbehId: String = "",
+	                                             pbehId: BehId = BehId.Empty,
 	                                             tags: Set[ActorTag] = Set.empty)
 	                                            (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
 		val actor = ActorBuilder[Msg, State](state).withId(id).setBehaviorIf(pbehId.nonEmpty, pbehId).withSystem(sys).build()
@@ -162,7 +166,7 @@ object Utils {
 		r.as[M].getOrElse(fail(s"Actor '${r.ref.id}' has protocol ${r.msgTag}; expected $tag"))
 
 	/** Asks the parent for a direct child and requires its declared protocol to be `M`. */
-	def getChild[Msg, M: ClassTag](actor: Actor[Msg, ?], childId: String)(using FiniteDuration): ActorRef[M] =
+	def getChild[Msg, M: ClassTag](actor: Actor[Msg, ?], childId: ActorId)(using FiniteDuration): ActorRef[M] =
 		tryResultCF(actor ? SystemMsg.askForChild[M](childId)) match {
 			case Success(ref: Ref[?]) => checkedRef[M](ref)
 			case Success(other) => fail(s"Expecting a child (haha) but got $other")
@@ -170,19 +174,19 @@ object Utils {
 		}
 
 	/** Builds an actor with named behaviors; the last behavior in the list becomes the current behavior - the rest are reachable only by their ids. */
-	def createWithBehaviors[Msg : ClassTag](behaviors: (String, PF[Msg, Unit])*)
+	def createWithBehaviors[Msg : ClassTag](behaviors: (BehId, PF[Msg, Unit])*)
 	                            (using ExecutionContext): Actor[Msg, Unit] & Closeable & Pausable = {
 		behaviors.foreach(beh => assert(Behaviors.registerPBeh(beh)))
 		ActorBuilder[Msg]().setBehavior(behaviors.last._1).build()
 	}
 
-	def createWithBehaviors[Msg : ClassTag](sys: ActorSystem[Msg], id: String, behaviors: (String, PF[Msg, Int])*)
+	def createWithBehaviors[Msg : ClassTag](sys: ActorSystem[Msg], id: ActorId, behaviors: (BehId, PF[Msg, Int])*)
 	                                       (using ExecutionContext): Actor[Msg, Int] & Closeable = {
 		behaviors.foreach(beh => assert(Behaviors.registerPBeh(beh)))
 		sysChild2(sys, id, 0, behaviors.last._1)
 	}
 
-	def newSystem[Msg : ClassTag](id: String)(using ExecutionContext): ActorSystem[Msg] & Closeable & Pausable =
+	def newSystem[Msg : ClassTag](id: ActorId)(using ExecutionContext): ActorSystem[Msg] & Closeable & Pausable =
 			ActorSystem[Msg](id, Actor.defBeat)
 		
 	def close(actorRef: ActorRef[?]): Unit =
@@ -192,19 +196,19 @@ object Utils {
 			case Failure(ex) => fail(ex.getMessage)
 		}
 
-	def newActor[Msg : ClassTag, State : ClassTag](sys: ActorSystem[Msg], id: String, defState: State, pf: PF[Msg, State])
+	def newActor[Msg : ClassTag, State : ClassTag](sys: ActorSystem[Msg], id: ActorId, defState: State, pf: PF[Msg, State])
 	                                              (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable =
 		sysChild(sys, id, defState, pf)
 
-	def newActor(sys: ActorSystem[String], id: String, pf: PF[String, Int])
+	def newActor(sys: ActorSystem[String], id: ActorId, pf: PF[String, Int])
 	            (using ExecutionContext): Actor[String, Int] & Closeable & Pausable =
 		sysChild(sys, id, 0, pf)
 
-	def newActor(sys: ActorSystem[String], id: String)
+	def newActor(sys: ActorSystem[String], id: ActorId)
 	            (using ExecutionContext): Actor[String, Int] & Closeable & Pausable =
 		sysChild(sys, id, 0)
 	
-	def awaitRef[Msg: ClassTag](sys: ActorSystem[Msg], id: String)(using timeout: FiniteDuration = 5.seconds): ActorRef[Msg] = {
+	def awaitRef[Msg: ClassTag](sys: ActorSystem[Msg], id: ActorId)(using timeout: FiniteDuration = 5.seconds): ActorRef[Msg] = {
 		val start = System.currentTimeMillis()
 		while (System.currentTimeMillis() - start < timeout.toMillis) {
 			try {
@@ -220,7 +224,7 @@ object Utils {
 		fail(s"Actor '$id' was not registered within ${timeout.toSeconds} seconds")
 	}
 
-	def awaitInvalid[Msg](sys: ActorSystem[String], id: String): Unit = {
+	def awaitInvalid[Msg](sys: ActorSystem[String], id: ActorId): Unit = {
 		val start = System.currentTimeMillis()
 		while (System.currentTimeMillis() - start < 5000) {
 			try {
@@ -236,7 +240,7 @@ object Utils {
 		fail(s"Actor '$id' was still registered after 5 seconds")
 	}
 	/** Two cross-registered systems: each one holds the other in its `systems` map. */
-	def crossRegistered(systemAId: String = "A", systemBId: String = "B")(using ExecutionContext):
+	def crossRegistered(systemAId: ActorId, systemBId: ActorId)(using ExecutionContext):
 	(ActorSystem[String] & Closeable & Pausable, ActorSystem[String] & Closeable & Pausable) = {
 		val a = newSystem[String](systemAId)
 		val b = newSystem[String](systemBId)
@@ -246,7 +250,7 @@ object Utils {
 	}
 
 	/** Looks up an actor on a peer system and returns the (remote) ref. */
-	def remoteRef(sys: ActorSystem[String], actorId: String, systemId: String): ActorRef[String] =
+	def remoteRef(sys: ActorSystem[String], actorId: ActorId, systemId: ActorId): ActorRef[String] =
 		tryResultCF(sys ? AskForRef(actorId, systemId)) match {
 			case Success(r: Ref[?]) => checkedRef[String](r)
 			case other             => fail(s"Unexpected AskForRef response: $other")
@@ -263,7 +267,7 @@ object Utils {
 		}
 
 	/** An actor built without a system and registered manually with the given tags. */
-	def newTaggedActor(sys: ActorSystem[String], id: String, tags: ActorTag*)
+	def newTaggedActor(sys: ActorSystem[String], id: ActorId, tags: ActorTag*)
 	                  (using ExecutionContext): Actor[String, Int] & Closeable & Pausable = {
 		val pbehId = Behaviors.registerPF[String, Int] { case (msg, _) => Some(s"$id: $msg") }
 		val a = ActorBuilder[String, Int](0)

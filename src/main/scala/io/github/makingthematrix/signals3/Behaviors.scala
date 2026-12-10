@@ -75,17 +75,17 @@ object Behaviors {
 		* defaults to `"fail"` but can be customized (e.g. `"onCloseFailed"` for the failure handlers
 		* of the `onClose` lifecycle event).
 		*/
-	inline def registerFailCase(f: Throwable => Any, prefix: String = "fail"): BehId =
+	def registerFailCase(f: Throwable => Any, prefix: String = "fail"): BehId =
 		BehId.prefix(prefix).tap { id => registerFail(id -> f) }
 	
-	inline def getBeh(id: BehId): Option[Beh] = Option(behs.get(id)).map(f => id -> f)
-	inline def getFail(id: BehId): Option[Fail] = Option(fails.get(id)).map(f => id -> f)
+	def getBeh(id: BehId): Option[Beh] = Option(behs.get(id)).map(f => id -> f)
+	def getFail(id: BehId): Option[Fail] = Option(fails.get(id)).map(f => id -> f)
 
 	object Beh {
 		inline def unapply(id: BehId): Option[Beh] = getBeh(id)
 
 		def register(behId: BehId, f: () => Any): Option[Beh] =
-			if (behId.nonEmpty) {
+			if (!behId.isEmpty) {
 				if (registerBeh(behId -> f)) Some(behId -> f)
 				else {
 					Logger.warn(s"Beh.register, Behavior with id $behId is already registered")
@@ -93,7 +93,7 @@ object Behaviors {
 				}
 			} else Some(registerF(f) -> f)
 
-		inline def register(f: () => Any): Beh = register("", f).get
+		inline def register(f: () => Any): Beh = register(BehId.Empty, f).get
 
 		inline def unregister(id: BehId): Boolean = behs.remove(id) != null
 	}
@@ -102,7 +102,7 @@ object Behaviors {
 		inline def unapply(id: BehId): Option[Fail] = getFail(id)
 
 		def register(failId: BehId, t: Throwable => Any): Option[Fail] =
-			if (failId.nonEmpty) {
+			if (!failId.isEmpty) {
 				if (registerFail(failId -> t)) Some(failId -> t)
 				else {
 					Logger.warn(s"Fail.register, Fail with id $failId is already registered")
@@ -110,7 +110,7 @@ object Behaviors {
 				}
 			} else Some(registerFailCase(t) -> t)
 
-		inline def register(t: Throwable => Any): Fail = register("", t).get
+		inline def register(t: Throwable => Any): Fail = register(BehId.Empty, t).get
 
 		inline def unregister(id: BehId): Boolean = fails.remove(id) != null
 	}
@@ -227,7 +227,7 @@ object Behaviors {
 		inline def or[Msg : ClassTag, State : ClassTag](newPBehId: BehId, pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*): Option[PBeh[Msg, State]] =
 			register(newPBehId, (pbeh1 :: pbehs.toList).map(_.pf).reduce(_ orElse _))
 
-		inline def or[Msg : ClassTag, State : ClassTag](pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*): PBeh[Msg, State] = or("", pbeh1, pbehs*).get
+		inline def or[Msg : ClassTag, State : ClassTag](pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*): PBeh[Msg, State] = or(BehId.Empty, pbeh1, pbehs*).get
 
 		def orElseId[Msg : ClassTag, State : ClassTag](newPBehId: BehId, pbehId1: BehId, pbehIds: BehId*): Option[PBeh[Msg, State]] = {
 			val validPBehs = getValidPBehs[Msg, State](pbehId1, pbehIds*)
@@ -246,7 +246,8 @@ object Behaviors {
 			register(newPBehId, newPf)
 		}
 
-		inline def and[Msg : ClassTag, State : ClassTag](pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*): PBeh[Msg, State] = and("", pbeh1, pbehs*).get
+		inline def and[Msg : ClassTag, State : ClassTag](pbeh1: PBeh[Msg, State], pbehs: PBeh[Msg, State]*): PBeh[Msg, State] = 
+			and(BehId.Empty, pbeh1, pbehs*).get
 
 		def andThenId[Msg : ClassTag, State : ClassTag](newPBehId: BehId, pbehId1: BehId, pbehIds: BehId*): Option[PBeh[Msg, State]] = {
 			val validPBehs = getValidPBehs[Msg, State](pbehId1, pbehIds*)
@@ -262,7 +263,7 @@ object Behaviors {
 		}
 
 		def register[Msg : ClassTag, State : ClassTag](pbehId: BehId, pf: PF[Msg, State]): Option[PBeh[Msg, State]] =
-			if (pbehId.nonEmpty) {
+			if (!pbehId.isEmpty) {
 				if (registerPBeh(pbehId -> pf)) Some(pbehId -> pf)
 				else {
 					Logger.warn(s"PBeh.register, PBeh with id $pbehId is already registered")
@@ -270,7 +271,7 @@ object Behaviors {
 				}
 			} else Some(registerPF(pf) -> pf)
 
-		inline def register[Msg : ClassTag, State : ClassTag](pf: PF[Msg, State]): PBeh[Msg, State] = register("", pf).get
+		inline def register[Msg : ClassTag, State : ClassTag](pf: PF[Msg, State]): PBeh[Msg, State] = register(BehId.Empty, pf).get
 
 		inline def unregister(id: BehId): Boolean = pbehs.remove(id) != null
 	}
@@ -320,7 +321,7 @@ object Behaviors {
 		inline def unapply[Msg : ClassTag, State : ClassTag](id: BehId): Option[TBeh[Msg, State]] = getTBeh(id)
 
 		def register[Msg : ClassTag, State : ClassTag](tbehId: BehId, tf: TF[Msg, State]): Option[TBeh[Msg, State]] =
-			if (tbehId.nonEmpty) {
+			if (!tbehId.isEmpty) {
 				if (registerTBeh(tbehId -> tf)) Some(tbehId -> tf)
 				else {
 					Logger.warn(s"TBeh.register, total behavior with id $tbehId is already registered")
@@ -328,7 +329,7 @@ object Behaviors {
 				}
 			} else Some(registerTF(tf) -> tf)
 
-		inline def register[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): TBeh[Msg, State] = register("", tf).get
+		inline def register[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): TBeh[Msg, State] = register(BehId.Empty, tf).get
 
 		inline def unregister(id: BehId): Boolean = tbehs.remove(id) != null
 	}

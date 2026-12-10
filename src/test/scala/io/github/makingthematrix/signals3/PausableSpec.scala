@@ -1,6 +1,7 @@
 package io.github.makingthematrix.signals3
 
 import io.github.makingthematrix.signals3.Utils.*
+import BehId.*
 
 class PausableSpec extends munit.FunSuite {
   import EventContext.Implicits.global
@@ -672,14 +673,14 @@ class PausableSpec extends munit.FunSuite {
   test("Pausable trait - onPauseId and onUnpauseId attach behaviors from the behavior library") {
     val pausable = new Pausable {}
     var callbackCount = 0
-    assert(Behaviors.registerBeh("spec-onpause-byid" -> (() => callbackCount += 1)))
-    assert(Behaviors.registerBeh("spec-onunpause-byid" -> (() => callbackCount += 1)))
+    assert(Behaviors.registerBeh("spec-onpause-byid".beh -> (() => callbackCount += 1)))
+    assert(Behaviors.registerBeh("spec-onunpause-byid".beh -> (() => callbackCount += 1)))
 
-    assert(pausable.onPause("spec-onpause-byid"))
-    assert(pausable.onUnpause("spec-onunpause-byid"))
+    assert(pausable.onPause("spec-onpause-byid".beh))
+    assert(pausable.onUnpause("spec-onunpause-byid".beh))
     // unregistered ids are reported and attach nothing
-    assert(!pausable.onPause("spec-never-registered-pause"))
-    assert(!pausable.onUnpause("spec-never-registered-unpause"))
+    assert(!pausable.onPause("spec-never-registered-pause".beh))
+    assert(!pausable.onUnpause("spec-never-registered-unpause".beh))
 
     pausable.pause()
     assertEquals(callbackCount, 1)
@@ -692,9 +693,9 @@ class PausableSpec extends munit.FunSuite {
 
   test("Pausable trait - onUnpauseFailedById attaches a failure behavior from the behavior library") {
     var caught: Option[Throwable] = None
-    assert(Behaviors.registerFail("spec-onunpausefailed-byid" -> ((t: Throwable) => caught = Some(t))))
+    assert(Behaviors.registerFail("spec-onunpausefailed-byid".beh -> ((t: Throwable) => caught = Some(t))))
     val pausable = new Pausable {}
-    assert(pausable.onUnpauseFailedId("spec-onunpausefailed-byid"))
+    assert(pausable.onUnpauseFailedId("spec-onunpausefailed-byid".beh))
     pausable.onUnpause { () =>  throw new RuntimeException("unpause failed")  }
 
     pausable.pause()

@@ -7,6 +7,8 @@ import Utils.*
 
 import SystemMsg.*
 import actors.Utils.*
+import BehId.*
+import ActorId.*
 
 import munit.FunSuite
 
@@ -52,8 +54,8 @@ class ActorIntegrationSpec extends FunSuite {
 
   test("Spawn with explicit id sets child.id") {
     val parent = create[String] { case (msg, _) => Some(s"P: $msg") }
-    val child = spawn(parent)(Spawn(actorId = "my-child"))
-    assertEquals(child.id, "my-child")
+    val child = spawn(parent)(Spawn(actorId = "my-child".act))
+    assertEquals(child.id.str, "my-child")
     close(child)
     close(parent)
   }
@@ -61,8 +63,8 @@ class ActorIntegrationSpec extends FunSuite {
   test("Spawn with an explicit behavior overrides inheritance") {
     val parent = create[String] { case (msg, _) => Some(s"Parent: $msg") }
     val childBeh: PF[String, Unit] = { case (msg, _) => Some(s"Child: $msg") }
-	  Behaviors.registerPBeh("c" -> childBeh)
-    val child = spawn(parent)(Spawn(behavior = "c"))
+	  Behaviors.registerPBeh("c".beh -> childBeh)
+    val child = spawn(parent)(Spawn(behavior = "c".beh))
     expectSuccessCF(child ? "1", "Child: 1")
     expectSuccessCF(parent ? "1", "Parent: 1")
     close(child)
@@ -120,20 +122,20 @@ class ActorIntegrationSpec extends FunSuite {
 
   test("Spawn with a duplicate explicit id is rejected with InvalidId") {
     val parent = create[String] { case (msg, _) => Some(s"P: $msg") }
-    val first = spawn(parent)(Spawn(actorId = "dup"))
+    val first = spawn(parent)(Spawn(actorId = "dup".act))
     expectSuccessCF(first ? "1", "P: 1")
-    expectFailureCF(parent ? Spawn(actorId = "dup"), InvalidIdException("dup"))
+    expectFailureCF(parent ? Spawn(actorId = "dup".act), InvalidIdException("dup".act))
     close(first)
     close(parent)
   }
 
   test("A freed id can be re-spawned after the child closes") {
     val parent = create[String] { case (msg, _) => Some(s"P: $msg") }
-    val c1 = spawn(parent)(Spawn(actorId = "x"))
+    val c1 = spawn(parent)(Spawn(actorId = "x".act))
     close(c1)
     // After close, the child sends ActorClosed to parent, which removes it; re-spawn should succeed
-    val c2 = spawn(parent)(Spawn(actorId = "x"))
-    assertEquals(c2.id, "x")
+    val c2 = spawn(parent)(Spawn(actorId = "x".act))
+    assertEquals(c2.id.str, "x")
     expectSuccessCF(c2 ? "1", "P: 1")
     close(c2)
     close(parent)
@@ -222,7 +224,7 @@ class ActorIntegrationSpec extends FunSuite {
     val numThreads = 10
     val spawnsPerThread = 5
     val expected = numThreads * spawnsPerThread
-    val children = scala.collection.concurrent.TrieMap.empty[String, ActorRef[String]]
+    val children = scala.collection.concurrent.TrieMap.empty[ActorId, ActorRef[String]]
 
     val futures: Seq[Future[Unit]] = (0 until numThreads).map { _ =>
       Future {
@@ -307,11 +309,11 @@ class ActorIntegrationSpec extends FunSuite {
 
     val futures: Seq[Future[Unit]] = (0 until numThreads).map { _ =>
       Future {
-        tryResultCF(parent ? Spawn(actorId = "race")) match {
+        tryResultCF(parent ? Spawn(actorId = "race".act)) match {
           case Success(SystemMsg.Ref(c)) =>
             childRef.compareAndSet(None, Some(c.asInstanceOf[ActorRef[String]]))
             newChildCount.mutate(_ + 1)
-          case Failure(InvalidIdException("race")) =>
+          case Failure(InvalidIdException(ActorId("race"))) =>
             invalidIdCount.mutate(_ + 1)
           case other =>
             fail(s"Unexpected response: $other")

@@ -6,6 +6,8 @@ import io.github.makingthematrix.signals3.Utils.*
 import io.github.makingthematrix.signals3.*
 import actors.Utils.*
 import munit.FunSuite
+import BehId.*
+import ActorId.*
 
 import scala.concurrent.duration.*
 import scala.reflect.ClassTag
@@ -73,12 +75,12 @@ class ConversionActorSpec extends FunSuite {
 		Behaviors.reset()
 	}
 
-  private def newActor[Msg: ClassTag](sys: ActorSystem[Msg], id: String, behaviors: (String, PF[Msg, Int])*): Actor[Msg, Int] & Closeable = {
+  private def newActor[Msg: ClassTag](sys: ActorSystem[Msg], id: ActorId, behaviors: (BehId, PF[Msg, Int])*): Actor[Msg, Int] & Closeable = {
     behaviors.foreach(beh => assert(Behaviors.registerPBeh(beh)))
 	  ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviors.map(_._1).last).build()
   }
 
-	private def newActorWithBehavior[Msg : ClassTag](sys: ActorSystem[Msg], id: String, behaviorId: String): Actor[Msg, Int] & Closeable = {
+	private def newActorWithBehavior[Msg : ClassTag](sys: ActorSystem[Msg], id: ActorId, behaviorId: BehId): Actor[Msg, Int] & Closeable = {
 		ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviorId).build()
 	}
 
@@ -90,8 +92,8 @@ class ConversionActorSpec extends FunSuite {
 
   /** Two actor systems with different message types: B is registered on A through a conversion bridge. */
   private def convertedBridge(): (ActorSystem[MsgA], ActorSystem[MsgB]) = {
-    val a = newSystem[MsgA]("A")
-    val b = newSystem[MsgB]("B")
+    val a = newSystem[MsgA]("A".act)
+    val b = newSystem[MsgB]("B".act)
     awaitCF(a ? RegisterSystem(ConversionRemoteSystem[MsgA, MsgB](b.toRemote)))
     (a, b)
   }
@@ -142,7 +144,7 @@ class ConversionActorSpec extends FunSuite {
       case (p @ Num(n), _) => got.mutate(_ :+ p); Some(Text(s"R:$n"))
       case (p, _)         => got.mutate(_ :+ p); None
     }
-    val receiver = createWithBehaviors("bid" -> bid)
+    val receiver = createWithBehaviors("bid".beh -> bid)
     val sender = create { case _ =>
       receiver ! 42
       (receiver ? 7).pipeTo(asked)
@@ -157,11 +159,11 @@ class ConversionActorSpec extends FunSuite {
   }
 
   test("LocalActorRef converts arguments through its tell and ask overloads") {
-    val sys = newSystem[Proto]("sysLocalRef")
+    val sys = newSystem[Proto]("sysLocalRef".act)
     val got = Signal(Seq.empty[Proto])
     val echo: PF[Proto, Int] = { case (p, _) => got.mutate(_ :+ p); Some(Text(s"ok:$p")) }
-    val target = newActor(sys, "target", "default" -> echo)
-    val ref = awaitRef(sys, "target")
+    val target = newActor(sys, "target".act, "default".beh -> echo)
+    val ref = awaitRef(sys, "target".act)
     assert(ref.isLocal)
 
     ref ! 42
@@ -176,19 +178,19 @@ class ConversionActorSpec extends FunSuite {
   }
 
   test("RemoteActorRef converts arguments through its tell and ask overloads") {
-    val a = newSystem[Proto]("remoteA")
-    val b = newSystem[Proto]("remoteB")
+    val a = newSystem[Proto]("remoteA".act)
+    val b = newSystem[Proto]("remoteB".act)
     awaitCF(a ? RegisterSystem(b.toRemote))
     val got = Signal(Seq.empty[Proto])
     val echo: PF[Proto, Int] = { case (p, _) => got.mutate(_ :+ p); Some(Text(s"ok:$p")) }
-    val onB = newActor(b, "onB", "default" -> echo)
-    awaitRef(b, "onB")
+    val onB = newActor(b, "onB".act, "default".beh -> echo)
+    awaitRef(b, "onB".act)
 
-    resultCF(a ? AskForRef("onB", "remoteB")) match {
+    resultCF(a ? AskForRef("onB".act, "remoteB".act)) match {
       case Ref(ref0) =>
         val ref = ref0.asInstanceOf[ActorRef[Proto]]
         assert(!ref.isLocal)
-        assertEquals(ref.path, ActorPath.Remote("remoteB", "onB"))
+        assertEquals(ref.path, ActorPath.Remote("remoteB".act, "onB".act))
 
         ref ! 42
         ref ! "hello"
@@ -226,19 +228,19 @@ class ConversionActorSpec extends FunSuite {
     expectSuccessCF(direct ? Tag("direct"), Text("direct#"))
     close(direct)
 
-    val sys = newSystem[Proto]("tagLocal")
+    val sys = newSystem[Proto]("tagLocal".act)
     val pbehId = Behaviors.registerPF[Proto, Int] { case (Text(s), _) => Some(Text(s)) }
-    val target = newActorWithBehavior(sys, "t", pbehId)
-    val ref = awaitRef(sys, "t")
+    val target = newActorWithBehavior(sys, "t".act, pbehId)
+    val ref = awaitRef(sys, "t".act)
     expectSuccessCF(ref ? Tag("local"), Text("local#"))
     close(target, sys)
 
-    val a = newSystem[Proto]("tagRemoteA")
-    val b = newSystem[Proto]("tagRemoteB")
+    val a = newSystem[Proto]("tagRemoteA".act)
+    val b = newSystem[Proto]("tagRemoteB".act)
     awaitCF(a ? RegisterSystem(b.toRemote))
-    val onB = newActorWithBehavior(b, "onB", pbehId)
-    awaitRef(b, "onB")
-    resultCF(a ? AskForRef("onB", "tagRemoteB")) match {
+    val onB = newActorWithBehavior(b, "onB".act, pbehId)
+    awaitRef(b, "onB".act)
+    resultCF(a ? AskForRef("onB".act, "tagRemoteB".act)) match {
       case Ref(ref0) =>
         expectSuccessCF(ref0.asInstanceOf[ActorRef[Proto]] ? Tag("remote"), Text("remote#"))
       case other => fail(s"Unexpected AskForRef response: $other")
@@ -274,23 +276,23 @@ class ConversionActorSpec extends FunSuite {
   // ============================================================================================
 
   test("a behavior can send a converted message to another actor through a Local path") {
-    val sys = newSystem[Proto]("sysC1")
+    val sys = newSystem[Proto]("sysC1".act)
     val got = Signal(Seq.empty[Proto])
-    val target = newActor(sys, "target", "default1" -> { case (p, _) => got.mutate(_ :+ p); None })
-    awaitRef(sys, "target")
-    val sender = newActor(sys, "sender", "default2" -> { case (_, a) => a.tell(42, ActorPath.Local("target")); None })
+    val target = newActor(sys, "target".act, "default1".beh -> { case (p, _) => got.mutate(_ :+ p); None })
+    awaitRef(sys, "target".act)
+    val sender = newActor(sys, "sender".act, "default2".beh -> { case (_, a) => a.tell(42, ActorPath.Local("target".act)); None })
     sender ! Num(0)
     assertDelivered(got, Num(42))
     close(sender, target, sys)
   }
 
   test("a behavior can ask another actor through a Local path with a converted message") {
-    val sys = newSystem[Proto]("sysC2")
-    val target = newActor(sys, "target", "default1" -> { case (p, _) => Some(Text(s"ack:$p")) })
-    awaitRef(sys, "target")
+    val sys = newSystem[Proto]("sysC2".act)
+    val target = newActor(sys, "target".act, "default1".beh -> { case (p, _) => Some(Text(s"ack:$p")) })
+    awaitRef(sys, "target".act)
     val rsp = Signal[Proto](Text(""))
-    val sender = newActor(sys, "sender", "default2" -> { case (_, a) =>
-      a.ask("ping", ActorPath.Local("target")).pipeTo(rsp); None
+    val sender = newActor(sys, "sender".act, "default2".beh -> { case (_, a) =>
+      a.ask("ping", ActorPath.Local("target".act)).pipeTo(rsp); None
     })
     sender ! Num(0)
     assert(waitFor(rsp, Text("ack:Text(ping)")), rsp.currentValue.toString)
@@ -304,33 +306,33 @@ class ConversionActorSpec extends FunSuite {
   test("tell across a ConversionRemoteSystem bridge converts to the target system's message type") {
     val (a, b) = convertedBridge()
     val got = Signal(Seq.empty[MsgB])
-    val onB = newActor(b, "onB", "default" -> { case (m, _) => got.mutate(_ :+ m); None })
-    awaitRef(b, "onB")
+    val onB = newActor(b, "onB".act, "default".beh -> { case (m, _) => got.mutate(_ :+ m); None })
+    awaitRef(b, "onB".act)
     // MsgA(21) becomes MsgB(42) on B
-    a.tell(MsgA(21), ActorPath.Remote("B", "onB"))
+    a.tell(MsgA(21), ActorPath.Remote("B".act, "onB".act))
     assertDelivered(got, MsgB(42))
     close(onB, a, b)
   }
 
   test("ask across the bridge converts the message and converts the response back") {
     val (a, b) = convertedBridge()
-    val onB = newActor(b, "onB", "default" -> { case (MsgB(y), _) => Some(MsgB(y + 1)) })
-    awaitRef(b, "onB")
+    val onB = newActor(b, "onB".act, "default".beh -> { case (MsgB(y), _) => Some(MsgB(y + 1)) })
+    awaitRef(b, "onB".act)
     // MsgA(21) -> MsgB(42) -> response MsgB(43) -> MsgA(21); a second back-conversion would give MsgA(10)
-    expectSuccessCF(a.ask(MsgA(21), ActorPath.Remote("B", "onB")), MsgA(21))
+    expectSuccessCF(a.ask(MsgA(21), ActorPath.Remote("B".act, "onB".act)), MsgA(21))
     close(onB, a, b)
   }
 	
   test("a ref from cross-system AskForRef over the bridge routes back through the sender system and converts") {
     val (a, b) = convertedBridge()
     val got = Signal(Seq.empty[MsgB])
-    val onB = newActor(b, "onB", "default" -> { case (m, _) => got.mutate(_ :+ m); Some(MsgB(m.y + 1)) })
-    awaitRef(b, "onB")
-    resultCF(a ? AskForRef("onB", "B")) match {
+    val onB = newActor(b, "onB".act, "default".beh -> { case (m, _) => got.mutate(_ :+ m); Some(MsgB(m.y + 1)) })
+    awaitRef(b, "onB".act)
+    resultCF(a ? AskForRef("onB".act, "B".act)) match {
       case Ref(ref0) =>
         val ref = ref0.asInstanceOf[ActorRef[MsgA]]
         assert(!ref.isLocal)
-        assertEquals(ref.path, ActorPath.Remote("B", "onB"))
+        assertEquals(ref.path, ActorPath.Remote("B".act, "onB".act))
         // the ref is bound to A, so every send re-routes through A's registry and converts
         ref ! MsgA(7) // MsgA(7) -> MsgB(14)
         expectSuccessCF(ref ? MsgA(7), MsgA(7)) // MsgB(14) -> MsgB(15) -> MsgA(7)
@@ -341,15 +343,15 @@ class ConversionActorSpec extends FunSuite {
   }
 
   test("mirrored registrations convert in the opposite direction on the peer") {
-    val a = newSystem[MsgA]("A")
-    val b = newSystem[MsgB]("B")
+    val a = newSystem[MsgA]("A".act)
+    val b = newSystem[MsgB]("B".act)
     awaitCF(a ? RegisterSystem(ConversionRemoteSystem[MsgA, MsgB](b.toRemote)))
     awaitCF(b ? RegisterSystem(ConversionRemoteSystem[MsgB, MsgA](a.toRemote)))
     val got = Signal(Seq.empty[MsgA])
-    val onA = newActor(a, "onA", "default" -> { case (m, _) => got.mutate(_ :+ m); Some(MsgA(m.x + 1)) })
-    awaitRef(a, "onA")
+    val onA = newActor(a, "onA".act, "default".beh -> { case (m, _) => got.mutate(_ :+ m); Some(MsgA(m.x + 1)) })
+    awaitRef(a, "onA".act)
     // MsgB(50) -> MsgA(25) -> response MsgA(26) -> MsgB(52)
-    expectSuccessCF(b.ask(MsgB(50), ActorPath.Remote("A", "onA")), MsgB(52))
+    expectSuccessCF(b.ask(MsgB(50), ActorPath.Remote("A".act, "onA".act)), MsgB(52))
     assertDelivered(got, MsgA(25))
     close(onA, a, b)
   }
@@ -367,17 +369,17 @@ class ConversionActorSpec extends FunSuite {
   test("a ref from cross-system AskForRefAsync over the bridge routes back through the sender system and converts") {
     val (a, b) = convertedBridge()
     val got = Signal(Seq.empty[MsgB])
-    val onB = newActor(b, "onB2", "default" -> { case (m, _) => got.mutate(_ :+ m); None })
-    awaitRef(b, "onB2")
+    val onB = newActor(b, "onB2".act, "default".beh -> { case (m, _) => got.mutate(_ :+ m); None })
+    awaitRef(b, "onB2".act)
     val capturer = CapturingActor(a)
     capturer.initialize()
 
-    expectSuccessCF(a ? AskForRefAsync(capturer, "onB2", "B"), Done)
+    expectSuccessCF(a ? AskForRefAsync(capturer, "onB2".act, "B".act), Done)
     val ref = awaitCaptured(capturer)
     // like the ref from the sync AskForRef, the delivered ref is bound to A:
     // every send re-routes through A's registry and converts
     assert(!ref.isLocal, "the sender received a local ref to an actor behind a conversion bridge")
-    assertEquals(ref.path, ActorPath.Remote("B", "onB2"))
+    assertEquals(ref.path, ActorPath.Remote("B".act, "onB2".act))
     ref ! MsgA(7) // MsgA(7) -> MsgB(14)
     assertDelivered(got, MsgB(14))
     close(onB, a, b)

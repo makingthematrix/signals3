@@ -8,6 +8,7 @@ import scala.concurrent.{Future, Promise}
 import scala.concurrent.duration.*
 import Utils.*
 import io.github.makingthematrix.signals3.Closeable.{CloseableSignal, CloseableStream}
+import BehId.*
 
 class CloseableSpec extends munit.FunSuite {
   import EventContext.Implicits.global
@@ -619,12 +620,12 @@ class CloseableSpec extends munit.FunSuite {
 
   test("onCloseById attaches a behavior from the behavior library") {
     val s = Signal(0)
-    assert(Behaviors.registerBeh("spec-onclose-byid" -> (() => { s ! 2 })))
+    assert(Behaviors.registerBeh("spec-onclose-byid".beh -> (() => { s ! 2 })))
 
     val cf = CloseableFuture { Thread.sleep(200); s ! 1 }
-    assert(cf.onClose("spec-onclose-byid"))
+    assert(cf.onClose("spec-onclose-byid".beh))
     // an unregistered id is reported and attaches nothing
-    assert(!cf.onClose("spec-never-registered-onclose"))
+    assert(!cf.onClose("spec-never-registered-onclose".beh))
 
     CloseableFuture.delayed(50.millis) { assert(cf.closeAndCheck()) }
     await(cf)
@@ -633,10 +634,10 @@ class CloseableSpec extends munit.FunSuite {
 
   test("onCloseFailedById attaches a failure behavior run when closing fails") {
     val s = Signal("")
-    assert(Behaviors.registerFail("spec-onclosefailed-byid" -> ((t: Throwable) => s ! t.getMessage)))
+    assert(Behaviors.registerFail("spec-onclosefailed-byid".beh -> ((t: Throwable) => s ! t.getMessage)))
 
     val closeable = new Closeable { }
-    assert(closeable.onCloseFailedId("spec-onclosefailed-byid"))
+    assert(closeable.onCloseFailedId("spec-onclosefailed-byid".beh))
     closeable.onClose { () => throw new RuntimeException("close failed") }
 
     // the close fails and the attached failure behavior receives the exception
