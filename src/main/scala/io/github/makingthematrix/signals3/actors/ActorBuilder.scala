@@ -45,13 +45,13 @@ import scala.reflect.ClassTag
 final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 	                                    val id: ActorId,
                                       val state: State,
-                                      val pbehId: BehId = BehId.Empty,
+                                      val pbehId: PBehId = PBehId.Empty,
                                       val heartbeat: HeartBeatStrategy = defBeat,
-                                      val onInitIds: Set[BehId] = Set.empty,
+                                      val onInitIds: Set[BehId | TBehId] = Set.empty,
                                       val useSerialDispatch: Boolean = false,
                                       val executionContext: Option[ExecutionContext] = None,
                                       val tags: Set[ActorTag] = Set.empty,
-                                      val onBeatIds: Set[BehId] = Set.empty,
+                                      val onBeatIds: Set[TBehId] = Set.empty,
                                       val parent: Option[ActorRef[?]] = None,
                                       val system: Option[ActorSystem[?]] = None,
                                       val onPauseIds: Set[BehId] = Set.empty,
@@ -64,13 +64,13 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
   // so no field can be accidentally dropped on the way.
   private def copy(id: ActorId = id,
                    state: State = state,
-                   pbehId: BehId = pbehId,
+                   pbehId: PBehId = pbehId,
                    heartbeat: HeartBeatStrategy = heartbeat,
-                   onInitIds: Set[BehId] = onInitIds,
+                   onInitIds: Set[BehId | TBehId] = onInitIds,
                    useSerialDispatch: Boolean = useSerialDispatch,
                    executionContext: Option[ExecutionContext] = executionContext,
                    tags: Set[ActorTag] = tags,
-                   onBeatIds: Set[BehId] = onBeatIds,
+                   onBeatIds: Set[TBehId] = onBeatIds,
                    parent: Option[ActorRef[?]] = parent,
                    system: Option[ActorSystem[?]] = system,
                    onPauseIds: Set[BehId] = onPauseIds,
@@ -114,16 +114,16 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
    * The id is kept in a set: there is no guaranteed relative order among the behaviors configured
    * through the builder, and adding an already present id is silently ignored.
    *
-   * @param behaviorId The id of the behavior.
+   * @param pbehId The id of the behavior.
    * @return A new builder with the added behavior
    */
-  inline def setBehavior(behaviorId: BehId): ActorBuilder[Msg, State] = copy(pbehId = behaviorId)
+  inline def setBehavior(pbehId: PBehId): ActorBuilder[Msg, State] = copy(pbehId = pbehId)
 
-  inline def setBehaviorIf(p: => Boolean, behaviorId: => BehId): ActorBuilder[Msg, State] =
-    if (p) setBehavior(behaviorId) else this
+  inline def setBehaviorIf(p: => Boolean, pbehId: => PBehId): ActorBuilder[Msg, State] =
+    if (p) setBehavior(pbehId) else this
 
-  inline def setBehaviorIf(p: => Boolean, behaviorId: => BehId, orElse: => BehId): ActorBuilder[Msg, State] =
-    setBehavior(if (p) behaviorId else orElse)
+  inline def setBehaviorIf(p: => Boolean, pbehId: => PBehId, orElse: => PBehId): ActorBuilder[Msg, State] =
+    setBehavior(if (p) pbehId else orElse)
 
   /**
    * Registers a partial behavior in [[Behaviors]] under a generated id and adds that id to the builder.
@@ -175,7 +175,7 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
    * @param newInitIds The ids of the behaviors to call on initialization
    * @return A new builder with the initialization behaviors
    */
-  inline def addOnInits(newInitIds: Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnInits(newInitIds: Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     copy(onInitIds = onInitIds ++ newInitIds)
 
   /**
@@ -198,13 +198,13 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
   inline def addOnInitFs(fs: Iterable[() => Any]): ActorBuilder[Msg, State] =
 	  addOnInits(fs.map(Behaviors.registerF(_, "onInit")))
 
-  inline def addOnInitsIf(p: => Boolean, newInitIds: Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnInitsIf(p: => Boolean, newInitIds: Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     if (p) addOnInits(newInitIds) else this
 
-  inline def addOnInitsIf(p: => Boolean, newInitIds: Iterable[BehId], orElse: => Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnInitsIf(p: => Boolean, newInitIds: Iterable[BehId | TBehId], orElse: => Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     addOnInits(if (p) newInitIds else orElse)
 
-  inline def addOnInit(behId: BehId): ActorBuilder[Msg, State] = addOnInits(List(behId))
+  inline def addOnInit(behId: BehId | TBehId): ActorBuilder[Msg, State] = addOnInits(List(behId))
   inline def addOnInitIf(p: => Boolean, behId: BehId): ActorBuilder[Msg, State] = addOnInitsIf(p, List(behId))
   inline def addOnInitIf(p: => Boolean, behId: BehId, orElse: => BehId): ActorBuilder[Msg, State] = addOnInitsIf(p, List(behId), List(orElse))
 
@@ -417,7 +417,7 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
    * @param newBeatIds The ids of the behaviors to call at every heartbeat
    * @return A new builder with the beat behaviors
    */
-  inline def addOnBeats(newBeatIds: Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnBeats(newBeatIds: Iterable[TBehId]): ActorBuilder[Msg, State] =
     copy(onBeatIds = onBeatIds ++ newBeatIds)
 
   /**
@@ -446,15 +446,15 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
   inline def addOnBeatTFs(tfs: Iterable[TF[Msg, State]]): ActorBuilder[Msg, State] =
 	  copy(beatFuncs = beatFuncs ++ tfs)
 
-	inline def addOnBeatsIf(p: => Boolean, newBeatIds: Iterable[BehId]): ActorBuilder[Msg, State] =
+	inline def addOnBeatsIf(p: => Boolean, newBeatIds: Iterable[TBehId]): ActorBuilder[Msg, State] =
     if (p) addOnBeats(newBeatIds) else this
 
-  inline def addOnBeatsIf(p: => Boolean, newBeatIds: => Iterable[BehId], orElse: => Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnBeatsIf(p: => Boolean, newBeatIds: => Iterable[TBehId], orElse: => Iterable[TBehId]): ActorBuilder[Msg, State] =
     addOnBeats(if (p) newBeatIds else orElse)
 
-  inline def addOnBeat(beatId: BehId): ActorBuilder[Msg, State] = addOnBeats(List(beatId))
-  inline def addOnBeatIf(p: => Boolean, beatId: BehId): ActorBuilder[Msg, State] = addOnBeatsIf(p, List(beatId))
-  inline def addOnBeatIf(p: => Boolean, beatId: BehId, orElse: => BehId): ActorBuilder[Msg, State] =
+  inline def addOnBeat(beatId: TBehId): ActorBuilder[Msg, State] = addOnBeats(List(beatId))
+  inline def addOnBeatIf(p: => Boolean, beatId: TBehId): ActorBuilder[Msg, State] = addOnBeatsIf(p, List(beatId))
+  inline def addOnBeatIf(p: => Boolean, beatId: TBehId, orElse: => TBehId): ActorBuilder[Msg, State] =
     addOnBeatsIf(p, List(beatId), List(orElse))
 
   inline def withNoBeat(): ActorBuilder[Msg, State] = copy(onBeatIds = Set.empty, beatFuncs = Nil)

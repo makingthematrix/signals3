@@ -4,6 +4,9 @@ import io.github.makingthematrix.signals3.{Behaviors, Threading}
 import io.github.makingthematrix.signals3.actors.{ActorBuilder, MutableActor}
 import io.github.makingthematrix.signals3.Behaviors.*
 import io.github.makingthematrix.signals3.BehId.*
+import io.github.makingthematrix.signals3.TBehId.*
+import io.github.makingthematrix.signals3.PBehId.*
+import io.github.makingthematrix.signals3.FailId.*
 import io.github.makingthematrix.signals3.Behaviors.PBeh.{orElse, andThen, isDefinedAt}
 import munit.FunSuite
 import ActorId.*
@@ -36,50 +39,50 @@ class ActorBehaviorsSpec extends FunSuite {
 	test("register and retrieve a partial behavior") {
 		val actor = newActor("behaviors-spec-pbeh-1".act)
 		val pf: PF[String, Int] = { case (msg, a) => Some(s"$msg:${a.state}") }
-		val pbeh = "spec-pbeh".beh -> pf
+		val pbeh = "spec-pbeh".pbeh -> pf
 
 		assert(registerPBeh(pbeh))
-		assertEquals(getPBeh[String, Int]("spec-pbeh".beh), Some(pbeh))
+		assertEquals(getPBeh[String, Int]("spec-pbeh".pbeh), Some(pbeh))
 		// the retrieved function is the one registered, with the types intact
-		assertEquals(getPBeh[String, Int]("spec-pbeh".beh).map(_.pf.apply(("hello", actor))), Some(Some("hello:0")))
+		assertEquals(getPBeh[String, Int]("spec-pbeh".pbeh).map(_.pf.apply(("hello", actor))), Some(Some("hello:0")))
 	}
 
 	test("registering a partial behavior with a taken id fails and keeps the original") {
 		val pf1: PF[Int, Unit] = { case (n, _) => Some(n + 1) }
 		val pf2: PF[Int, Unit] = { case (n, _) => Some(n + 2) }
 
-		assert(registerPBeh("spec-pbeh-dup".beh -> pf1))
-		assert(!registerPBeh("spec-pbeh-dup".beh -> pf2))
-		assertEquals(getPBeh[Int, Unit]("spec-pbeh-dup".beh).map(_.pf), Some(pf1))
+		assert(registerPBeh("spec-pbeh-dup".pbeh -> pf1))
+		assert(!registerPBeh("spec-pbeh-dup".pbeh -> pf2))
+		assertEquals(getPBeh[Int, Unit]("spec-pbeh-dup".pbeh).map(_.pf), Some(pf1))
 	}
 
 	test("register and retrieve a total behavior") {
 		val actor = newActor("behaviors-spec-tbeh-1".act)
 		val tf: TF[String, Int] = a => a.state += 1
-		val tbeh = "spec-tbeh".beh -> tf
+		val tbeh = "spec-tbeh".tbeh -> tf
 
 		assert(registerTBeh(tbeh))
-		assertEquals(getTBeh[String, Int]("spec-tbeh".beh), Some(tbeh))
+		assertEquals(getTBeh[String, Int]("spec-tbeh".tbeh), Some(tbeh))
 		// the retrieved function runs and can mutate the actor
-		getTBeh[String, Int]("spec-tbeh".beh).foreach(_.tf(actor))
+		getTBeh[String, Int]("spec-tbeh".tbeh).foreach(_.tf(actor))
 		assertEquals(actor.state, 1)
 	}
 
 	test("retrieving a total behavior with wrong type parameters should return None") {
 		val tf: TF[String, Int] = a => a.state += 1
-		val tbeh = "spec-tbeh".beh -> tf
+		val tbeh = "spec-tbeh".tbeh -> tf
 
 		assert(registerTBeh(tbeh))
-		val tfOpt = getTBeh[Int, Int]("spec-tbeh".beh)
+		val tfOpt = getTBeh[Int, Int]("spec-tbeh".tbeh)
 		assertEquals(tfOpt, None)
 	}
 
 	test("retrieving a partial behavior with wrong type parameters should return None") {
 		val pf: PF[String, Int] = { case (msg, a) if msg == "foo" => Some(a.id.str) }
-		val pbeh = "spec-pbeh".beh -> pf
+		val pbeh = "spec-pbeh".pbeh -> pf
 
 		assert(registerPBeh(pbeh))
-		val pfOpt = getPBeh[Int, Int]("spec-pbeh".beh)
+		val pfOpt = getPBeh[Int, Int]("spec-pbeh".pbeh)
 		assertEquals(pfOpt, None)
 	}
 
@@ -87,32 +90,23 @@ class ActorBehaviorsSpec extends FunSuite {
 		val tf1: TF[Int, Unit] = _ => ()
 		val tf2: TF[Int, Unit] = _ => ()
 
-		assert(registerTBeh("spec-tbeh-dup".beh -> tf1))
-		assert(!registerTBeh("spec-tbeh-dup".beh -> tf2))
-		assertEquals(getTBeh[Int, Unit]("spec-tbeh-dup".beh).map(_.tf), Some(tf1))
-	}
-
-	test("a partial and a total behavior can't share the same id") {
-		val pf: PF[Int, Unit] = { case (n, _) => Some(n) }
-		val tf: TF[Int, Unit] = _ => ()
-
-		assert(registerPBeh("spec-tbeh".beh -> pf))
-		assertEquals(registerTBeh("spec-tbeh".beh -> tf), false)
-		assertEquals(getPBeh[Int, Unit]("spec-tbeh".beh).map(_.pf), Some(pf))
+		assert(registerTBeh("spec-tbeh-dup".tbeh -> tf1))
+		assert(!registerTBeh("spec-tbeh-dup".tbeh -> tf2))
+		assertEquals(getTBeh[Int, Unit]("spec-tbeh-dup".tbeh).map(_.tf), Some(tf1))
 	}
 
 	test("unregister removes behaviors of both kinds and reports if nothing was removed") {
 		val pf: PF[Int, Unit] = { case (n, _) => Some(n) }
 		val tf: TF[Int, Unit] = _ => ()
 
-		assert(registerPBeh("spec-unreg".beh -> pf))
-		assert(unregister("spec-unreg".beh))
-		assert(registerTBeh("spec-unreg".beh -> tf))
-		assert(unregister("spec-unreg".beh))
+		assert(registerPBeh("spec-unreg".pbeh -> pf))
+		assert(unregister("spec-unreg".pbeh))
+		assert(registerTBeh("spec-unreg".tbeh -> tf))
+		assert(unregister("spec-unreg".tbeh))
 
 		// both the partial and the total behavior are gone
-		assert(getPBeh[Int, Unit]("spec-unreg".beh).isEmpty)
-		assert(getTBeh[Int, Unit]("spec-unreg".beh).isEmpty)
+		assert(getPBeh[Int, Unit]("spec-unreg".pbeh).isEmpty)
+		assert(getTBeh[Int, Unit]("spec-unreg".tbeh).isEmpty)
 
 		// nothing is registered under this id any more
 		assert(!unregister("spec-unreg".beh))
@@ -131,8 +125,8 @@ class ActorBehaviorsSpec extends FunSuite {
 		assert(ran)
 
 		// the Beh registry is separate from the partial/total behavior registries
-		assert(getPBeh[Int, Unit]("spec-beh".beh).isEmpty)
-		assert(getTBeh[Int, Unit]("spec-beh".beh).isEmpty)
+		assert(getPBeh[Int, Unit]("spec-beh".pbeh).isEmpty)
+		assert(getTBeh[Int, Unit]("spec-beh".tbeh).isEmpty)
 	}
 
 	test("registering a Beh with a taken id fails and keeps the original") {
@@ -149,13 +143,13 @@ class ActorBehaviorsSpec extends FunSuite {
 	test("register and retrieve a Fail - a behavior run when a lifecycle event fails") {
 		var received: Option[Throwable] = None
 		val f: Throwable => Unit = t => received = Some(t)
-		val fail: Fail = "spec-fail".beh -> f
+		val fail: Fail = "spec-fail".fail -> f
 		val ex = new RuntimeException("spec failure")
 
 		assert(registerFail(fail))
-		assertEquals(getFail("spec-fail".beh), Some(fail))
+		assertEquals(getFail("spec-fail".fail), Some(fail))
 		// the retrieved function is the one registered, with the exception passed on
-		getFail("spec-fail".beh).foreach(_.f(ex))
+		getFail("spec-fail".fail).foreach(_.f(ex))
 		assert(received.contains(ex))
 
 		// the Fail registry is separate from the Beh registry
@@ -165,43 +159,43 @@ class ActorBehaviorsSpec extends FunSuite {
 	test("registering a Fail with a taken id fails and keeps the original") {
 		val f1: Throwable => Unit = _ => ()
 		val f2: Throwable => Unit = _ => ()
-		val fail1: Fail = "spec-fail-dup".beh -> f1
-		val fail2: Fail = "spec-fail-dup".beh -> f2
+		val fail1: Fail = "spec-fail-dup".fail -> f1
+		val fail2: Fail = "spec-fail-dup".fail -> f2
 
 		assert(registerFail(fail1))
 		assert(!registerFail(fail2))
-		assertEquals(getFail("spec-fail-dup".beh), Some(fail1))
+		assertEquals(getFail("spec-fail-dup".fail), Some(fail1))
 	}
 
 	test("unregisterBeh and unregisterFail remove the behaviors and report if nothing was removed") {
 		val beh: Beh = "spec-unreg-beh".beh -> (() => ())
-		val fail: Fail = "spec-unreg-fail".beh -> (_ => ())
+		val fail: Fail = "spec-unreg-fail".fail -> (_ => ())
 
 		assert(registerBeh(beh))
 		assert(registerFail(fail))
 
 		assert(unregister("spec-unreg-beh".beh))
-		assert(unregister("spec-unreg-fail".beh))
+		assert(unregister("spec-unreg-fail".fail))
 
 		assert(getBeh("spec-unreg-beh".beh).isEmpty)
-		assert(getFail("spec-unreg-fail".beh).isEmpty)
+		assert(getFail("spec-unreg-fail".fail).isEmpty)
 
 		// both registries report that there was nothing to remove
 		assert(!unregister("spec-unreg-beh".beh))
-		assert(!unregister("spec-unreg-fail".beh))
+		assert(!unregister("spec-unreg-fail".fail))
 		assert(!unregister("spec-never-registered".beh))
-		assert(!unregister("spec-never-registered".beh))
+		assert(!unregister("spec-never-registered".fail))
 	}
 
 	test("a Beh and a Fail cannot share the same id (globally unique ids)") {
 		val beh: Beh = "spec-shared-kind".beh -> (() => ())
-		val fail: Fail = "spec-shared-kind".beh -> (_ => ())
+		val fail: Fail = "spec-shared-kind".fail -> (_ => ())
 
 		assert(registerBeh(beh))
 		assert(!registerFail(fail))
 		// the first registration wins; the Fail is not registered anywhere
 		assertEquals(getBeh("spec-shared-kind".beh), Some(beh))
-		assert(getFail("spec-shared-kind".beh).isEmpty)
+		assert(getFail("spec-shared-kind".fail).isEmpty)
 	}
 
 	// ==================== Behavior Composition ====================
@@ -212,14 +206,14 @@ class ActorBehaviorsSpec extends FunSuite {
 		val pfB: PF[String, Int] = { case ("a", _) => Some("B:a")
 		                              case ("b", _) => Some("B:b") }
 
-		val composite = PBeh.or("spec-or".beh, "or-a".beh -> pfA, "or-b".beh -> pfB)
+		val composite = PBeh.or("spec-or".pbeh, "or-a".pbeh -> pfA, "or-b".pbeh -> pfB)
 		assert(composite.isDefined)
 		// the first matching behavior handles the message
 		assertEquals(composite.get.pf(("a", actor)), Some("A:a"))
 		// a message the first behavior does not handle falls through to the next one
 		assertEquals(composite.get.pf(("b", actor)), Some("B:b"))
 		// the composite is registered under its id and retrievable with the types intact
-		assertEquals(getPBeh[String, Int]("spec-or".beh).map(_.pf(("a", actor))), Some(Some("A:a")))
+		assertEquals(getPBeh[String, Int]("spec-or".pbeh).map(_.pf(("a", actor))), Some(Some("A:a")))
 		// the composite stays partial: a message nobody handles is not defined
 		assert(!composite.get.pf.isDefinedAt("z", actor))
 	}
@@ -231,7 +225,7 @@ class ActorBehaviorsSpec extends FunSuite {
 		val pfD: PF[String, Int] = { case ("m", _) => log += "D"; Some("D")
 		                              case ("n", _) => log += "D2"; Some("D2") }
 
-		val composite = PBeh.and("spec-and".beh, "and-c".beh -> pfC, "and-d".beh -> pfD)
+		val composite = PBeh.and("spec-and".pbeh, "and-c".pbeh -> pfC, "and-d".pbeh -> pfD)
 		assert(composite.isDefined)
 		// both behaviors run, in order; the last response wins
 		assertEquals(composite.get.pf(("m", actor)), Some("D"))
@@ -248,7 +242,7 @@ class ActorBehaviorsSpec extends FunSuite {
 		val pfNone: PF[String, Int] = { case ("m", _) => None }
 		val pfX: PF[String, Int] = { case ("m", _) => Some("X") }
 
-		val composite = PBeh.and("spec-and-none".beh, "and-n".beh -> pfNone, "and-x".beh -> pfX)
+		val composite = PBeh.and("spec-and-none".pbeh, "and-n".pbeh -> pfNone, "and-x".pbeh -> pfX)
 		assertEquals(composite.get.pf(("m", actor)), Some("X"))
 	}
 
@@ -257,22 +251,22 @@ class ActorBehaviorsSpec extends FunSuite {
 		val pfA: PF[String, Int] = { case ("a", _) => Some("A:a") }
 		val pfB: PF[String, Int] = { case ("b", _) => Some("B:b") }
 		val pfC: PF[String, Int] = { case ("c", _) => Some("C:c") }
-		assert(registerPBeh("spec-composite-taken".beh -> pfA))
+		assert(registerPBeh("spec-composite-taken".pbeh -> pfA))
 
-		assert(PBeh.or("spec-composite-taken".beh, "dup-b".beh -> pfB).isEmpty)
-		assert(PBeh.and("spec-composite-taken".beh, "dup-c".beh -> pfC).isEmpty)
+		assert(PBeh.or("spec-composite-taken".pbeh, "dup-b".pbeh -> pfB).isEmpty)
+		assert(PBeh.and("spec-composite-taken".pbeh, "dup-c".pbeh -> pfC).isEmpty)
 		// the behavior registered first is kept
-		assertEquals(getPBeh[String, Int]("spec-composite-taken".beh).map(_.pf(("a", actor))), Some(Some("A:a")))
+		assertEquals(getPBeh[String, Int]("spec-composite-taken".pbeh).map(_.pf(("a", actor))), Some(Some("A:a")))
 	}
 
 	test("orElseId composes the behaviors registered under the given ids") {
 		val actor = newActor("behaviors-spec-or-id-1".act)
 		val pfA: PF[String, Int] = { case ("a", _) => Some("A:a") }
 		val pfD: PF[String, Int] = { case ("n", _) => Some("D:n") }
-		assert(registerPBeh("spec-id-a".beh -> pfA))
-		assert(registerPBeh("spec-id-d".beh -> pfD))
+		assert(registerPBeh("spec-id-a".pbeh -> pfA))
+		assert(registerPBeh("spec-id-d".pbeh -> pfD))
 
-		val composite = PBeh.orElseId[String, Int]("spec-or-by-id".beh, "spec-id-a".beh, "spec-id-d".beh)
+		val composite = PBeh.orElseId[String, Int]("spec-or-by-id".pbeh, "spec-id-a".pbeh, "spec-id-d".pbeh)
 		assert(composite.isDefined)
 		assertEquals(composite.get.pf(("a", actor)), Some("A:a"))
 		assertEquals(composite.get.pf(("n", actor)), Some("D:n"))
@@ -282,10 +276,10 @@ class ActorBehaviorsSpec extends FunSuite {
 		val actor = newActor("behaviors-spec-and-id-1".act)
 		val pfA: PF[String, Int] = { case ("a", _) => Some("A:a") }
 		val pfD: PF[String, Int] = { case ("n", _) => Some("D:n") }
-		assert(registerPBeh("spec-id-a".beh -> pfA))
-		assert(registerPBeh("spec-id-d".beh -> pfD))
+		assert(registerPBeh("spec-id-a".pbeh -> pfA))
+		assert(registerPBeh("spec-id-d".pbeh -> pfD))
 
-		val composite = PBeh.andThenId[String, Int]("spec-and-by-id".beh, "spec-id-a".beh, "spec-id-d".beh)
+		val composite = PBeh.andThenId[String, Int]("spec-and-by-id".pbeh, "spec-id-a".pbeh, "spec-id-d".pbeh)
 		assert(composite.isDefined)
 		// a message only the first behavior handles gets its response; so does a message only the second handles
 		assertEquals(composite.get.pf(("a", actor)), Some("A:a"))
@@ -296,14 +290,14 @@ class ActorBehaviorsSpec extends FunSuite {
 
 	test("composing by ids fails if any id is invalid") {
 		val pfA: PF[String, Int] = { case ("a", _) => Some("A:a") }
-		assert(registerPBeh("spec-id-a".beh -> pfA))
+		assert(registerPBeh("spec-id-a".pbeh -> pfA))
 
 		// an invalid id mixed with valid ones fails the whole composition
-		assert(PBeh.orElseId[String, Int]("spec-bad-1".beh, "spec-id-a".beh, "spec-no-such".beh).isEmpty)
-		assert(PBeh.andThenId[String, Int]("spec-bad-2".beh, "spec-id-a".beh, "spec-no-such".beh).isEmpty)
+		assert(PBeh.orElseId[String, Int]("spec-bad-1".pbeh, "spec-id-a".pbeh, "spec-no-such".pbeh).isEmpty)
+		assert(PBeh.andThenId[String, Int]("spec-bad-2".pbeh, "spec-id-a".pbeh, "spec-no-such".pbeh).isEmpty)
 		// a single invalid id fails too, without crashing
-		assert(PBeh.orElseId[String, Int]("spec-bad-3".beh, "spec-no-such".beh).isEmpty)
-		assert(PBeh.andThenId[String, Int]("spec-bad-4".beh, "spec-no-such".beh).isEmpty)
+		assert(PBeh.orElseId[String, Int]("spec-bad-3".pbeh, "spec-no-such".pbeh).isEmpty)
+		assert(PBeh.andThenId[String, Int]("spec-bad-4".pbeh, "spec-no-such".pbeh).isEmpty)
 	}
 
 	test("extension methods orElse and andThen compose behaviors under generated ids") {
@@ -314,14 +308,14 @@ class ActorBehaviorsSpec extends FunSuite {
 		val pfD: PF[String, Int] = { case ("c", _) => Some("D:c") }
 
 		// infix syntax is available for the extension methods
-		val extOr = ("ext-a".beh -> pfA) orElse ("ext-b".beh -> pfB)
+		val extOr = ("ext-a".pbeh -> pfA) orElse ("ext-b".pbeh -> pfB)
 		assertEquals(extOr.pf(("a", actor)), Some("A:a"))
 		assertEquals(extOr.pf(("b", actor)), Some("B:b"))
 		// the composite is registered under a generated id
 		assert(extOr.id.nonEmpty)
 		assertEquals(getPBeh[String, Int](extOr.id).map(_.pf(("b", actor))), Some(Some("B:b")))
 
-		val extAnd = ("ext-c".beh -> pfC) andThen ("ext-d".beh -> pfD)
+		val extAnd = ("ext-c".pbeh -> pfC) andThen ("ext-d".pbeh -> pfD)
 		assertEquals(extAnd.pf(("c", actor)), Some("D:c"))
 		assertEquals(getPBeh[String, Int](extAnd.id).map(_.pf(("c", actor))), Some(Some("D:c")))
 

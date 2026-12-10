@@ -78,7 +78,7 @@ trait CanBeClosed {
    * @param id The id of a [[Behaviors]] failure behavior.
    * @return `true` if the id was added; `false` if there is no failure behavior registered under it.
    */
-  inline final def onCloseFailedId(id: BehId): Boolean = registry.addFailId(id)
+  inline final def onCloseFailedId(id: FailId): Boolean = registry.addFailId(id)
 
   final def isClosedSignal(using ExecutionContext): Signal[Boolean] = FlagSignal().tap { signal =>
     if (isClosed) signal.set() else {

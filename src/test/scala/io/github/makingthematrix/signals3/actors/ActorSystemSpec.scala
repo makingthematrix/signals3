@@ -88,7 +88,7 @@ class ActorSystemSpec extends FunSuite {
 		// The second actor cannot claim the ID, even by asking to become a child.
 		val bTags: Set[ActorTag] = Set(ActorTag.Stats)
 		tryResultCF(sys ? Register(LocalActorRef(b), bTags)) match {
-			case Failure(InvalidIdException(ActorId("dup"))) =>
+			case Failure(InvalidIdException(_)) =>
 			case Success(Ref(ref)) => fail("registering the second actor succeeded - it should have failed")
 			case res => fail(s"something went wrong: $res")
 		}

@@ -3,7 +3,7 @@ package io.github.makingthematrix.signals3.actors
 import Actor.InvalidIdException
 import io.github.makingthematrix.signals3.Behaviors.PF
 import SystemMsg.*
-import io.github.makingthematrix.signals3.{BehId, Behaviors, Closeable, Logger, Pausable, Signal, SourceSignal}
+import io.github.makingthematrix.signals3.{BehId, Behaviors, Closeable, FailId, Logger, PBehId, Pausable, Signal, SourceSignal, TBehId}
 import io.github.makingthematrix.signals3.Utils.*
 import ActorId.*
 
@@ -42,10 +42,8 @@ object Utils {
 		override def error(msg: String, throwable: Throwable): Unit = add("ERROR", s"$msg: ${throwable.getMessage}")
 
 		def all: List[String] = msgs.synchronized { msgs.toList }
-		def errorsMentioning(id: ActorId | BehId): Int = all.count(m => m.startsWith("ERROR") && m.contains(id match {
-		  case actorId: ActorId => actorId.str
-			case behId: BehId => behId.str
-		}))
+		def errorsMentioning(id: ActorId | BehId | FailId | TBehId | PBehId): Int =
+			all.count(m => m.startsWith("ERROR") && m.contains(id.toString))
 	}
 
 	/** An actor that captures the Ref delivered by AskForRefAsync in a system message. */
@@ -151,7 +149,7 @@ object Utils {
 	def sysChild2[Msg: ClassTag, State: ClassTag](sys: ActorSystem[Msg],
 	                                             id: ActorId,
 	                                             state: State,
-	                                             pbehId: BehId = BehId.Empty,
+	                                             pbehId: PBehId = PBehId.Empty,
 	                                             tags: Set[ActorTag] = Set.empty)
 	                                            (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
 		val actor = ActorBuilder[Msg, State](state).withId(id).setBehaviorIf(pbehId.nonEmpty, pbehId).withSystem(sys).build()
@@ -174,15 +172,15 @@ object Utils {
 		}
 
 	/** Builds an actor with named behaviors; the last behavior in the list becomes the current behavior - the rest are reachable only by their ids. */
-	def createWithBehaviors[Msg : ClassTag](behaviors: (BehId, PF[Msg, Unit])*)
+	def createWithBehaviors[Msg : ClassTag](behaviors: (PBehId, PF[Msg, Unit])*)
 	                            (using ExecutionContext): Actor[Msg, Unit] & Closeable & Pausable = {
-		behaviors.foreach(beh => assert(Behaviors.registerPBeh(beh)))
+		behaviors.foreach(pbeh => assert(Behaviors.registerPBeh(pbeh)))
 		ActorBuilder[Msg]().setBehavior(behaviors.last._1).build()
 	}
 
-	def createWithBehaviors[Msg : ClassTag](sys: ActorSystem[Msg], id: ActorId, behaviors: (BehId, PF[Msg, Int])*)
+	def createWithBehaviors[Msg : ClassTag](sys: ActorSystem[Msg], id: ActorId, behaviors: (PBehId, PF[Msg, Int])*)
 	                                       (using ExecutionContext): Actor[Msg, Int] & Closeable = {
-		behaviors.foreach(beh => assert(Behaviors.registerPBeh(beh)))
+		behaviors.foreach(pbeh => assert(Behaviors.registerPBeh(pbeh)))
 		sysChild2(sys, id, 0, behaviors.last._1)
 	}
 

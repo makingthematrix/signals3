@@ -36,7 +36,7 @@ trait CanBeInitialized {
 		* @param id The id of a [[Behaviors]] behavior.
 		* @return `true` if the id was added; `false` if there is no behavior registered under it.
 		*/
-	inline final def onInit(id: BehId): Boolean = registry.addId(id)
+	inline final def onInit(id: BehId | TBehId): Boolean = registry.addId(id)
 
 	protected def runOnInit(): Boolean = registry.run()
 
@@ -59,7 +59,7 @@ trait CanBeInitialized {
 		* @param id The id of a [[Behaviors]] failure behavior.
 		* @return `true` if the id was added; `false` if there is no failure behavior registered under it.
 		*/
-	inline final def onInitFailedId(id: BehId): Boolean = registry.addFailId(id)
+	inline final def onInitFailedId(id: FailId): Boolean = registry.addFailId(id)
 
 	final def isInitializedSignal(using ExecutionContext): Signal[Boolean] = FlagSignal().tap { signal =>
 		if (isInitialized) signal.set()

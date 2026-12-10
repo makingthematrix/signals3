@@ -35,7 +35,7 @@ trait CanBePaused {
 		*/
 	inline final def onPause(f: () => Any): BehId = pauseRegistry.add(f)
 
-	inline final def onPause[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): BehId = pauseRegistry.add(tf)
+	inline final def onPause[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): TBehId = pauseRegistry.add(tf)
 
 	/**
 		* Registers an already registered pause behavior by its id.
@@ -52,7 +52,7 @@ trait CanBePaused {
 		* @param f The function to run when pausing fails.
 		* @return The generated id of the registered function.
 		*/
-	inline final def onPauseFailed(f: Throwable => Any): BehId = pauseRegistry.addFail(f)
+	inline final def onPauseFailed(f: Throwable => Any): FailId = pauseRegistry.addFail(f)
 	
 	/**
 		* Registers an already registered failure behavior by its id.
@@ -60,7 +60,7 @@ trait CanBePaused {
 		* @param id The id of a [[Behaviors]] failure behavior.
 		* @return `true` if the id was added; `false` if there is no failure behavior registered under it.
 		*/
-	inline final def onPauseFailedId(id: BehId): Boolean = pauseRegistry.addFailId(id)
+	inline final def onPauseFailedId(id: FailId): Boolean = pauseRegistry.addFailId(id)
 
 	protected def runOnUnpause(): Boolean = unpauseRegistry.run()
 
@@ -78,7 +78,7 @@ trait CanBePaused {
 		*/
 	inline final def onUnpause(f: () => Any): BehId = unpauseRegistry.add(f)
 
-	inline final def onUnpause[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): BehId = unpauseRegistry.add(tf)
+	inline final def onUnpause[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): TBehId = unpauseRegistry.add(tf)
 
 	/**
 		* Registers an already registered unpause behavior by its id.
@@ -95,7 +95,7 @@ trait CanBePaused {
 		* @param f The function to run when unpausing fails.
 		* @return The generated id of the registered function.
 		*/
-	inline final def onUnpauseFailed(f: Throwable => Any): BehId = unpauseRegistry.addFail(f)
+	inline final def onUnpauseFailed(f: Throwable => Any): FailId = unpauseRegistry.addFail(f)
 	
 	/**
 		* Registers an already registered failure behavior by its id.
@@ -103,7 +103,7 @@ trait CanBePaused {
 		* @param id The id of a [[Behaviors]] failure behavior.
 		* @return `true` if the id was added; `false` if there is no failure behavior registered under it.
 		*/
-	inline final def onUnpauseFailedId(id: BehId): Boolean = unpauseRegistry.addFailId(id)
+	inline final def onUnpauseFailedId(id: FailId): Boolean = unpauseRegistry.addFailId(id)
 
 	final def isPausedSignal(using ExecutionContext): Signal[Boolean] = FlagSignal().tap { signal =>
 		if (isPaused) signal.set() else signal.clear()

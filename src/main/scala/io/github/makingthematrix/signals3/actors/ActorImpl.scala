@@ -3,7 +3,7 @@ package io.github.makingthematrix.signals3.actors
 import io.github.makingthematrix.signals3.actors.Actor.*
 import io.github.makingthematrix.signals3.actors.HeartBeatStrategy.*
 import io.github.makingthematrix.signals3.generators.GeneratorStream
-import io.github.makingthematrix.signals3.{BehId, Behaviors, Closeable, CloseableFuture, CloseableSourceStream, Initializable, Logger, Pausable, SerialDispatchQueue, SourceStream, Stream}
+import io.github.makingthematrix.signals3.{BehId, Behaviors, Closeable, CloseableFuture, CloseableSourceStream, FailId, Initializable, Logger, PBehId, Pausable, SerialDispatchQueue, SourceStream, Stream, TBehId}
 import io.github.makingthematrix.signals3.Behaviors.*
 import io.github.makingthematrix.signals3.actors.SystemMsg.{Done, Ref, WrappedMsg}
 
@@ -56,8 +56,8 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	// the id of the actor's behavior - a partial function which tries to process an
 	// incoming message; the functions live in `Behaviors` and are retrieved by the id at the moment
 	// a message is processed; see the processMessages method.
-	private val behaviorStack = mutable.Stack[BehId]()
-	private final inline def currentBehavior: Option[BehId] = behaviorStack.headOption
+	private val behaviorStack = mutable.Stack[PBehId]()
+	private final inline def currentBehavior: Option[PBehId] = behaviorStack.headOption
 
 	// the "beating heart" of the actor; depending on the strategy, accumulated messages are processed at each beat or when the message appears (reactive).
 	private lazy val beat = GeneratorStream.heartbeat(() => interval())
@@ -111,9 +111,9 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		*
 		* @param id The id of a behavior registered in [[Behaviors]].
 		*/
-	override protected[actors] def setBehavior(id: BehId): Unit = setBehavior(id, None)
+	override protected[actors] def setBehavior(id: PBehId): Unit = setBehavior(id, None)
 
-	protected def setBehavior(id: BehId, p: Option[Promise[SystemMsg]]): Unit =
+	protected def setBehavior(id: PBehId, p: Option[Promise[SystemMsg]]): Unit =
 		if (currentBehavior.contains(id)) respondDone(p)
 		else Behaviors.getPBeh[Msg, State](id) match {
 			case Some(_) =>
@@ -206,7 +206,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		
 	inline final protected def respondDone(pOpt: Option[Promise[SystemMsg]]): Unit = respond(pOpt, Done)
 	
-	final protected def respondInvalidId(pOpt: Option[Promise[SystemMsg]], id: ActorId | BehId): Unit = {
+	final protected def respondInvalidId(pOpt: Option[Promise[SystemMsg]], id: ActorId | BehId | TBehId | PBehId | FailId): Unit = {
 		respond(pOpt, invalidId(id)); if (pOpt.isEmpty) Logger.error(s"Invalid ID: $id.")
 	}
 
@@ -295,7 +295,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		case (other, p)                   => respondUnhandledMsg(p, other.toString)
 	}
 
-	private def addOnBeat(tbehId: BehId, p: Option[Promise[SystemMsg]]): Unit = {
+	private def addOnBeat(tbehId: TBehId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (isClosed) respondActorIsClosed(p)
 		else if (onBeat(tbehId)) respondDone(p)
 		else respondInvalidId(p, tbehId)

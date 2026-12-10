@@ -1,13 +1,14 @@
 package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.*
-import Actor.{InvalidIdException, UnhandledMsgException}
 import io.github.makingthematrix.signals3.Behaviors.*
-import SystemMsg.*
+import io.github.makingthematrix.signals3.PBehId.*
 import io.github.makingthematrix.signals3.Utils.*
-import actors.Utils.*
+import io.github.makingthematrix.signals3.actors.Actor.{InvalidIdException, UnhandledMsgException}
+import io.github.makingthematrix.signals3.actors.ActorId.*
+import io.github.makingthematrix.signals3.actors.SystemMsg.*
+import io.github.makingthematrix.signals3.actors.Utils.*
 import munit.FunSuite
-import ActorId.*
 
 import scala.concurrent.Future
 import scala.concurrent.duration.*
@@ -284,13 +285,12 @@ class ActorSystemRemoteSpec extends FunSuite {
   // ============================================================================
 
   test("a grandchild spawned on the peer is discoverable through the cross-system registry") {
-	  import BehId.*
 	  
     val (a, b) = crossRegistered("a".act, "b".act)
     val behavior: PF[String, Int] = { case (msg, _) => Some(s"G:$msg") }
     val child = newActor(b, "kid".act)
-    Behaviors.registerPBeh("default".beh -> behavior)
-    val grandchild = spawn(child)(Spawn(actorId = "grandkid".act, behavior = "default".beh))
+    Behaviors.registerPBeh("default".pbeh -> behavior)
+    val grandchild = spawn(child)(Spawn(actorId = "grandkid".act, behavior = "default".pbeh))
     // no awaitRef here: the lookup must queue behind the pending Register
     resultCF(a ? AskForRef("grandkid".act, "b".act)) match {
       case Ref(ref) => expectSuccessCF(ref.asInstanceOf[ActorRef[String]] ? "1", "G:1")

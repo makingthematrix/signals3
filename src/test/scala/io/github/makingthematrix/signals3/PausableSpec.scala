@@ -2,6 +2,7 @@ package io.github.makingthematrix.signals3
 
 import io.github.makingthematrix.signals3.Utils.*
 import BehId.*
+import FailId.*
 
 class PausableSpec extends munit.FunSuite {
   import EventContext.Implicits.global
@@ -693,9 +694,9 @@ class PausableSpec extends munit.FunSuite {
 
   test("Pausable trait - onUnpauseFailedById attaches a failure behavior from the behavior library") {
     var caught: Option[Throwable] = None
-    assert(Behaviors.registerFail("spec-onunpausefailed-byid".beh -> ((t: Throwable) => caught = Some(t))))
+    assert(Behaviors.registerFail("spec-onunpausefailed-byid".fail -> ((t: Throwable) => caught = Some(t))))
     val pausable = new Pausable {}
-    assert(pausable.onUnpauseFailedId("spec-onunpausefailed-byid".beh))
+    assert(pausable.onUnpauseFailedId("spec-onunpausefailed-byid".fail))
     pausable.onUnpause { () =>  throw new RuntimeException("unpause failed")  }
 
     pausable.pause()

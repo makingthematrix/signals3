@@ -9,6 +9,7 @@ import scala.concurrent.duration.*
 import Utils.*
 import io.github.makingthematrix.signals3.Closeable.{CloseableSignal, CloseableStream}
 import BehId.*
+import FailId.*
 
 class CloseableSpec extends munit.FunSuite {
   import EventContext.Implicits.global
@@ -634,10 +635,10 @@ class CloseableSpec extends munit.FunSuite {
 
   test("onCloseFailedById attaches a failure behavior run when closing fails") {
     val s = Signal("")
-    assert(Behaviors.registerFail("spec-onclosefailed-byid".beh -> ((t: Throwable) => s ! t.getMessage)))
+    assert(Behaviors.registerFail("spec-onclosefailed-byid".fail -> ((t: Throwable) => s ! t.getMessage)))
 
     val closeable = new Closeable { }
-    assert(closeable.onCloseFailedId("spec-onclosefailed-byid".beh))
+    assert(closeable.onCloseFailedId("spec-onclosefailed-byid".fail))
     closeable.onClose { () => throw new RuntimeException("close failed") }
 
     // the close fails and the attached failure behavior receives the exception

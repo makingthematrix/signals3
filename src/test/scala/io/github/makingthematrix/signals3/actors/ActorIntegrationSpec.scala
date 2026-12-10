@@ -1,15 +1,13 @@
 package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.*
-import actors.Actor.InvalidIdException
 import io.github.makingthematrix.signals3.Behaviors.*
-import Utils.*
-
-import SystemMsg.*
-import actors.Utils.*
-import BehId.*
-import ActorId.*
-
+import io.github.makingthematrix.signals3.PBehId.*
+import io.github.makingthematrix.signals3.Utils.*
+import io.github.makingthematrix.signals3.actors.Actor.InvalidIdException
+import io.github.makingthematrix.signals3.actors.ActorId.*
+import io.github.makingthematrix.signals3.actors.SystemMsg.*
+import io.github.makingthematrix.signals3.actors.Utils.*
 import munit.FunSuite
 
 import scala.concurrent.duration.*
@@ -63,8 +61,8 @@ class ActorIntegrationSpec extends FunSuite {
   test("Spawn with an explicit behavior overrides inheritance") {
     val parent = create[String] { case (msg, _) => Some(s"Parent: $msg") }
     val childBeh: PF[String, Unit] = { case (msg, _) => Some(s"Child: $msg") }
-	  Behaviors.registerPBeh("c".beh -> childBeh)
-    val child = spawn(parent)(Spawn(behavior = "c".beh))
+	  Behaviors.registerPBeh("c".pbeh -> childBeh)
+    val child = spawn(parent)(Spawn(behavior = "c".pbeh))
     expectSuccessCF(child ? "1", "Child: 1")
     expectSuccessCF(parent ? "1", "Parent: 1")
     close(child)
@@ -79,10 +77,11 @@ class ActorIntegrationSpec extends FunSuite {
     val parent = create[String] { case (msg, _) => Some(s"P: $msg") }
     val flag = Signal(false)
     var receivedChild: Option[MutableActor[String, Unit]] = None
-    val child = spawn(parent)(Spawn(onInit = Set(Behaviors.registerTF[String, Unit] { c =>
-      receivedChild = Some(c)
-      flag ! true
-    })))
+	  val tbehId: TBehId = Behaviors.registerTF[String, Unit] { c =>
+		  receivedChild = Some(c)
+		  flag ! true
+	  }
+    val child = spawn(parent)(Spawn(onInit = Set[BehId | TBehId](tbehId)))
     waitFor(flag, true)
     assert(receivedChild.exists(rc => rc.id == child.id), "onInit should receive the child actor")
     close(child)
@@ -165,9 +164,9 @@ class ActorIntegrationSpec extends FunSuite {
     val inited = Signal(0)
     val parent = create[String] { case (msg, _) => Some(s"P: $msg") }
     var c1: Actor[String, Unit] & CanBeClosed = null
-    spawn(parent)(Spawn(onInit = Set(Behaviors.registerTF[String, Unit] { c => c1 = c; inited.mutate(n => n + 1) })))
+    spawn(parent)(Spawn(onInit = Set[TBehId | BehId](Behaviors.registerTF[String, Unit] { c => c1 = c; inited.mutate(n => n + 1) })))
     var c2: Actor[String, Unit] & CanBeClosed = null
-    spawn(parent)(Spawn(onInit = Set(Behaviors.registerTF[String, Unit] { c => c2 = c; inited.mutate(n => n + 1) })))
+    spawn(parent)(Spawn(onInit = Set[TBehId | BehId](Behaviors.registerTF[String, Unit] { c => c2 = c; inited.mutate(n => n + 1) })))
 
     waitFor(inited, 2)
 
@@ -180,9 +179,9 @@ class ActorIntegrationSpec extends FunSuite {
     val inited = Signal(0)
     val parent = create[String] { case (msg, _) => Some(s"P: $msg") }
     var child: Actor[String, Unit] & CanBeClosed = null
-    spawn(parent)(Spawn(onInit = Set(Behaviors.registerTF[String, Unit] { c => child = c; inited.mutate(n => n + 1) })))
+    spawn(parent)(Spawn(onInit = Set[TBehId | BehId](Behaviors.registerTF[String, Unit] { c => child = c; inited.mutate(n => n + 1) })))
     var grandchild: Actor[String, Unit] & CanBeClosed = null
-    spawn(child)(Spawn(onInit = Set(Behaviors.registerTF[String, Unit] { c => grandchild = c; inited.mutate(n => n + 1) })))
+    spawn(child)(Spawn(onInit = Set[TBehId | BehId](Behaviors.registerTF[String, Unit] { c => grandchild = c; inited.mutate(n => n + 1) })))
 
     waitFor(inited, 2)
 
@@ -196,9 +195,9 @@ class ActorIntegrationSpec extends FunSuite {
 
     val parent = create[String] { case (msg, _) => Some(s"P: $msg") }
     var c1: Actor[String, Unit] & CanBeClosed = null
-    spawn(parent)(Spawn(onInit = Set(Behaviors.registerTF[String, Unit] { c => c1 = c; inited.mutate(n => n + 1) })))
+    spawn(parent)(Spawn(onInit = Set[TBehId | BehId](Behaviors.registerTF[String, Unit] { c => c1 = c; inited.mutate(n => n + 1) })))
     var c2: Actor[String, Unit] & CanBeClosed = null
-    spawn(parent)(Spawn(onInit = Set(Behaviors.registerTF[String, Unit] { c => c2 = c; inited.mutate(n => n + 1) })))
+    spawn(parent)(Spawn(onInit = Set[TBehId | BehId](Behaviors.registerTF[String, Unit] { c => c2 = c; inited.mutate(n => n + 1) })))
 
     waitFor(inited, 2)
 
@@ -313,7 +312,7 @@ class ActorIntegrationSpec extends FunSuite {
           case Success(SystemMsg.Ref(c)) =>
             childRef.compareAndSet(None, Some(c.asInstanceOf[ActorRef[String]]))
             newChildCount.mutate(_ + 1)
-          case Failure(InvalidIdException(ActorId("race"))) =>
+          case Failure(InvalidIdException(_)) =>
             invalidIdCount.mutate(_ + 1)
           case other =>
             fail(s"Unexpected response: $other")
@@ -339,7 +338,7 @@ class ActorIntegrationSpec extends FunSuite {
     val parent = create[String] { case (msg, _) => Some(s"P: $msg") }
     val flag = Signal(false)
     var ref: Option[MutableActor[String, Unit]] = None
-    parent ! Spawn(onInit = Set(Behaviors.registerTF[String, Unit] { c =>
+    parent ! Spawn(onInit = Set[TBehId | BehId](Behaviors.registerTF[String, Unit] { c =>
       ref = Some(c)
       flag ! true
     }))

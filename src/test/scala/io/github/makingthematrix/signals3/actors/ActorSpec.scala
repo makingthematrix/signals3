@@ -1,12 +1,14 @@
 package io.github.makingthematrix.signals3.actors
 
+import io.github.makingthematrix.signals3.BehId.*
+import io.github.makingthematrix.signals3.Behaviors.*
+import io.github.makingthematrix.signals3.PBehId.*
+import io.github.makingthematrix.signals3.TBehId.*
 import io.github.makingthematrix.signals3.Utils.*
+import io.github.makingthematrix.signals3.actors.ActorId.*
+import io.github.makingthematrix.signals3.actors.SystemMsg.*
 import io.github.makingthematrix.signals3.{Behaviors, Closeable, CloseableFuture, EventContext, Logger, Signal, SourceSignal, SourceStream, Stream, Threading}
 import munit.FunSuite
-import io.github.makingthematrix.signals3.Behaviors.*
-import io.github.makingthematrix.signals3.BehId.*
-import io.github.makingthematrix.signals3.actors.SystemMsg.*
-import io.github.makingthematrix.signals3.actors.ActorId.*
 
 import scala.concurrent.TimeoutException
 import scala.concurrent.duration.*
@@ -224,11 +226,11 @@ class ActorSpec extends FunSuite{
 	test("SetBehavior pushes and UnwindBehavior pops the behavior stack") {
 		val actor = create[String] { case (msg, _) => Some(s"Outer: $msg") }
 		val inner: PF[String, Unit] = { case (msg, _) => Some(s"Inner: $msg") }
-		Behaviors.registerPBeh("stack_inner".beh -> inner)
+		Behaviors.registerPBeh("stack_inner".pbeh -> inner)
 
 		assertEquals(resultCF(actor ? "1"), "Outer: 1")
 
-		expectSuccessCF(actor ? SetBehavior("stack_inner".beh), Done)
+		expectSuccessCF(actor ? SetBehavior("stack_inner".pbeh), Done)
 		assertEquals(resultCF(actor ? "2"), "Inner: 2")
 
 		expectSuccessCF(actor ? UnwindBehavior, Done)
@@ -239,13 +241,13 @@ class ActorSpec extends FunSuite{
 
 	test("SetBehavior with the id of the current behavior is a no-op") {
 		val outer: PF[String, Unit] = { case (msg, _) => Some(s"Outer: $msg") }
-		Behaviors.registerPBeh("noop_outer".beh -> outer)
-		val actor = ActorBuilder[String]().setBehavior("noop_outer".beh).build()
+		Behaviors.registerPBeh("noop_outer".pbeh -> outer)
+		val actor = ActorBuilder[String]().setBehavior("noop_outer".pbeh).build()
 
 		// setting the current behavior again succeeds without pushing it on the stack, so the single
 		// unwind below pops the builder's behavior back to the empty-id sentinel - if the no-op pushed
 		// the id instead, the behavior would be restored and the message would be handled
-		expectSuccessCF(actor ? SetBehavior("noop_outer".beh), Done)
+		expectSuccessCF(actor ? SetBehavior("noop_outer".pbeh), Done)
 		expectSuccessCF(actor ? UnwindBehavior, Done)
 		assert(tryResultCF(actor ? "1").isFailure, "setting the current behavior again should not push it on the stack")
 
@@ -254,14 +256,14 @@ class ActorSpec extends FunSuite{
 
 	test("SetBehavior with an unknown id fails with InvalidId") {
 		val actor = create[Int] { case _ => None }
-		expectFailureCF(actor ? SetBehavior("no_such_behavior".beh), Actor.InvalidIdException("no_such_behavior".beh))
+		expectFailureCF(actor ? SetBehavior("no_such_behavior".pbeh), Actor.InvalidIdException("no_such_behavior".beh))
 		close(actor)
 	}
 
 	test("UnwindBehavior below the last behavior is a silent no-op") {
 		val outer: PF[String, Unit] = { case (msg, _) => Some(s"Outer: $msg") }
-		Behaviors.registerPBeh("unwind_outer".beh -> outer)
-		val actor = ActorBuilder[String]().setBehavior("unwind_outer".beh).build()
+		Behaviors.registerPBeh("unwind_outer".pbeh -> outer)
+		val actor = ActorBuilder[String]().setBehavior("unwind_outer".pbeh).build()
 
 		// unwinding the only behavior empties the stack - the actor is dormant
 		expectSuccessCF(actor ? UnwindBehavior, Done)
@@ -282,8 +284,8 @@ class ActorSpec extends FunSuite{
 		assert(!cf.future.isCompleted, "the ask should stay pending while the actor has no behavior")
 
 		// once a behavior is set, the buffered message is processed by it (system messages go first)
-		Behaviors.registerPBeh("dormant-spec-pbeh".beh -> ({ case (m, _) => Some("got:" + m) }: PF[String, Int]))
-		expectSuccessCF(actor ? SetBehavior("dormant-spec-pbeh".beh), Done)
+		Behaviors.registerPBeh("dormant-spec-pbeh".pbeh -> ({ case (m, _) => Some("got:" + m) }: PF[String, Int]))
+		expectSuccessCF(actor ? SetBehavior("dormant-spec-pbeh".pbeh), Done)
 		assertEquals(resultCF(cf), "got:hello")
 
 		close(actor)
@@ -296,11 +298,11 @@ class ActorSpec extends FunSuite{
 			.setBehaviorPF { case (m, _) => Some(s"Outer:$m") }
 			.build()
 		val inner: PF[String, Int] = { case (m, _) => Some(s"Inner:$m") }
-		Behaviors.registerPBeh("dead-inner-spec".beh -> inner)
-		expectSuccessCF(actor ? SetBehavior("dead-inner-spec".beh), Done)
+		Behaviors.registerPBeh("dead-inner-spec".pbeh -> inner)
+		expectSuccessCF(actor ? SetBehavior("dead-inner-spec".pbeh), Done)
 		assertEquals(resultCF(actor ? "1"), "Inner:1")
 
-		assert(Behaviors.unregister("dead-inner-spec".beh)) // the current behavior dies
+		assert(Behaviors.unregister("dead-inner-spec".pbeh)) // the current behavior dies
 
 		// the dead behavior is reported, unwound from the stack, and the previous one takes over
 		assertEquals(resultCF(actor ? "2"), "Outer:2")
@@ -314,8 +316,8 @@ class ActorSpec extends FunSuite{
 	test("a composite behavior drives the actor through its id") {
 		val pfA: PF[String, Int] = { case ("a", _) => Some("A:a") }
 		val pfB: PF[String, Int] = { case ("b", _) => Some("B:b") }
-		PBeh.or("spec-actor-composite".beh, "ac-a".beh -> pfA, "ac-b".beh -> pfB)
-		val actor = ActorBuilder[String, Int](0).setBehavior("spec-actor-composite".beh).build()
+		PBeh.or("spec-actor-composite".pbeh, "ac-a".pbeh -> pfA, "ac-b".pbeh -> pfB)
+		val actor = ActorBuilder[String, Int](0).setBehavior("spec-actor-composite".pbeh).build()
 
 		assertEquals(resultCF(actor ? "a"), "A:a")
 		assertEquals(resultCF(actor ? "b"), "B:b")
@@ -323,8 +325,8 @@ class ActorSpec extends FunSuite{
 
 		// an "and" composite stays partial: a message neither behavior handles ends with a failed ask, not a crash
 		val pfC: PF[String, Int] = { case ("c", _) => Some("C:c") }
-		PBeh.and("spec-actor-composite-and".beh, "ac-c".beh -> pfC, "ac-d".beh -> pfB)
-		val actor2 = ActorBuilder[String, Int](0).setBehavior("spec-actor-composite-and".beh).build()
+		PBeh.and("spec-actor-composite-and".pbeh, "ac-c".pbeh -> pfC, "ac-d".pbeh -> pfB)
+		val actor2 = ActorBuilder[String, Int](0).setBehavior("spec-actor-composite-and".pbeh).build()
 		assert(tryResultCF(actor2 ? "z").isFailure, "a message nobody handles should end up unhandled")
 		close(actor2)
 	}
@@ -1015,10 +1017,10 @@ class ActorSpec extends FunSuite{
 
 	test("onBeatId attaches a heartbeat behavior from the behavior library") {
 		val actor = new ActorImpl[Unit, Int]("spec-onbeat-byid-actor".act, 0, HeartBeatStrategy.Linear(20L.millis))
-		assert(registerTBeh[Unit, Int]("spec-onbeat-byid".beh -> { a => a.state += 1 }))
+		assert(registerTBeh[Unit, Int]("spec-onbeat-byid".tbeh -> { a => a.state += 1 }))
 		assert(!actor.isInitialized)
-		assert(actor.onBeat("spec-onbeat-byid".beh))
-		assert(!actor.onBeat("spec-never-registered-tbeh".beh))
+		assert(actor.onBeat("spec-onbeat-byid".tbeh))
+		assert(!actor.onBeat("spec-never-registered-tbeh".tbeh))
 
 		actor.initialize()
 		Thread.sleep(120L) // at 20ms beats the attached behavior must fire several times

@@ -1,6 +1,6 @@
 package io.github.makingthematrix.signals3.actors
 
-import io.github.makingthematrix.signals3.BehId
+import io.github.makingthematrix.signals3.{BehId, PBehId, TBehId}
 
 import scala.annotation.static
 import scala.concurrent.ExecutionContext
@@ -52,14 +52,14 @@ import scala.reflect.{ClassTag, TypeTest}
 	*/
 enum SystemMsg {
 	case Pause, Unpause, Close, Done, InvalidId, InvalidState
-	case SetBehavior(pbehId: BehId)
+	case SetBehavior(pbehId: PBehId)
 	case UnwindBehavior
-	case AddOnBeat(tbehId: BehId)
+	case AddOnBeat(tbehId: TBehId)
 	case AddOnInit(behId: BehId)
 	case AddOnPause(behId: BehId)
 	case AddOnUnpause(behId: BehId)
 	case AddOnClose(behId: BehId)
-	case RemoveOnBeat(tbehId: BehId)
+	case RemoveOnBeat(tbehId: TBehId)
 	case RemoveOnInit(behId: BehId)
 	case RemoveOnPause(behId: BehId)
 	case RemoveOnUnpause(behId: BehId)
@@ -70,10 +70,10 @@ enum SystemMsg {
 	case ResetOnUnpause
 	case ResetOnClose
 	case Spawn(actorId: ActorId = ActorId.Empty,
-	           behavior: BehId = BehId.Empty,
+	           behavior: PBehId = PBehId.Empty,
 	           heartbeat: Option[HeartBeatStrategy] = None,
-	           onInit: Set[BehId] = Set.empty,
-	           onBeat: Set[BehId] = Set.empty,
+	           onInit: Set[BehId | TBehId] = Set.empty,
+	           onBeat: Set[TBehId] = Set.empty,
 	           onPause: Set[BehId] = Set.empty,
 	           onUnpause: Set[BehId] = Set.empty,
 	           onClose: Set[BehId] = Set.empty,

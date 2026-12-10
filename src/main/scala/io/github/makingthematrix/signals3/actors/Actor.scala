@@ -4,7 +4,7 @@ import io.github.makingthematrix.signals3.Behaviors.PF
 import io.github.makingthematrix.signals3.actors.Actor.unhandledMsg
 import io.github.makingthematrix.signals3.actors.ActorPath.Direct
 import io.github.makingthematrix.signals3.actors.SystemMsg.WrappedMsg
-import io.github.makingthematrix.signals3.{BehId, Behaviors, CanBeClosed, CanBeInitialized, CanBePaused, CloseableFuture, DispatchQueue, SourceStream, Stream}
+import io.github.makingthematrix.signals3.{BehId, Behaviors, CanBeClosed, CanBeInitialized, CanBePaused, CloseableFuture, DispatchQueue, FailId, PBehId, SourceStream, Stream, TBehId}
 
 import scala.Conversion.into
 import scala.annotation.static
@@ -213,13 +213,13 @@ object Actor {
 	/**
 		* A special type of failure indicating that the actor ID is invalid
 		*/
-	final case class InvalidIdException(id: ActorId | BehId) extends IllegalArgumentException(s"Invalid id: $id")
+	final case class InvalidIdException(id: ActorId | BehId | TBehId | PBehId | FailId) extends IllegalArgumentException(s"Invalid id: $id")
 	
 	/**
 		* A special type of response, indicating that an invalid actor ID was provided.
 		* @return a failed `CloseableFuture` with an `InvalidIdException`.
 		*/
-	inline def invalidId[Msg](id: ActorId | BehId)(using ExecutionContext): CloseableFuture[Msg] =
+	inline def invalidId[Msg](id: ActorId | BehId | TBehId | PBehId | FailId)(using ExecutionContext): CloseableFuture[Msg] =
 		CloseableFuture.failed(InvalidIdException(id))
 
 	/**
