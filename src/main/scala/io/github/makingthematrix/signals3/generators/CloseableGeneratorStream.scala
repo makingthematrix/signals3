@@ -1,7 +1,6 @@
 package io.github.makingthematrix.signals3.generators
 
-import io.github.makingthematrix.signals3.Closeable
-import io.github.makingthematrix.signals3.generators.GeneratorStream.EPausable
+import io.github.makingthematrix.signals3.{Closeable, Pausable}
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.FiniteDuration
@@ -23,36 +22,32 @@ import scala.concurrent.duration.FiniteDuration
   * @param generate A function that creates a new event `E` every time it's called. The event will be resealed in
   *                 the stream. If the function throws an exception, no event will be generated, but the generator
   *                 will call the `generate` function again, after `interval`. The exception will be ignored.
-  * @param paused   A function called on each event to check if the generator is paused. If it returns `true`,
-  *                 the `generate` function will not be called.
   * @tparam E       The type of the generated event.
   */
 class CloseableGeneratorStream[E] protected[signals3] (interval: FiniteDuration | (() => FiniteDuration),
-                                                       generate: () => E,
-                                                       override val paused: () => Boolean)
+                                                       generate: () => E)
                                                       (using ExecutionContext)
-  extends GeneratorStream[E](interval) with Closeable with EPausable {
+  extends GeneratorStream[E](interval) with Closeable with Pausable {
 
   override protected def onBeat(): Unit = {
     super.onBeat()
-    if (!paused()) publish(generate())
+    if (!isPaused && !isClosed) publish(generate())
   }
+	
+  onClose { () => beat.close() }
+	onPause { () => beat.pause() }
+	onUnpause { () => beat.unpause() }
+	
+  override def force(): Unit = if (!isClosed && !isPaused) super.force()
 
-  /**
-    * Closes the generator permanently. There will be no further calls to `generate`, `interval`, and `paused`.
-    */
-  override inline def closeAndCheck(): Boolean = beat.closeAndCheck()
+  override def pause(): Boolean = if (!isClosed) super.pause() else false
+  override def unpause(): Boolean = if (!isClosed) super.unpause() else false
 
-  /**
-    * Checks if the generator is closed.
-    *
-    * @return `true` if the generator was closed
-    */
-  override inline def isClosed: Boolean = beat.isClosed
-
-  /**
-    * Registers a snippet of code to execute when the generator is closed.
-    * @param body Logic that is going to be executed when the generator is closed.
-    */
-  override inline def onClose(body: => Unit): Unit = beat.onClose(body)
+	override def closeAndCheck(): Boolean = 
+		if (isClosed) false 
+		else if (super.closeAndCheck()) {
+			resetOnPause()
+			resetOnUnpause()
+			true
+		} else false
 }

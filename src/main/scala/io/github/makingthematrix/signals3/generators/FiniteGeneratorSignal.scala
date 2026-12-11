@@ -1,12 +1,11 @@
 package io.github.makingthematrix.signals3.generators
 
 import io.github.makingthematrix.signals3.Finite.FiniteSignal
-import io.github.makingthematrix.signals3.{Finite, Indexed}
+import io.github.makingthematrix.signals3.{Finite, Indexed, Pausable}
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.FiniteDuration
 import scala.util.chaining.scalaUtilChainingOps
-import GeneratorSignal.VPausable
 
 /**
   * A [[Finite]] signal capable of generating new values in the given intervals of time, by iterating over a collection
@@ -30,10 +29,9 @@ import GeneratorSignal.VPausable
   * @tparam V       The type of the signal's value.
   */
 class FiniteGeneratorSignal[V] protected[signals3] (interval: FiniteDuration | (V => FiniteDuration),
-                                                    val values: Iterable[V],
-                                                    override val paused: V => Boolean)
+                                                    val values: Iterable[V])
                                                    (using ec: ExecutionContext)
-  extends GeneratorSignal[V](values.head, interval) with Finite[V] with Indexed with VPausable[V] {
+  extends GeneratorSignal[V](values.head, interval) with Finite[V] with Indexed with Pausable {
   inc() // the first value in values becomes the initial value, so we already increase the counter to 1
   private val it = values.tail.iterator
 
@@ -41,7 +39,7 @@ class FiniteGeneratorSignal[V] protected[signals3] (interval: FiniteDuration | (
 
   override protected def onBeat(): Unit = {
     super.onBeat()
-    if (!currentValue.exists(paused) && !isClosed) {
+    if (!isClosed && !isPaused) {
       val v = it.next()
       inc()
       publish(v, ec)
@@ -59,6 +57,8 @@ class FiniteGeneratorSignal[V] protected[signals3] (interval: FiniteDuration | (
     * A [[io.github.makingthematrix.signals3.TakeSignal]] which will publish all the events from the generator except the last one. See [[Finite.last]].
     */
   lazy val init: FiniteSignal[V] = this.take(values.size - 1)
+  
+  override def force(): Unit = if (!isClosed && !isPaused) super.force()
 }
 
 object FiniteGeneratorSignal {
@@ -73,7 +73,7 @@ object FiniteGeneratorSignal {
     */
   def apply[V](values: Iterable[V], interval: FiniteDuration | (V => FiniteDuration))
               (using ExecutionContext): FiniteGeneratorSignal[V] =
-    new FiniteGeneratorSignal[V](interval, values, (_: V) => false).tap(_.initialize())
+    new FiniteGeneratorSignal[V](interval, values).tap(_.initialize())
 
   /**
     * Creates a [[Finite]] signal which goes through values obtained by calling a function that returns an option of
@@ -93,6 +93,6 @@ object FiniteGeneratorSignal {
       override def hasNext: Boolean = value.isDefined
       override def next(): V = value.get.tap { _ => value = generate() }
     })
-    new FiniteGeneratorSignal[V](interval, it, (_: V) => false).tap(_.initialize())
+    new FiniteGeneratorSignal[V](interval, it).tap(_.initialize())
   }
 }

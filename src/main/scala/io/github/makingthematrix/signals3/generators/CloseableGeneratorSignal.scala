@@ -1,10 +1,9 @@
 package io.github.makingthematrix.signals3.generators
 
-import io.github.makingthematrix.signals3.Closeable
+import io.github.makingthematrix.signals3.{Closeable, Pausable}
 
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.FiniteDuration
-import GeneratorSignal.VPausable
 
 /**
   * A signal capable of generating new values in the given intervals of time. The interval can be given either as
@@ -31,26 +30,29 @@ import GeneratorSignal.VPausable
   */
 class CloseableGeneratorSignal[V] protected[signals3] (init: V,
                                                        update: V => V,
-                                                       interval: FiniteDuration | (V => FiniteDuration),
-                                                       override val paused: V => Boolean)
+                                                       interval: FiniteDuration | (V => FiniteDuration))
                                                       (using ec: ExecutionContext)
-  extends GeneratorSignal[V](init, interval) with Closeable with VPausable[V] {
+  extends GeneratorSignal[V](init, interval) with Closeable with Pausable {
   override protected def onBeat(): Unit = {
     super.onBeat()
-    if (!currentValue.exists(paused) && !isClosed) currentValue.foreach(v => publish(update(v), ec))
+    if (!isPaused && !isClosed) currentValue.foreach(v => publish(update(v), ec))
   }
 
-  /**
-    * Closes the generator permanently. There will be no further calls to `update`, `interval`, and `paused`.
-    */
-  override inline def closeAndCheck(): Boolean = beat.closeAndCheck()
+	onClose { () => beat.close() }
+	onPause { () => beat.pause() }
+	onUnpause { () => beat.unpause() }
 
-  /**
-    * Checks if the generator is closed.
-    *
-    * @return `true` if the generator was closed
-    */
-  override inline def isClosed: Boolean = beat.isClosed
+  override def force(): Unit = if (!isClosed && !isPaused) super.force()
 
-  override inline def onClose(body: => Unit): Unit = beat.onClose(body)
+  override def pause(): Boolean = if (!isClosed) super.pause() else false
+  override def unpause(): Boolean = if (!isClosed) super.unpause() else false
+
+
+	override def closeAndCheck(): Boolean =
+		if (isClosed) false
+		else if (super.closeAndCheck()) {
+			resetOnPause()
+			resetOnUnpause()
+			true
+		} else false
 }

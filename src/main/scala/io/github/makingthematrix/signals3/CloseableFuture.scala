@@ -51,19 +51,6 @@ abstract class CloseableFuture[+T](using ec: ExecutionContext)
     */
   def fail(th: Throwable): Boolean
 
-  /** Adds a callback for when the future is closed (but not failed for any other reason).
-    * There can be more than one `onClose` callback.
-    * Returns the reference to itself so it can be chained with other `CloseableFuture` methods.
-    *
-    * @param body The callback code
-    * @return The reference to itself
-    */
-  override def onClose(body: => Unit): Unit =
-    if (isCloseable) future.onComplete {
-      case Failure(Closed) => body
-      case _ =>
-    }
-
   /** If the future is actually closeable, adds a timeout after which this future will be closed.
     * In theory, it's possible to add more than one timeout - the shortest one will close all others.
     * Returns the reference to itself so it can be chained with other `CloseableFuture` methods.
@@ -359,6 +346,34 @@ abstract class CloseableFuture[+T](using ec: ExecutionContext)
 
       override def onSubscribe(): Unit = {}
     }.tap(eventContext.register)
+
+  /** A shorthand for a `foreach` which only purpose is to publish events emitted by this closeable future in 
+    * a given [[SourceStream]]. The subscriber function will be called in the execution context of the original publisher.
+    *
+    * @see [[SourceStream]]
+    * @param stream The source stream in which events emitted by this stream will be published.
+    */
+  inline final def pipeTo[Z >: T](stream: SourceStream[Z]): Unit = foreach(stream ! _)
+
+  /** An alias for `pipeTo`.
+    *
+    * @param stream The source stream in which events emitted by this stream will be published.
+    */
+  inline final def |[Z >: T](stream: SourceStream[Z]): Unit = pipeTo(stream)
+  
+  /** A shorthand for a `foreach` which only purpose is to publish events emitted by this closeable future in 
+    * a given [[SourceSignal]]. The subscriber function will be called in the execution context of the original publisher.
+    *
+    * @see [[SourceSignal]]
+    * @param signal The source stream in which events emitted by this stream will be published.
+    */
+  inline final def pipeTo[Z >: T](signal: SourceSignal[Z]): Unit = foreach(signal ! _)
+
+  /** An alias for `pipeTo`.
+    *
+    * @param signal The source stream in which events emitted by this stream will be published.
+    */
+  inline final def |[Z >: T](signal: SourceSignal[Z]): Unit = pipeTo(signal)
 }
 
 /** `CloseableFuture` is an object that for all practical uses works like a future but enables the user to close the operation.
@@ -452,7 +467,7 @@ object CloseableFuture {
     else {
       val p = Promise[Unit]()
       val task = schedule(() => p.trySuccess(()), duration.toMillis)
-      new ActuallyCloseable(p).tap { _ .onClose(task.cancel()) }
+      new ActuallyCloseable(p).tap { _.onClose { _ => task.cancel() } }
     }
 
   /** Creates an empty closeable future which will repeat the mapped computation every given `interval` until
@@ -466,15 +481,16 @@ object CloseableFuture {
     *       call will be executed a bit earlier than `interval` to accommodate that. The next calls should be executed
     *       as planned, unless external causes will make another delay, after which the `repeat` method will again
     *       try to adjust by shortening the delay for the consecutive call.
-    *
     * @param interval The initial delay and the consecutive time interval between repeats.
-    * @param body A task repeated every `interval`. If `body` throws an exception, the method will ignore it and
-    *             call `body` again, after `interval`.
-    * @return A closeable future representing the whole process.
+    * @param body     A task repeated every `interval`. If `body` throws an exception, the method will ignore it and
+    *                 call `body` again, after `interval`.
+    *
+    * @return         A closeable future representing the whole process. It can be restarted with [[Repeat.restart]].
     */
-  final def repeat(interval: FiniteDuration)(body: => Unit)(using ExecutionContext): CloseableFuture[Unit] = {
+  final def repeat(interval: FiniteDuration)(body: => Unit)(using ExecutionContext): RepeatableFuture = {
     val intervalMillis = interval.toMillis
     @volatile var last = System.currentTimeMillis
+
     def calcInterval(): FiniteDuration = {
       val now = System.currentTimeMillis
       val error = now - last - intervalMillis
@@ -482,10 +498,7 @@ object CloseableFuture {
       FiniteDuration.apply(intervalMillis - (error / 2L) - 1L, MILLISECONDS)
     }
 
-    if (intervalMillis <= 0L)
-      successful(Try(body))
-    else
-      repeatVariant(calcInterval)(body)
+    new RepeatableFuture(calcInterval)(body)
   }
 
   /** Creates an empty closeable future which will repeat the mapped computation until closed. At creation,
@@ -498,29 +511,15 @@ object CloseableFuture {
     * @param interval The function returning the delay to the first and then to each next execution.
     * @param body A task repeated every `interval`. If `body` throws an exception, the method will ignore it and
     *             call `body` again, after `interval`.
-    * @return A closeable future representing the whole process.
+    * @return A closeable future representing the whole process. It can be restarted with [[Repeat.restart]] -
+    *         the `interval` function is then called again to obtain the delay to the next execution.
     */
-  final def repeatVariant(interval: () => FiniteDuration)(body: => Unit)(using ExecutionContext): CloseableFuture[Unit] =
-    new ActuallyCloseable(Promise[Unit]()) {
-      inline def sched(t: FiniteDuration): TimerTask = schedule(() => { Try(body); startNewTimeoutLoop() }, t.toMillis)
-
-      @volatile private var closed: Boolean = false
-      @volatile private var task: TimerTask = sched(interval())
-
-      private def startNewTimeoutLoop(): Unit =
-        if (!closed)
-          task = sched(interval())
-
-      override def closeAndCheck(): Boolean = {
-        task.cancel()
-        closed = true
-        super.closeAndCheck()
-      }
-    }
+  final def repeatVariant(interval: () => FiniteDuration)(body: => Unit)(using ExecutionContext): RepeatableFuture =
+    new RepeatableFuture(interval)(body)
 
   private val timer: Timer = new Timer()
 
-  private final def schedule(f: () => Any, delay: Long): TimerTask =
+  final def schedule(f: () => Any, delay: Long): TimerTask =
     new TimerTask {
       override def run(): Unit = f()
     }.tap {

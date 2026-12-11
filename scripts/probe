@@ -1,0 +1,5 @@
+#!/bin/sh
+# scripts/probe - compiles a snippet inside the main sources and cleans up.
+# The script is scripts/src/Probe.scala (run "scripts/probe --help" for its options);
+# this file only starts it with Scala CLI.
+exec "$(dirname "$0")/src/launch" Probe "$@"

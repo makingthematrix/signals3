@@ -1,11 +1,11 @@
 package io.github.makingthematrix.signals3.generators
 
 import io.github.makingthematrix.signals3.priv.EventSource.NoAutowiring
-import io.github.makingthematrix.signals3.{CloseableFuture, Stream}
+import io.github.makingthematrix.signals3.{CloseableFuture, Initializable, Logger, RepeatableFuture, Stream}
 
-import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.FiniteDuration
+import scala.util.Try
 import scala.util.chaining.scalaUtilChainingOps
 
 /**
@@ -25,31 +25,36 @@ import scala.util.chaining.scalaUtilChainingOps
   */
 abstract class GeneratorStream[E] protected[signals3] (interval: FiniteDuration | (() => FiniteDuration))
                                                       (using ExecutionContext)
-  extends Stream[E] with NoAutowiring {
-
-  protected lazy val beat: CloseableFuture[Unit] =
+  extends Stream[E] with Initializable with NoAutowiring {
+	
+  protected lazy val beat: RepeatableFuture =
     (interval match {
        case intv: FiniteDuration         => CloseableFuture.repeat(intv)(_)
        case intv: (() => FiniteDuration) => CloseableFuture.repeatVariant(intv)(_)
     }) {
       onBeat()
     }
+	
+  protected def onBeat(): Unit = if (!isInitialized) initialize()
+	
+	onInit { () => beat }
+	onInitFailed { t => Logger.error(s"GeneratorStream initialization failed: ${t.getMessage}") }
 
-  private val isInitialized: AtomicBoolean = new AtomicBoolean(false)
-
-  protected def onBeat(): Unit = if (!isInitialized.getAndSet(true)) beat
-
-  protected[signals3] final def initialize(): Unit = {
-    isInitialized.set(true)
-    beat
+  /**
+    * Calls `onBeat` immediately and resets the beat so that the next call to `onBeat` planned by the beat logic
+    * will happen after the full `interval` counted from the moment of calling this method. Without the reset,
+    * the beat logic would not know about this call and would call `onBeat` again in its own time.
+    *
+    * If `onBeat` throws an exception, it is ignored - just like in the beat logic - and the beat is still reset.
+    * If restart happens when onBeat is already running, onBeat will be allowed to complete.
+    */
+  def force(): Unit = {
+    Try(onBeat())
+    beat.restart()
   }
 }
 
 object GeneratorStream {
-  private[signals3] trait EPausable {
-    val paused: () => Boolean
-  }
-
   /**
     * Creates a [[Closeable]] stream which generates a new event every `interval` by calling the `generate` function
     * which returns an event and publishing it.
@@ -59,16 +64,13 @@ object GeneratorStream {
     *                 the generator will call the `generate` function again, after `interval`. The exception
     *                 will be ignored.
     * @param interval Time to the next event generation (to the first event as well). 
-    * @param paused   A function called on each event to check if the generator is paused. If it returns `true`,
-    *                 the `generate` function will not be called. Optional. By default the generator is never paused.
     * @tparam E       The type of the generated event.
     * @return         A new generator stream.
     */
   def apply[E](generate: () => E,
-               interval: FiniteDuration,
-               paused  : () => Boolean = () => false)
+               interval: FiniteDuration)
               (using ExecutionContext): CloseableGeneratorStream[E] =
-    new CloseableGeneratorStream[E](interval, generate, paused).tap(_.initialize())
+    new CloseableGeneratorStream[E](interval, generate).tap(_.initialize())
 
   /**
     * Creates a stream which generates a new event every `interval` by calling the `generate` function which
@@ -85,7 +87,7 @@ object GeneratorStream {
     */
   def generate[E](interval: FiniteDuration | (() => FiniteDuration))(body: => E)
                  (using ExecutionContext): CloseableGeneratorStream[E] =
-    new CloseableGeneratorStream[E](interval, () => body, () => false).tap(_.initialize())
+    new CloseableGeneratorStream[E](interval, () => body).tap(_.initialize())
 
   /**
     * Creates a [[Closeable]] stream which publishes the same event every `interval`.
@@ -98,7 +100,7 @@ object GeneratorStream {
     */
   def repeat[E](event: E, interval: FiniteDuration | (() => FiniteDuration))
                (using ExecutionContext): CloseableGeneratorStream[E] =
-    new CloseableGeneratorStream[E](interval, () => event, () => false).tap(_.initialize())
+    new CloseableGeneratorStream[E](interval, () => event).tap(_.initialize())
 
   /**
     * A utility method that creates a [[Closeable]] stream which publishes `Unit` every given `interval`.

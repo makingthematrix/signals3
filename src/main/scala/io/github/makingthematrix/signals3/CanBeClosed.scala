@@ -1,9 +1,12 @@
 package io.github.makingthematrix.signals3
 
-import io.github.makingthematrix.signals3.priv.DoneSignal
+import io.github.makingthematrix.signals3.Behaviors.TF
+import io.github.makingthematrix.signals3.actors.MutableActor
+import io.github.makingthematrix.signals3.priv.BehaviorRegistry
 
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.concurrent.ExecutionContext
+import scala.reflect.ClassTag
 import scala.util.chaining.scalaUtilChainingOps
 
 /**
@@ -12,7 +15,8 @@ import scala.util.chaining.scalaUtilChainingOps
  * Implements automatic cleanup and resource management through the closeable lifecycle.
  */
 trait CanBeClosed {
-  private val closed: AtomicBoolean = new AtomicBoolean(false)
+  protected val closed: AtomicBoolean = new AtomicBoolean(false)
+  private val registry = BehaviorRegistry("Close")
 
   /**
    * Checks if the stream/signal is already closed.
@@ -23,28 +27,65 @@ trait CanBeClosed {
 
   protected def closeAndCheck(): Boolean =
     if (!closed.getAndSet(true)) {
-      callOnClose()
-      true
+      if (runOnClose()) true
+      else {
+        closed.set(false)
+        false
+      }
     } else false
+
+  protected def runOnClose(): Boolean = registry.run()
+
+	protected def runOnClose[Msg : ClassTag, State : ClassTag](actor: MutableActor[Msg, State]): Boolean = 
+		registry.run(actor)
+
+	protected def resetOnClose(): Unit = registry.reset()
 
   /**
    * Registers a block of code that should be called exactly once when the closeable is being closed.
-   * @param body Logic that is going to be executed when the closeable is closed.
+   * The function is registered in [[Behaviors]] under a generated id and unregistered there after
+   * a successful close.
+   *
+   * @param f The code to run when the closeable is closed.
+   * @return The generated id of the registered function - save it to `Behaviors.unregister` the
+   *         function manually, if you ever need to.
    */
-  def onClose(body: => Unit): Unit =
-    _onClose = (() => body) :: _onClose
+  inline final def onClose(f: () => Any): Unit = registry.addOneShot(f)
 
-  private final inline def callOnClose(): Unit = _onClose.foreach(_())
+	inline final def onClose[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): Unit = 
+		registry.addOneShot(tf)
 
-  private var _onClose: List[() => Unit] = Nil
+	/**
+   * Registers an already registered close behavior by its id.
+   *
+   * @param id The id of a [[Behaviors]] behavior.
+   * @return `true` if the id was added; `false` if there is no behavior registered under it.
+   */
+  inline final def onClose(id: BehId): Boolean = registry.addId(id)
 
   /**
-   * Returns a signal that works on a given [[scala.concurrent.ExecutionContext]]; it starts with the value set to `false` (unless it's
-   * created after the closeable is already closed) and it will be set to `true` when the closeable is closed.
+   * Registers a failure behavior with a function taking the exception; the function is registered
+   * in [[Behaviors]] under a generated id.
    *
-   * @param ec The execution context on which the signal will be executed (implicit).
-   * @return A signal that will be set to `true` when the closeable is closed.
+   * @param f The function to run when the close fails.
+   * @return The generated id of the registered function.
    */
-  def isClosedSignal(using ExecutionContext): Signal[Boolean] =
-    DoneSignal().tap { signal => if (isClosed) signal.done() else onClose(signal.done()) }
+  inline final def onCloseFailed(f: Throwable => Any): Unit = registry.addFailOneShot(f)
+
+  /**
+   * Registers an already registered failure behavior by its id.
+   *
+   * @param id The id of a [[Behaviors]] failure behavior.
+   * @return `true` if the id was added; `false` if there is no failure behavior registered under it.
+   */
+  inline final def onCloseFailedId(id: FailId): Boolean = registry.addFailId(id)
+
+  final def isClosedSignal(using ExecutionContext): Signal[Boolean] = FlagSignal().tap { signal =>
+    if (isClosed) signal.set() else {
+      onClose(() => signal.set())
+      onCloseFailed(_ => signal.clear())
+    }
+  }
+
+	inline final def removeOnClose(id: BehId): Unit = registry.remove(id)
 }

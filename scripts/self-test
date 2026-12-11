@@ -1,0 +1,5 @@
+#!/bin/sh
+# scripts/self-test - the regression harness of the scripts in this directory.
+# The script is scripts/src/selftest/SelfTest.scala (run "scripts/self-test --help" for its options);
+# this file only starts it with Scala CLI.
+exec "$(dirname "$0")/src/launch" selftest.SelfTest "$@"

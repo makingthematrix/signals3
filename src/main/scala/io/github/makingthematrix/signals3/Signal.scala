@@ -36,8 +36,8 @@ import scala.util.chaining.scalaUtilChainingOps
   * @param value The option of the last value published in the signal or `None` if the signal was not initialized yet.
   * @tparam V The type of the value held in the signal.
   */
-class Signal[V] (@volatile private[signals3] var value: Option[V] = None) extends EventSource[V, SignalSubscriber] {
-  self =>
+class Signal[V] (@volatile private[signals3] var value: Option[V] = None)
+  extends EventSource[V, SignalSubscriber] { self =>
   private object updateMonitor
 
   /** Updates the current value of the signal by applying a given function to it.
@@ -49,12 +49,12 @@ class Signal[V] (@volatile private[signals3] var value: Option[V] = None) extend
     * @param currentContext The execution context on which the subscriber functions will be called if subscriptions don't specify otherwise (optional).
     * @return true if the update actually happened and subscribers will be notified, false if the new value is the same as the old one.
     */
-  private[signals3] def update(f: Option[V] => Option[V], currentContext: Option[ExecutionContext] = None): Boolean =
+  protected[signals3] def update(f: Option[V] => Option[V], currentContext: Option[ExecutionContext] = None): Boolean =
     updateMonitor.synchronized {
       setValue(f(value), currentContext)
     }
 
-  private[signals3] def updateWith(v: Option[V], currentContext: Option[ExecutionContext] = None): Boolean =
+  protected[signals3] def updateWith(v: Option[V], currentContext: Option[ExecutionContext] = None): Boolean =
     updateMonitor.synchronized {
       setValue(v, currentContext)
     }
@@ -746,7 +746,7 @@ object Signal {
     * @tparam V The type of the value.
     * @return A new const signal initialized to the given value.
     */
-  inline def const[V](v: V): Signal[V] = new ConstSignal[V](Some(v))
+  inline def const[V](v: V): ConstSignal[V] = new ConstSignal[V](Some(v))
 
   /** Creates a new signal by joining together the original signals of two different types of values, `A` and `B`.
     * The resulting signal will hold a tuple of the original values and update every time one of them changes.
