@@ -37,8 +37,10 @@ class ActorSystem[Msg : ClassTag] private (
 	private def actorRef(actorId: ActorId): Option[AnyActorRef] = Option(actorRefs.get(actorId)).map(_.entry)
 	private def actorRef(tags: Set[ActorTag]): Option[AnyActorRef] =
 		actorRefs.asScala.values.collectFirst { case (entry, registered) if tags.subsetOf(registered) => entry }
+	private def actorRefs(tags: Set[ActorTag]): Set[AnyActorRef] =
+		actorRefs.asScala.values.collect { case (entry, registered) if tags.subsetOf(registered) => entry }.toSet
 	private def remoteSystem(sysId: ActorId): Option[RemoteSystem[Msg]] = Option(systems.get(sysId)).map(_._1)
-
+	
 	private def register(system: RemoteSystem[Msg], tags: Set[ActorTag], p: Option[Promise[SystemMsg]]): Unit =
 		if (!systems.containsKey(system.id)) {
 			systems.put(system.id, (system, tags))
@@ -165,6 +167,21 @@ class ActorSystem[Msg : ClassTag] private (
 				case None                     => respondInvalidId(p, rq.actorId)
 			}
 		case _ => super.processSysEntry(msg)
+	}
+
+	override protected def unwrap(w: WrappedMsg[?], p: Option[Promise[SystemMsg]])(using msgTag: ClassTag[Msg]): Unit = {
+		if (w.tags.nonEmpty) {
+			val refs = actorRefs(w.tags).collect { case (ref, mTag) if mTag == w.msgTag => ref }
+			if (refs.nonEmpty) refs.foreach(_ ! w) else respondUnhandledMsg(p, s"Unable to find a receiver for $w")
+		} else if (w.msgTag != msgTag) respondUnhandledMsg(p, mismatch(id, msgTag, w.msg))
+		else {
+			val reply = p.map { outerP =>
+				Promise[Msg]().tap { innerP =>
+					outerP.completeWith(innerP.future.map(SystemMsg.wrap[Msg](_)))
+				}
+			}
+			msgStream ! (w.msg.asInstanceOf[Msg], reply)
+		}
 	}
 
 	private def requeue[M](rq: Requeue[M], p: Option[Promise[SystemMsg]]): Unit =

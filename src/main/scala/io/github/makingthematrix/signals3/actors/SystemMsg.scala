@@ -100,7 +100,7 @@ enum SystemMsg {
 	  * enqueues the payload only if its declared message tag matches `msgTag` exactly. A successful
 	  * ask returns the behavior's reply in another `WrappedMsg` with the same protocol tag. Specify
 	  * the receiver's protocol when wrapping a subtype: `WrappedMsg[Shape](Circle(1))`. */
-	case WrappedMsg[Msg](msg: Msg)(using val msgTag: ClassTag[Msg])
+	case WrappedMsg[Msg](msg: Msg, tags: Set[ActorTag] = Set.empty)(using val msgTag: ClassTag[Msg])
 }
 
 object SystemMsg {

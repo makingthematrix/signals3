@@ -3,6 +3,7 @@ package io.github.makingthematrix.signals3.actors
 import io.github.makingthematrix.signals3.Behaviors.PF
 import io.github.makingthematrix.signals3.actors.Actor.unhandledMsg
 import io.github.makingthematrix.signals3.actors.ActorPath.Direct
+import io.github.makingthematrix.signals3.actors.LogActor.LogMsg
 import io.github.makingthematrix.signals3.actors.SystemMsg.WrappedMsg
 import io.github.makingthematrix.signals3.{BehId, Behaviors, CanBeClosed, CanBeInitialized, CanBePaused, CloseableFuture, DispatchQueue, FailId, PBehId, SourceStream, Stream, TBehId}
 
@@ -148,6 +149,44 @@ trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitializ
 		}
 	inline def ?*[M: ClassTag](t: (M, ActorPath))(using ExecutionContext): CloseableFuture[M] = inquire(t._1, t._2)
 	inline def ?*[M: ClassTag](msg: M)(using ExecutionContext): CloseableFuture[M] = inquire(msg)
+
+	/**
+		* Sends a log message to the log actor of this actor's system.
+		*
+		* The message is wrapped in [[SystemMsg.WrappedMsg]] and sent to the actor's system with the tag
+		* [[ActorTag.Log]]; the system routes it to the actor registered with that tag - by convention,
+		* a [[LogActor]] - which hands the message over to [[Logger]] to be printed out or saved to a file.
+		* An actor with no system silently drops the message; a system with no actor registered with
+		* the `Log` tag reports the message as unhandled.
+		*
+		* @param msg the log message with its level
+		*/
+	inline def log(msg: LogMsg): Unit = if (!isClosed) system.foreach { _ ! WrappedMsg(msg, tags = Set(ActorTag.Log)) }
+
+	/** Sends an error-level log message to the log actor of this actor's system; see [[log]].
+		*
+		* @param str the text of the message
+		*/
+	inline def logError(str: String): Unit = log(LogMsg.Error(str))
+
+	/** Sends a warn-level log message to the log actor of this actor's system; see [[log]].
+		*
+		* @param str the text of the message
+		*/
+	inline def logWarn(str: String): Unit = log(LogMsg.Warn(str))
+
+	/** Sends an info-level log message to the log actor of this actor's system; see [[log]].
+		*
+		* @param str the text of the message
+		*/
+	inline def logInfo(str: String): Unit = log(LogMsg.Info(str))
+
+	/** Sends a debug-level log message to the log actor of this actor's system; see [[log]].
+		*
+		* @param str the text of the message
+		*/
+	inline def logDebug(str: String): Unit = log(LogMsg.Debug(str))
+
 
 	/**
 		* Retrieves the current state of the actor

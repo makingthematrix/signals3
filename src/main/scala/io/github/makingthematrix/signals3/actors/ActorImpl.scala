@@ -254,7 +254,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 
 	import SystemMsg.*
 
-	private def unwrap(w: WrappedMsg[?], p: Option[Promise[SystemMsg]])(using msgTag: ClassTag[Msg]): Unit =
+	protected def unwrap(w: WrappedMsg[?], p: Option[Promise[SystemMsg]])(using msgTag: ClassTag[Msg]): Unit =
 		if (w.msgTag != msgTag) respondUnhandledMsg(p, mismatch(id, msgTag, w.msg))
 		else {
 			val reply = p.map { outerP =>

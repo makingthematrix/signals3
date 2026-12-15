@@ -7,9 +7,8 @@ import io.github.makingthematrix.signals3.Behaviors.PF
 import scala.concurrent.ExecutionContext
 import scala.util.chaining.scalaUtilChainingOps
 
-final class LogActor private (override val id: ActorId, parent: ActorRef[?], system: ActorSystem[?])
-                             (using ExecutionContext)
-	extends ActorImpl[LogMsg, Unit](id, (), tags = Set(ActorTag.Log), parent = Some(parent), system = Some(system)) {
+final class LogActor private (override val id: ActorId, system: ActorSystem[?])(using ExecutionContext)
+	extends ActorImpl[LogMsg, Unit](id, (), tags = Set(ActorTag.Log), parent = Some(LocalActorRef(system)), system = Some(system)) {
 }
 
 object LogActor {
@@ -23,7 +22,7 @@ object LogActor {
 	import LogMsg.*
 	import io.github.makingthematrix.signals3.PBehId.pbeh
 
-	val logPF: PF[LogMsg, Unit] = {
+	private val logPF: PF[LogMsg, Unit] = {
 		case (Debug(msg), _) => Logger.debug(msg); None
 		case (Info(msg), _) => Logger.info(msg); None
 		case (Warn(msg), _) => Logger.warn(msg); None
@@ -32,15 +31,12 @@ object LogActor {
 
 	Behaviors.registerPBeh("default-logger".pbeh -> logPF)
 
-	def apply(id: ActorId, parent: ActorRef[?], system: ActorSystem[?])(using ExecutionContext): LogActor =
-		new LogActor(id, parent, system).tap { actor =>
+	def apply(id: ActorId, system: ActorSystem[?])(using ExecutionContext): LogActor =
+		new LogActor(id, system).tap { actor =>
 			actor.setBehavior("default-logger".pbeh)
 			actor.initialize()
 		}
 
-	inline def apply(id: ActorId, system: ActorSystem[?])(using ExecutionContext): LogActor =
-		apply(id, LocalActorRef(system), system)
-
 	inline def apply(system: ActorSystem[?])(using ExecutionContext): LogActor =
-		apply(ActorId.prefix("logger-"), LocalActorRef(system), system)
+		apply(ActorId.prefix("logger-"), system)
 }
