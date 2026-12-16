@@ -1,7 +1,8 @@
 package io.github.makingthematrix.signals3.actors
 
-import io.github.makingthematrix.signals3.{CloseableFuture, Logger}
+import io.github.makingthematrix.signals3.CloseableFuture
 import io.github.makingthematrix.signals3.actors.Actor.*
+import io.github.makingthematrix.signals3.actors.LogActor.LogMsg
 
 import java.util.concurrent.ConcurrentHashMap
 import scala.Conversion.into
@@ -21,10 +22,10 @@ class ActorSystem[Msg : ClassTag] private (
   override val tags: Set[ActorTag]
 )(using ec: ExecutionContext)
 	extends ActorImpl[Msg, Unit](id, (), heartbeat, tags) { self =>
+	import ActorId.*
 	import ActorPath.*
 	import AnyActorRef.*
 	import SystemMsg.*
-	import ActorId.*
 
 	// The registries of this system's actors and of the other systems registered with it.
 	// ConcurrentHashMaps: the maps are mutated only by this system's own thread (its system message
@@ -40,7 +41,7 @@ class ActorSystem[Msg : ClassTag] private (
 	private def actorRefs(tags: Set[ActorTag]): Set[AnyActorRef] =
 		actorRefs.asScala.values.collect { case (entry, registered) if tags.subsetOf(registered) => entry }.toSet
 	private def remoteSystem(sysId: ActorId): Option[RemoteSystem[Msg]] = Option(systems.get(sysId)).map(_._1)
-	
+
 	private def register(system: RemoteSystem[Msg], tags: Set[ActorTag], p: Option[Promise[SystemMsg]]): Unit =
 		if (!systems.containsKey(system.id)) {
 			systems.put(system.id, (system, tags))
@@ -59,6 +60,7 @@ class ActorSystem[Msg : ClassTag] private (
 			case None =>
 				actorRefs.put(entry.id, (entry, tags))
 				if (asChild) children.put(entry.id, entry)
+				logDebug(s"The actor ${entry.id} was registered in the system $id with tags $tags")
 				respond(p, entry.toRef)
 		}
 
@@ -71,6 +73,7 @@ class ActorSystem[Msg : ClassTag] private (
 	override protected def removeChild(actorId: ActorId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (actorRefs.containsKey(actorId)) {
 			actorRefs.remove(actorId)
+			logDebug(s"The actor $actorId was removed from the system $id")
 			if (children.containsKey(actorId)) super.removeChild(actorId, p) else respondDone(p)
 		} else respondInvalidId(p, actorId)
 	}
@@ -163,22 +166,36 @@ class ActorSystem[Msg : ClassTag] private (
 		case (rq: SysRequeue, p) =>
 			actorRef(rq.actorId) match {
 				case Some(entry)              => entry.ref ! rq.msg
-				case None if rq.tryNumber < 2 => this ! SysRequeue(rq.actorId, rq.msg, rq.tryNumber + 1) // requeue
+				case None if rq.tryNumber < 2 =>
+				logDebug(s"The actor ${rq.actorId} is not registered in the system $id yet; the system message ${rq.msg} was requeued (try ${rq.tryNumber + 1})")
+				this ! SysRequeue(rq.actorId, rq.msg, rq.tryNumber + 1) // requeue
 				case None                     => respondInvalidId(p, rq.actorId)
 			}
 		case _ => super.processSysEntry(msg)
 	}
 
+	override protected[actors] def log(msg: LogMsg, tryFallback: Boolean): Unit = {
+		val res = if (!isInitialized || isClosed) false else {
+			val ref = actorRefs(Set(ActorTag.Log)).flatMap(_.as[LogMsg])
+			if (ref.isEmpty) false else {
+				ref.foreach(_ ! msg)
+				true
+			}
+		}
+		if (!res && tryFallback) logFallback(msg)
+	}
+
 	override protected def unwrap(w: WrappedMsg[?], p: Option[Promise[SystemMsg]])(using msgTag: ClassTag[Msg]): Unit = {
 		if (w.tags.nonEmpty) {
 			val refs = actorRefs(w.tags).collect { case (ref, mTag) if mTag == w.msgTag => ref }
-			if (refs.nonEmpty) refs.foreach(_ ! w) else respondUnhandledMsg(p, s"Unable to find a receiver for $w")
-		} else if (w.msgTag != msgTag) respondUnhandledMsg(p, mismatch(id, msgTag, w.msg))
+			if (refs.nonEmpty) refs.foreach(_ ! w)
+			// a log message with no receiver is silently ignored: no log actor in the system is a deliberate decision
+			else if (w.tags != Set(ActorTag.Log)) respondUnhandledMsg(p, s"Unable to find a receiver for $w")
+		}
+		else if (w.msgTag != msgTag) respondUnhandledMsg(p, mismatch(id, msgTag, w.msg))
 		else {
 			val reply = p.map { outerP =>
-				Promise[Msg]().tap { innerP =>
-					outerP.completeWith(innerP.future.map(SystemMsg.wrap[Msg](_)))
-				}
+				Promise[Msg]().tap { innerP => outerP.completeWith(innerP.future.map(SystemMsg.wrap[Msg](_))) }
 			}
 			msgStream ! (w.msg.asInstanceOf[Msg], reply)
 		}
@@ -190,7 +207,9 @@ class ActorSystem[Msg : ClassTag] private (
 				case Some(ref) => ref.tell(rq.msg); respondDone(p)
 				case None      => respondUnhandledMsg(p, mismatch(entry.id, entry.msgTag, rq.msg))
 			}
-			case None if rq.tryNumber < 2 => systemStream ! (Requeue[M](rq.actorId, rq.msg, rq.tryNumber + 1)(using rq.msgTag), p)
+			case None if rq.tryNumber < 2 =>
+				logDebug(s"The actor ${rq.actorId} is not registered in the system $id yet; the message ${rq.msg} was requeued (try ${rq.tryNumber + 1})")
+				systemStream ! (Requeue[M](rq.actorId, rq.msg, rq.tryNumber + 1)(using rq.msgTag), p)
 			case None => respondInvalidId(p, rq.actorId)
 		}
 
@@ -212,9 +231,9 @@ class ActorSystem[Msg : ClassTag] private (
 		case Remote(sysId, actorId) if sysId.emptyOrSame(this.id) => tellLocal(actorId, msg)
 		case Remote(sysId, _)       if sysId != id                => remoteSystem(sysId) match {
 			case Some(ref) => ref.tell(msg, path)
-			case None      => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
+			case None      => logError(s"ActorSystem.tell, invalid system or actor id: $path")
 		}
-		case _ => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
+		case _ => logError(s"ActorSystem.tell, invalid system or actor id: $path")
 	}
 
 	private def tellLocal(actorId: ActorId, msg: SystemMsg): Unit = actorRef(actorId) match {
@@ -237,9 +256,9 @@ class ActorSystem[Msg : ClassTag] private (
 		case Remote(sysId, actorId) if sysId.emptyOrSame(this.id) => tellLocal(actorId, msg)
 		case Remote(sysId, _)       if sysId != id                => remoteSystem(sysId) match {
 			case Some(ref) => ref.tell(msg, path)
-			case None      => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
+			case None      => logError(s"ActorSystem.tell, invalid system or actor id: $path")
 		}
-		case _ => Logger.error(s"ActorSystem.tell, invalid system or actor id: $path")
+		case _ => logError(s"ActorSystem.tell, invalid system or actor id: $path")
 	}
 
 	override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = if (!isClosed) {

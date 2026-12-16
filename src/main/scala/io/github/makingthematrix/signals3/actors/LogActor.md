@@ -1,0 +1,216 @@
+# LogActor - analysis and logging plan
+
+Status: analysis and plan. What is implemented: the log API and the LogActor pipeline (sections
+1-3; the `log*` methods take an opt-in `tryFallback` flag for call sites which must not lose
+their report, and `ActorSystem.unwrap` silently ignores log messages with no receiver), the debug
+flag in the LogActor's state - `Debug` messages are dropped unless `SetDebugLogging(true)` was
+sent to the log actor - the switches of section 4 - the direct `Logger` calls there now route
+through the system's log actor, the dead-behavior report as a `logWarn` - the switches of section
+5 - all `respond*` helpers except `respondActorIsClosed` use `logError(..., tryFallback = true)`,
+with `respondInvalidId` covered by a test - the debug trace of section 6 (registration, removal,
+initialization, pause/unpause, and the requeue retries, all plain `logDebug` gated by the flag) -
+and the `LogActorSpec` tests (the pipeline end to end, the dead-behavior warning, the
+`respondInvalidId` report, the silent ignore of log messages in a system without a log actor, and
+the debug flag). The only item still open: the fallback form at the section 4 sites.
+
+## 1. The mechanism
+
+`LogActor` is the system-level sink for log messages of an actor system:
+
+1. **Creation and registration** - `LogActor.apply` builds an `ActorImpl[LogMsg, Boolean]` with
+   `_state = false` (the debug flag), `tags = Set(ActorTag.Log)`,
+   `parent = Some(LocalActorRef(system))` and `system = Some(system)`,
+   sets its behavior (`"default-logger"`, registered once at the initialization of `object LogActor`),
+   and calls `initialize()`. During init, `ActorImpl`'s `onInit` sends
+   `Register(LocalActorRef(this), tags)` to the system, so the log actor lands in the system's
+   `actorRefs` map under the `Log` tag.
+2. **Sending** - an actor's `log(msg)` wraps the message in `WrappedMsg(msg, tags = Set(ActorTag.Log))`
+   and bangs it to its system.
+3. **Routing** - the message enters the system's `systemStream`; `ActorSystem.unwrap` sees non-empty
+   tags, looks up all registered refs whose tags contain `Log` and whose declared `ClassTag` equals
+   the wrapped message's (`LogMsg`), and forwards the `WrappedMsg` to each.
+4. **Logging** - the log actor's `unwrap` (inherited from `ActorImpl`) checks the protocol tag,
+   enqueues the `LogMsg` payload, and the `default-logger` behavior maps it to
+   `Logger.debug/info/warn/error` - the pluggable `Logger` instance set via `Logger.set`.
+
+## 2. The log API
+
+The `log*` methods live in `MutableActor` (so they can be used inside behaviors) and are
+`protected[actors]` - currently for the library's internal use:
+
+- `log(msg: LogMsg, tryFallback: Boolean = false): Unit` - abstract, with two implementations:
+  - `ActorImpl.log` (ActorImpl.scala:251): sends the message only if the actor is initialized,
+    not closed, and has a system - it wraps it in a `WrappedMsg` with the `Log` tag and bangs it
+    to the system (the path through the system stream described above).
+  - `ActorSystem.log` (ActorSystem.scala:174): sends the message only if the system is
+    initialized, not closed, and at least one actor with the `Log` tag and the `LogMsg` protocol
+    is registered in it; it tells the `LogMsg` to each of them **directly** (no wrapping, no hop
+    through its own `systemStream`).
+  - In both: if the guards fail and `tryFallback` is `true`, the message goes straight to
+    `Logger` at its level, throwable included. The method returns nothing, so a call site cannot
+    observe whether the route worked - the fallback decision is static, per call site.
+- `logError(str)` / `logError(str, error)` / `logWarn(str)` / `logInfo(str)` / `logDebug(str)` -
+  the level helpers building the `LogMsg` cases. Every one of them accepts the `tryFallback`
+  flag (`logError` as an overload, the rest as a defaulted parameter), `false` by default: the
+  plain calls ignore the message when the log route is unavailable; a call site which must not
+  lose its report passes `true`.
+
+`LogMsg.Error` carries an optional `Throwable`, so a stack trace survives the trip: the
+`default-logger` behavior maps `Error(msg, Some(err))` to `Logger.error(msg, err)`.
+
+**Debug filtering** lives in the LogActor's state - a `Boolean` flag, `false` by default. The
+`default-logger` behavior drops `Debug` messages unless the flag is on; everything else is always
+logged. The flag is toggled at runtime with the `SetDebugLogging(flag)` message - bang it at the
+log actor directly (`logActor ! SetDebugLogging(true)`), or route it through `log` from any actor
+of the system, like any other `LogMsg`. This makes `logDebug` cheap to use for verbose events
+(lifecycle, registration - see 6): they are silent by default and appear only when the user opts
+in. One caveat: the flag lives in the LogActor, so the **fallback bypasses it** - a
+`logDebug(str, tryFallback = true)` whose route is unavailable goes straight to `Logger.debug`
+unfiltered. A call site which must respect the debug filter uses the plain form.
+
+The pipeline is covered by `LogActorSpec`: a system, a log actor, a regular actor whose behavior
+calls `logInfo`, and a custom `Logger` which intercepts the message and checks it is the one sent;
+a second test which registers a partial behavior in `Behaviors`, sets it as the current
+behavior of a regular actor, unregisters it, and checks that the next message received by the actor
+triggers the dead-behavior `logWarn`, delivered to the custom `Logger` through the log actor;
+a third test which bangs an `AskForRef` for a nonexistent actor at the system and checks that the
+`respondInvalidId` report reaches the custom `Logger` through the system's **direct** route -
+the only test which exercises `ActorSystem.log`'s path, the other two cover the actor-side
+`WrappedMsg` route; and a fourth test which checks that a log message sent by an actor of a
+system without a log actor is silently ignored - neither delivered nor complained about; and a
+fifth test which checks the debug flag: the registration and initialization reports of an actor
+registered after `SetDebugLogging(true)` reach the custom `Logger`, and the registration report
+of an actor registered before it is dropped.
+
+## 3. The logging policy
+
+Decided:
+
+- **The log route is used whenever its guards pass.** When they don't - the sender is not
+  initialized, or is closed, or has no system (an actor), or has no log actor registered (a
+  system) - a plain `log*` call **ignores** the message: not having a log actor is a deliberate
+  decision of the user and the library does not second-guess it.
+- **A call site which must not lose its report passes `tryFallback = true`**: the message is
+  routed when possible, straight to `Logger` otherwise. That - and the `default-logger` behavior,
+  which calls `Logger.*` directly by definition and must never route through itself - is the only
+  code, other than `LogActor`, which may call `Logger` directly.
+- **A call site cannot observe the outcome** (`log` returns `Unit`): "sent but no receiver" is
+  invisible to callers - and for actor-side messages it is now also silent: `ActorSystem.unwrap`
+  drops a `Log`-tagged `WrappedMsg` with no receiver without a word, the mirror image of
+  `ActorSystem.log` failing cleanly when the system itself sends. Only a non-log tagged message
+  which finds no receiver is reported as unhandled.
+
+## 4. Switched to the new path - done
+
+All these direct `Logger.error` calls now route through the system's log actor:
+
+| Site | Now | Notes |
+|---|---|---|
+| `ActorImpl`, dead behavior on the actor's stack (~387: "The partial behavior $pbehId was unregistered...") | `logWarn` | a warning, not an error: the situation is recoverable - the actor unwinds the behavior and continues. Covered by `LogActorSpec` and by the dead-behavior test in `ActorSpec` (its report is asserted through a `Log`-tagged log sink) |
+| `ActorImpl`, `onInitFailed` (~407) | `logError(str, t)` | the throwable survives the trip now; the message is enqueued to the *system's* stream before `close()` enqueues `ActorClosed`, so FIFO delivery survives the immediate self-close |
+| `ActorImpl`, `onPauseFailed` (~411) | `logError(str, t)` | actor alive, stays open |
+| `ActorImpl`, `onCloseFailed` (~412) | `logError(str, t)` | close is rolled back, actor stays open |
+| `ActorImpl`, `tell(SystemMsg)` wrong path (~165) | `logError` | with no system the message is ignored, which is the decided policy |
+| `ActorImpl`, `tell(Msg)` wrong path (~177) | `logError` | same as above |
+| `ActorSystem.tell`, invalid system or actor id (4 sites: ~219, 221, 244, 246) | `logError` | the system routes directly to its log actors; the failed lookup does not depend on the broken path, only on the `actorRefs` registry |
+
+`Logger` is not imported by `ActorSystem` anymore; `ActorImpl` still uses it in the helpers kept
+direct (section 5).
+
+All the switched sites use the plain form, so per the policy their reports are ignored whenever
+the log route is unavailable (uninitialized or closed sender, no system, no registered log
+actor) - a silent observability regression for systems without a log actor, where all these
+diagnostics were visible as direct `Logger.error` calls before the switch. Recommendation now
+that every `log*` helper takes the flag: use `tryFallback = true` at all the sites of this
+section. The fallback restores the pre-switch guarantee, and `Logger` is silent by default, so a
+user who did not opt into logging sees nothing extra either way - while a system with a log
+actor gains the routed, level-filtered delivery.
+
+## 5. The `respond*` helpers - switched, `respondActorIsClosed` kept direct
+
+- **`respondInvalidId`** (~211), **`respondInvalidState`** (~215), **`respondUnhandledMsg`**
+  (~219), **`respondActorIsInit`** (~227), **`respondNoRefFoundForTags`** (~231) - now call
+  `logError(..., tryFallback = true)`: the report is routed through the log actor when the
+  machinery is healthy (an initialized, open sender, a system with a registered log actor) and
+  delivered straight to `Logger` otherwise - the degraded case behaves exactly as before the
+  switch, for actors and systems alike (the fallback lives in the trait-level `log`, shared by
+  both implementations).
+- **`respondActorIsClosed`** (~223) - kept direct: the actor is closed exactly when this helper
+  fires, so the log guards always fail - switching would mean the fallback always fires, which
+  is the same direct `Logger` call with more machinery in between.
+
+The switch of `respondInvalidId` is covered by a test in `LogActorSpec`: a fire-and-forget
+`AskForRef` for a nonexistent actor bangs at the system, and its report reaches a custom
+`Logger` through the system's direct route. The fallback branch (a system without a log actor
+delivers such reports straight to `Logger`) is covered incidentally by the mismatch test in
+`DifferentMessageTypesSpec`.
+
+## 6. Silent spots and contradictions worth a new log message
+
+- **`ActorSystem.unwrap`, a log-tagged `WrappedMsg` with no receiver** - **fixed**: a
+  `Log`-tagged message which finds no receiver is silently ignored (no log actor in the system
+  is a deliberate decision), while a non-log tagged message with no receiver is still reported
+  as unhandled. Covered by a `LogActorSpec` test: a system without a log actor receives a log
+  message from one of its actors, and the custom `Logger` intercepts neither the message nor an
+  "Unable to find a receiver" complaint.
+- **`SysRequeue` silent retry** (`ActorSystem.processSysEntry`) and **`requeue` silent retry**
+  (`ActorSystem.requeue`) - **done**: the retry branch logs
+  `logDebug(s"The actor X is not registered in the system S yet; the [system ]message M was requeued (try n)")`
+  - a trace of late-registration problems, silent unless debug logging is enabled. Use the plain
+  form, so the flag is respected.
+- **Registration and removal** - **done**, logged by the **system**, which sees every
+  registration: `ActorSystem.register` logs "The actor X was registered in the system S with
+  tags ..." on each fresh registration, and `ActorSystem.removeChild` logs "The actor X was
+  removed from the system S" on unregister and on `ActorClosed` - which is also the observable
+  "closed" event of an actor (a closed actor cannot report its own closing through the log
+  route: the guards of `log` drop messages from closed actors). Deliberately not duplicated:
+  `ActorImpl.onInit` self-registrations funnel into `ActorSystem.register`, and logging in both
+  places would double every registration in the trace. The `ActorSystem.onInit` self-registration
+  is not logged either - it is structurally undeliverable, as no log actor can be registered in a
+  system before the system finishes initializing.
+- **Lifecycle observability** - **done**: `ActorImpl.initialize` logs "The actor X initialized",
+  `pause`/`unpause` log "The actor X paused/unpaused" - all plain `logDebug`, delivered through
+  the log actor exactly when the user opts in with `SetDebugLogging(true)`. Covered by a
+  `LogActorSpec` test: with the flag enabled, the registration and initialization reports of a
+  newly registered actor reach the custom `Logger`, while the registration report of an actor
+  registered before `SetDebugLogging(true)` was dropped. (The initialization reports travel the
+  slower wrapped route and can overtake the flag - the flag applies when the log actor processes
+  the message, not when it was sent - so the test asserts only on the registration report of the
+  pre-flag actor, which enters the log actor's message stream directly and cannot overtake.)
+
+## 7. Level choice - decided
+
+The dead-behavior case is a `logWarn` (recoverable - the actor unwinds the behavior and continues),
+while the lifecycle failures and the wrong-path/invalid-id errors are `logError`, as implemented
+in section 4.
+
+## 8. Overall recommendation - what remains
+
+Sections 4, 5, and all of section 6 are done. What remains of the plan: switch the section 4
+sites to the fallback form (`tryFallback = true`, recommended in 4) - the one item still open.
+
+## 9. Known issue: an intermittent silent loss of wrapped messages told to the LogActor
+
+The `LogActorSpec` debug tests fail intermittently (roughly 1 run in 10, both alone and in the
+full suite) because a wrapped `LogMsg` which the system routes to the log actor sometimes never
+enters its intake. The evidence, collected with a diagnostic co-registered sink:
+
+- the system's `unwrap` does route the message - an identical `Log`-tagged sink actor, told by
+  the same `refs.foreach(_ ! w)`, receives and processes its copy;
+- the LogActor's copy vanishes before its processing: no delivery, no "Unhandled msg" error
+  (which its own `unwrap` would have reported), no dead-behavior warning;
+- at failure time the LogActor is initialized, open, unpaused, and its debug flag is `true`;
+  a regular message told directly after the loss and an `ask` into its system stream
+  (`? Unpause`) are both handled - the intake works again;
+- only wrapped messages told in a particular time window are lost; earlier ones (the log actor's
+  own initialization report, submitted before the flag) arrive.
+
+The suspicious machinery is the intake: `ActorImpl` publishes every incoming system message as
+an **unordered future per event** (`StreamSubscription.onEvent` spawns a `Future` per published
+event, and the append into `systemMsgs` happens in that future), while the beat flushes the
+queue on its own schedule (`flushSystemEntries` swaps the `AtomicReference` queue). The exact
+interleaving which loses an append was not pinned down from the outside - it needs a look at
+the private internals of `ActorImpl`'s queues, the stream dispatch, or the beat generator.
+
+Until it is fixed, expect the two debug tests of `LogActorSpec` to fail about once in ten runs
+with a five-second timeout and a missing initialization or info report.

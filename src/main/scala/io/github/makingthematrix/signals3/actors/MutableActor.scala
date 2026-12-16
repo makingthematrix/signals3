@@ -1,6 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.Behaviors.TF
+import io.github.makingthematrix.signals3.actors.LogActor.LogMsg
 import io.github.makingthematrix.signals3.priv.BehaviorRegistry
 import io.github.makingthematrix.signals3.{BehId, FailId, PBehId, SourceStream, TBehId}
 
@@ -136,4 +137,48 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 	/** Looks up a direct child by id and declared protocol. Use the child's `Msg` (the root of
 	  * a hierarchy); a missing id or unequal `ClassTag` gives `None`. */
 	def getChild[M](childId: ActorId)(using msgTag: ClassTag[M]): Option[ActorRef[M]]
+
+	/**
+		* Sends a log message to the log actor of this actor's system.
+		*
+		* The message is wrapped in [[SystemMsg.WrappedMsg]] and sent to the actor's system with the tag
+		* [[ActorTag.Log]]; the system routes it to the actor registered with that tag - by convention,
+		* a [[LogActor]] - which hands the message over to [[Logger]] to be printed out or saved to a file.
+		* An actor with no system silently drops the message; a system with no actor registered with
+		* the `Log` tag reports the message as unhandled.
+		*
+		* @param msg the log message with its level
+		* @param tryFallback in case the implementing logic decides it can't log the message the usual way, 
+		*                    this flag informs it if it's allowed to use a fallback method (whatever it is;
+		*                    usually it will be a direct call to Logger)
+		*/
+	protected[actors] def log(msg: LogMsg, tryFallback: Boolean = false): Unit
+	
+	/** Sends an error-level log message to the log actor of this actor's system; see [[log]].
+		*
+		* @param str the text of the message
+		* @param error a Throwable
+		*/
+	inline protected[actors] def logError(str: String, error: Throwable, tryFallback: Boolean): Unit = log(LogMsg.Error(str, Some(error)), tryFallback)
+	inline protected[actors] def logError(str: String, error: Throwable): Unit = log(LogMsg.Error(str, Some(error)))
+	inline protected[actors] def logError(str: String, tryFallback: Boolean): Unit = log(LogMsg.Error(str), tryFallback)
+	inline protected[actors] def logError(str: String): Unit = log(LogMsg.Error(str))
+
+	/** Sends a warn-level log message to the log actor of this actor's system; see [[log]].
+		*
+		* @param str the text of the message
+		*/
+	inline protected[actors] def logWarn(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Warn(str), tryFallback)
+
+	/** Sends an info-level log message to the log actor of this actor's system; see [[log]].
+		*
+		* @param str the text of the message
+		*/
+	inline protected[actors] def logInfo(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Info(str), tryFallback)
+
+	/** Sends a debug-level log message to the log actor of this actor's system; see [[log]].
+		*
+		* @param str the text of the message
+		*/
+	inline protected[actors] def logDebug(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Debug(str), tryFallback)
 }

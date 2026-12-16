@@ -6,6 +6,7 @@ import io.github.makingthematrix.signals3.PBehId.*
 import io.github.makingthematrix.signals3.TBehId.*
 import io.github.makingthematrix.signals3.Utils.*
 import io.github.makingthematrix.signals3.actors.ActorId.*
+import io.github.makingthematrix.signals3.actors.LogActor.LogMsg
 import io.github.makingthematrix.signals3.actors.SystemMsg.*
 import io.github.makingthematrix.signals3.{Behaviors, Closeable, CloseableFuture, EventContext, Logger, Signal, SourceSignal, SourceStream, Stream, Threading}
 import munit.FunSuite
@@ -292,10 +293,20 @@ class ActorSpec extends FunSuite{
 	}
 
 	test("a message arriving after the current behavior was unregistered is handled by the previous behavior") {
-		val logger = CapturingLogger()
-		Logger.set(logger)
+		// the report of the dead behavior travels through the system's log path, so the actor needs
+		// a system, and the system needs an actor registered with the Log tag - a small log sink
+		// which counts the warnings it receives plays that role here
+		val sys = newSystem[String]("dead-behavior-spec".act)
+		val warnings = SourceSignal(0)
+		val logSink = ActorBuilder[LogMsg, Int](0)
+			.withId("dead-behavior-log-sink".act)
+			.setBehaviorPF { case (LogMsg.Warn(_), _) => warnings.mutate(_ + 1); None }
+			.withTags(Set(ActorTag.Log))
+			.withSystem(sys)
+			.build()
 		val actor = ActorBuilder[String, Int](0)
 			.setBehaviorPF { case (m, _) => Some(s"Outer:$m") }
+			.withSystem(sys)
 			.build()
 		val inner: PF[String, Int] = { case (m, _) => Some(s"Inner:$m") }
 		Behaviors.registerPBeh("dead-inner-spec".pbeh -> inner)
@@ -304,13 +315,12 @@ class ActorSpec extends FunSuite{
 
 		assert(Behaviors.unregister("dead-inner-spec".pbeh)) // the current behavior dies
 
-		// the dead behavior is reported, unwound from the stack, and the previous one takes over
+		// the dead behavior is reported through the system's log path, unwound from the stack, and the previous one takes over
 		assertEquals(resultCF(actor ? "2"), "Outer:2")
-		assert(logger.errorsMentioning("dead-inner-spec".act) == 1,
+		assert(waitFor(warnings, 1)(using defaultContext, 5.seconds),
 			"the dead current behavior should be reported exactly once")
-		Logger.reset()
 
-		close(actor)
+		close(actor, logSink, sys)
 	}
 
 	test("a composite behavior drives the actor through its id") {

@@ -5,6 +5,8 @@ import io.github.makingthematrix.signals3.actors.HeartBeatStrategy.*
 import io.github.makingthematrix.signals3.generators.GeneratorStream
 import io.github.makingthematrix.signals3.{BehId, Behaviors, Closeable, CloseableFuture, CloseableSourceStream, FailId, Initializable, Logger, PBehId, Pausable, SerialDispatchQueue, SourceStream, Stream, TBehId}
 import io.github.makingthematrix.signals3.Behaviors.*
+import io.github.makingthematrix.signals3.actors.LogActor.LogMsg
+import io.github.makingthematrix.signals3.actors.LogActor.LogMsg.*
 import io.github.makingthematrix.signals3.actors.SystemMsg.{Done, Ref, WrappedMsg}
 
 import java.util.concurrent.ConcurrentHashMap
@@ -161,7 +163,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		case Local(id) if id.emptyOrSame(this.id)                           => systemStream ! (msg, None)
 		case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => systemStream ! (msg, None)
 		case _ if system.nonEmpty                                           => system.get.tell(msg, path)
-		case _ => Logger.error(s"Actor $id, wrong path for system message $msg: $path")
+		case _ => logError(s"Actor $id, wrong path for system message $msg: $path")
 	}
 
 	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) {
@@ -173,7 +175,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 				case Some(typed) => typed.tell(msg, path)
 				case None        => system.get.inform(msg, path)
 			}
-			case _ => Logger.error(s"ActorImpl.tell, wrong path: $path")
+			case _ => logError(s"ActorImpl.tell, wrong path: $path")
 		}
 	}
 
@@ -207,15 +209,15 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	inline final protected def respondDone(pOpt: Option[Promise[SystemMsg]]): Unit = respond(pOpt, Done)
 	
 	final protected def respondInvalidId(pOpt: Option[Promise[SystemMsg]], id: ActorId | BehId | TBehId | PBehId | FailId): Unit = {
-		respond(pOpt, invalidId(id)); if (pOpt.isEmpty) Logger.error(s"Invalid ID: $id.")
+		respond(pOpt, invalidId(id)); if (pOpt.isEmpty) logError(s"Invalid ID: $id.", tryFallback = true)
 	}
 
 	final protected def respondInvalidState[S](pOpt: Option[Promise[SystemMsg]], id: ActorId, state: Option[S]): Unit = {
-		respond(pOpt, invalidState(id, state)); if (pOpt.isEmpty) Logger.error(s"Invalid state: $id, $state")
+		respond(pOpt, invalidState(id, state)); if (pOpt.isEmpty) logError(s"Invalid state: $id, $state", tryFallback = true)
 	}
 
 	final protected def respondUnhandledMsg(pOpt: Option[Promise[SystemMsg]], error: String): Unit = {
-		respond(pOpt, unhandledMsg(error)); if (pOpt.isEmpty) Logger.error(s"Unhandled msg: $error")
+		respond(pOpt, unhandledMsg(error)); if (pOpt.isEmpty) logError(s"Unhandled msg: $error", tryFallback = true)
 	}
 
 	final protected def respondActorIsClosed(pOpt: Option[Promise[SystemMsg]]): Unit = {
@@ -223,11 +225,11 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	}
 
 	final protected def respondActorIsInit(pOpt: Option[Promise[SystemMsg]]): Unit = {
-		respond(pOpt, ActorIsInit[SystemMsg]);  if (pOpt.isEmpty) Logger.error(s"Actor is already initialized: $id.")
+		respond(pOpt, ActorIsInit[SystemMsg]);  if (pOpt.isEmpty) logError(s"Actor is already initialized: $id.", tryFallback = true)
 	}
 
 	final protected def respondNoRefFoundForTags(pOpt: Option[Promise[SystemMsg]], tags: Set[ActorTag]): Unit = {
-		respond(pOpt, noRefFound(tags)); if (pOpt.isEmpty) Logger.error(s"No valid actor ref found for tags: $tags.")
+		respond(pOpt, noRefFound(tags)); if (pOpt.isEmpty) logError(s"No valid actor ref found for tags: $tags.", tryFallback = true)
 	}
 
 	private def registerAsChild[M](ref: ActorRef[M], p: Option[Promise[SystemMsg]])(using msgTag: ClassTag[M]): Unit = {
@@ -243,9 +245,25 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 			case Some(entry) => respondUnhandledMsg(p, s"Child '$childId' has message type ${entry.msgTag}; requested $requested")
 		}
 
-	override def getChild[M](childId: ActorId)(using ClassTag[M]): Option[ActorRef[M]] =
+	override def getChild[M : ClassTag](childId: ActorId): Option[ActorRef[M]] =
 		Option(children.get(childId)).flatMap(_.as[M])
 
+	protected def logFallback(msg: LogMsg): Unit = msg match {
+		case Debug(msg)              => Logger.debug(msg)
+		case Info(msg)               => Logger.info(msg)
+		case Warn(msg)               => Logger.warn(msg)
+		case Error(msg, None)        => Logger.error(msg)
+		case Error(msg, Some(error)) => Logger.error(msg, error)
+		case _ =>
+	}
+	override protected[actors] def log(msg: LogMsg, tryFallback: Boolean): Unit = {
+		val res = if (!isInitialized || isClosed || system.isEmpty) false else {
+			system.foreach {_ ! WrappedMsg(msg, tags = Set(ActorTag.Log))}
+			true
+		}
+		if (!res && tryFallback) logFallback(msg)
+	}
+	
 	// Processes system messages; should NOT be called directly - always from `processMessages`
 	private def processSystemMessages(): Unit = {
 		val entries = flushSystemEntries()
@@ -384,7 +402,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		currentBehavior.foreach { pbehId =>
 			val pf = Behaviors.getPBeh[Msg, State](pbehId).map(_.pf)
 			if (pf.isEmpty) {
-				Logger.error(s"The partial behavior $pbehId was unregistered but not removed from the registry stack of the actor $id.")
+				logWarn(s"The partial behavior $pbehId was unregistered but not removed from the registry stack of the actor $id.")
 				unwindBehavior()
 			} else pf.foreach { onMessage =>
 				val entries = flushMsgEntries()
@@ -401,15 +419,15 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	}
 
 	onInitFailed { t =>
-		Logger.error(s"Failed to initialize actor $id: ${t.getMessage}")
+		logError(s"Failed to initialize actor $id: ${t.getMessage}", t, tryFallback = true)
 		close()
 	}
 
-	onPauseFailed { t => Logger.error(s"Failed to pause actor $id: ${t.getMessage}") }
-	onCloseFailed { t =>  Logger.error(s"Failed to close actor $id: ${t.getMessage}") }
+	onPauseFailed { t => logError(s"Failed to pause actor $id: ${t.getMessage}", t, tryFallback = true) }
+	onCloseFailed { t =>  logError(s"Failed to close actor $id: ${t.getMessage}", t, tryFallback = true) }
 
 	override def initialize(): Boolean = if (!initialized.getAndSet(true)) {
-		if (runOnInit(this)) true else {
+		if (runOnInit(this)) { logDebug(s"The actor $id initialized"); true } else {
 			initialized.set(false)
 			false
 		}
@@ -417,7 +435,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 
 	override def pause(): Boolean =
 		if (!isClosed && !paused.getAndSet(true)) {
-			if (runOnPause(this)) true
+			if (runOnPause(this)) { logDebug(s"The actor $id paused"); true }
 			else {
 				paused.set(false)
 				false
@@ -427,7 +445,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 
 	override def unpause(): Boolean =
 		if (!isClosed && paused.getAndSet(false)) {
-			if (runOnUnpause(this)) true
+			if (runOnUnpause(this)) { logDebug(s"The actor $id unpaused"); true }
 			else {
 				paused.set(true)
 				false
@@ -481,5 +499,5 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 
 object ActorImpl {
 	@static private val EmptyQueue = MQueue.empty[Nothing]
-	inline def emptyQueue[T]: MQueue[T] = EmptyQueue.asInstanceOf[MQueue[T]]
+	inline private def emptyQueue[T]: MQueue[T] = EmptyQueue.asInstanceOf[MQueue[T]]
 }
