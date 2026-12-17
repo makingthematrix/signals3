@@ -178,7 +178,9 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		case Local(id) if id.emptyOrSame(this.id)                           => sysStream ! (msg, None)
 		case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => sysStream ! (msg, None)
 		case _ if system.nonEmpty                                           => system.get.tell(msg, path)
-		case _ => logError(s"Actor $id, wrong path for system message $msg: $path")
+		// kept direct: this case implies an empty system, so the guards of `log` always fail and the
+		// log route can never serve it - the same reasoning as `respondActorIsClosed`
+		case _ => Logger.error(s"Actor $id, wrong path for system message $msg: $path")
 	}
 
 	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) {
@@ -190,7 +192,8 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 				case Some(typed) => typed.tell(msg, path)
 				case None        => system.get.inform(msg, path)
 			}
-			case _ => logError(s"ActorImpl.tell, wrong path: $path")
+			// kept direct, as in the system message tell above
+			case _ => Logger.error(s"ActorImpl.tell, wrong path: $path")
 		}
 	}
 
@@ -422,7 +425,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		currentBehavior.foreach { pbehId =>
 			val pf = Behaviors.getPBeh[Msg, State](pbehId).map(_.pf)
 			if (pf.isEmpty) {
-				logWarn(s"The partial behavior $pbehId was unregistered but not removed from the registry stack of the actor $id.")
+				logWarn(s"The partial behavior $pbehId was unregistered but not removed from the registry stack of the actor $id.", tryFallback = true)
 				unwindBehavior()
 			} else pf.foreach { onMessage =>
 				// An entry is polled only when the guards pass, so a pause or a close mid-drain

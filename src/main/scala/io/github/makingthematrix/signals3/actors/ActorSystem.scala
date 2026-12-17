@@ -231,9 +231,9 @@ class ActorSystem[Msg : ClassTag] private (
 		case Remote(sysId, actorId) if sysId.emptyOrSame(this.id) => tellLocal(actorId, msg)
 		case Remote(sysId, _)       if sysId != id                => remoteSystem(sysId) match {
 			case Some(ref) => ref.tell(msg, path)
-			case None      => logError(s"ActorSystem.tell, invalid system or actor id: $path")
+			case None      => logError(s"ActorSystem.tell, invalid system or actor id: $path", tryFallback = true)
 		}
-		case _ => logError(s"ActorSystem.tell, invalid system or actor id: $path")
+		case _ => logError(s"ActorSystem.tell, invalid system or actor id: $path", tryFallback = true)
 	}
 
 	private def tellLocal(actorId: ActorId, msg: SystemMsg): Unit = actorRef(actorId) match {
@@ -256,9 +256,9 @@ class ActorSystem[Msg : ClassTag] private (
 		case Remote(sysId, actorId) if sysId.emptyOrSame(this.id) => tellLocal(actorId, msg)
 		case Remote(sysId, _)       if sysId != id                => remoteSystem(sysId) match {
 			case Some(ref) => ref.tell(msg, path)
-			case None      => logError(s"ActorSystem.tell, invalid system or actor id: $path")
+			case None      => logError(s"ActorSystem.tell, invalid system or actor id: $path", tryFallback = true)
 		}
-		case _ => logError(s"ActorSystem.tell, invalid system or actor id: $path")
+		case _ => logError(s"ActorSystem.tell, invalid system or actor id: $path", tryFallback = true)
 	}
 
 	override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = if (!isClosed) {
