@@ -266,14 +266,18 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	override def getChild[M : ClassTag](childId: ActorId): Option[ActorRef[M]] =
 		Option(children.get(childId)).flatMap(_.as[M])
 
-	protected def logFallback(msg: LogMsg): Unit = msg match {
-		case Debug(msg)              => Logger.debug(msg)
-		case Info(msg)               => Logger.info(msg)
-		case Warn(msg)               => Logger.warn(msg)
-		case Error(msg, None)        => Logger.error(msg)
-		case Error(msg, Some(error)) => Logger.error(msg, error)
-		case _ =>
+	protected def logFallback(msg: LogMsg): Unit = {
+		inline def str(actorId: ActorId, msg: String, timestamp: Long): String = s"[$timestamp] $actorId: $msg"
+		msg match {
+			case Debug(id, msg, ts) => Logger.debug(str(id, msg, ts))
+			case Info(id, msg, ts) => Logger.info(str(id, msg, ts))
+			case Warn(id, msg, ts) => Logger.warn(str(id, msg, ts))
+			case Error(id, msg, None, ts) => Logger.error(str(id, msg, ts))
+			case Error(id, msg, Some(error), ts) => Logger.error(str(id, msg, ts), error)
+			case _ =>
+		}
 	}
+		
 	override protected[actors] def log(msg: LogMsg, tryFallback: Boolean): Unit = {
 		val res = if (!isInitialized || isClosed || system.isEmpty) false else {
 			system.foreach {_ ! WrappedMsg(msg, tags = Set(ActorTag.Log))}

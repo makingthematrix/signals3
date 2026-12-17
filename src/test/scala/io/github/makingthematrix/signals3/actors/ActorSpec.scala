@@ -300,7 +300,7 @@ class ActorSpec extends FunSuite{
 		val warnings = SourceSignal(0)
 		val logSink = ActorBuilder[LogMsg, Int](0)
 			.withId("dead-behavior-log-sink".act)
-			.setBehaviorPF { case (LogMsg.Warn(_), _) => warnings.mutate(_ + 1); None }
+			.setBehaviorPF { case (_: LogMsg.Warn, _) => warnings.mutate(_ + 1); None }
 			.withTags(Set(ActorTag.Log))
 			.withSystem(sys)
 			.build()
@@ -919,11 +919,11 @@ class ActorSpec extends FunSuite{
 	test("a close behavior whose id is no longer registered at close time is reported (MEDIUM 3)") {
 		 class TestLogger extends Logger {
 			private val sb = StringBuilder()
-			override def debug(msg: String): Unit = sb.append(s"DEBUG $msg")
-			override def info(msg: String): Unit = sb.append(s"INFO $msg")
-			override def warn(msg: String): Unit = sb.append(s"WARN $msg")
-			override def error(msg: String): Unit = sb.append(s"ERROR $msg")
-			override def error(msg: String, throwable: Throwable): Unit = sb.append(s"ERROR $msg: ${throwable.getMessage}")
+			override def debug(msg: String, timestamp: Long): Unit = sb.append(s"DEBUG $msg")
+			override def info(msg: String, timestamp: Long): Unit = sb.append(s"INFO $msg")
+			override def warn(msg: String, timestamp: Long): Unit = sb.append(s"WARN $msg")
+			override def error(msg: String, timestamp: Long): Unit = sb.append(s"ERROR $msg")
+			override def error(msg: String, throwable: Throwable, timestamp: Long): Unit = sb.append(s"ERROR $msg: ${throwable.getMessage}")
 
 			def result(): String = sb.result()
 		}

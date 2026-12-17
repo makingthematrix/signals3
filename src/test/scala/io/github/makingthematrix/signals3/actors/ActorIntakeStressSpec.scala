@@ -97,9 +97,9 @@ class ActorIntakeStressSpec extends FunSuite {
 			.withTags(Set(ActorTag.Log))
 			.setBehaviorPF { (msg, _) =>
 				msg match {
-					case LogMsg.Debug(m) => delivered.add(m)
-					case LogMsg.Info(m)  => delivered.add(m)
-					case other           => delivered.add(other.toString)
+					case LogMsg.Debug(_,m,_) => delivered.add(m)
+					case LogMsg.Info(_,m,_)  => delivered.add(m)
+					case other               => delivered.add(other.toString)
 				}
 				None
 			}
@@ -122,7 +122,7 @@ class ActorIntakeStressSpec extends FunSuite {
 				for (i <- 1 to K) {
 					actor.logDebug(s"intake-w $i")      // wrapped: sender -> system's queue -> unwrap -> sink's sysMsgs
 					actor.logInfo(s"intake-i $i")       // wrapped, the same route
-					sink ! LogMsg.Debug(s"intake-p $i") // direct: sink's msgStream -> its msgs queue
+					sink ! LogMsg.Debug(actor.id, s"intake-p $i") // direct: sink's msgStream -> its msgs queue
 				}
 			}
 			Some("done")

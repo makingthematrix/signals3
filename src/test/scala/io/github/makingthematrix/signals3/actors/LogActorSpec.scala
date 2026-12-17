@@ -43,18 +43,18 @@ class LogActorSpec extends FunSuite {
 		val warned: SourceSignal[Int] = SourceSignal(0)
 		val errored: SourceSignal[Int] = SourceSignal(0)
 
-		override def info(msg: String): Unit = {
-			super.info(msg)
+		override def info(msg: String, timestamp: Long): Unit = {
+			super.info(msg, timestamp)
 			reported.mutate(_ + 1)
 		}
 
-		override def warn(msg: String): Unit = {
-			super.warn(msg)
+		override def warn(msg: String, timestamp: Long): Unit = {
+			super.warn(msg, timestamp)
 			warned.mutate(_ + 1)
 		}
 
-		override def error(msg: String): Unit = {
-			super.error(msg)
+		override def error(msg: String, timestamp: Long): Unit = {
+			super.error(msg, timestamp)
 			errored.mutate(_ + 1)
 		}
 	}
@@ -82,17 +82,18 @@ class LogActorSpec extends FunSuite {
 
 		// 3. one more, regular actor in the same system; when it receives a message, its behavior
 		// 4. sends a custom log message through the actor's log API
-		val message = "a custom log message of the log-spec sender"
-		val sender = newActor(sys, "log-spec-sender".act, { case (msg, actor) =>
+		val actorId = "log-spec sender".act
+		val message = s"a custom log message of the $actorId"
+		val sender = newActor(sys, actorId, { case (msg, actor) =>
 			actor.logInfo(message)
-			Some(s"log-spec-sender: $msg")
+			Some(s"$actorId: $msg")
 		})
-		expectSuccessCF(sender ? "go", "log-spec-sender: go")
+		expectSuccessCF(sender ? "go", s"$actorId: go")
 
 		// 5. the custom logger intercepts the message, and it is the same one that was sent
 		assert(waitFor(logger.reported, 1),
 			s"the log message did not reach the custom logger within $Timeout; captured: ${logger.all}")
-		assert(logger.all.contains(s"INFO $message"),
+		assert(logger.all.contains(s"INFO $actorId: $message"),
 			s"the custom logger received different messages than expected: ${logger.all}")
 
 		Logger.reset()
@@ -112,8 +113,9 @@ class LogActorSpec extends FunSuite {
 		val deadId = "log-spec-dead-behavior".pbeh
 		val dead: Behaviors.PF[String, Int] = { case (m, _) => Some(s"dead: $m") }
 		assert(Behaviors.registerPBeh(deadId -> dead))
+		val actorId = "log-spec-warn-actor".act
 		val actor = ActorBuilder[String, Int](0)
-			.withId("log-spec-warn-actor".act)
+			.withId(actorId)
 			.setBehaviorPF { case (m, _) => Some(s"outer: $m") }
 			.withSystem(sys)
 			.build()
@@ -129,7 +131,7 @@ class LogActorSpec extends FunSuite {
 		assert(waitFor(logger.warned, 1),
 			s"the warning did not reach the custom logger within $Timeout; captured: ${logger.all}")
 		assert(logger.all.contains(
-			s"WARN The partial behavior $deadId was unregistered but not removed from the registry stack of the actor ${actor.id}."),
+			s"WARN $actorId: The partial behavior $deadId was unregistered but not removed from the registry stack of the actor ${actor.id}."),
 			s"the custom logger received different messages than expected: ${logger.all}")
 
 		Logger.reset()
@@ -141,7 +143,8 @@ class LogActorSpec extends FunSuite {
 		Logger.set(logger)
 
 		// 1. the actor system and its log actor
-		val sys = newSystem[String]("log-spec-invalid-id-system".act)
+		val systemId = "log-spec-invalid-id-system".act
+		val sys = newSystem[String](systemId)
 		val logActor = LogActor(sys)
 		assert(Behaviors.isRegistered("default-logger".pbeh), "the default-logger behavior is not registered")
 
@@ -154,7 +157,7 @@ class LogActorSpec extends FunSuite {
 		// 3. the custom logger intercepts the report, and it is about the invalid id
 		assert(waitFor(logger.errored, 1),
 			s"the report of the invalid id did not reach the custom logger within $Timeout; captured: ${logger.all}")
-		assert(logger.all.contains(s"ERROR Invalid ID: $missingId."),
+		assert(logger.all.contains(s"ERROR $systemId: Invalid ID: $missingId."),
 			s"the custom logger received different messages than expected: ${logger.all}")
 
 		Logger.reset()
@@ -202,11 +205,11 @@ class LogActorSpec extends FunSuite {
 	  */
 	private def awaitDebugFlag(logActor: LogActor, logger: SignalingLogger, probe: String): Unit = {
 		val start = System.currentTimeMillis()
-		while (!logger.all.exists(m => m.startsWith("DEBUG") && m.contains(probe)) && System.currentTimeMillis() - start < 5000) {
-			logActor ! LogMsg.Debug(probe)
+		while (!logger.all.exists(m => m.contains("DEBUG") && m.contains(probe)) && System.currentTimeMillis() - start < 5000) {
+			logActor ! LogMsg.Debug("".act, probe)
 			Thread.sleep(100)
 		}
-		assert(logger.all.exists(m => m.startsWith("DEBUG") && m.contains(probe)),
+		assert(logger.all.exists(m => m.contains("DEBUG") && m.contains(probe)),
 			s"the debug flag was not processed within 5 seconds - no probe was delivered; captured: ${logger.all}")
 	}
 

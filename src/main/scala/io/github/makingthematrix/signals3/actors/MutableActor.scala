@@ -159,26 +159,26 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* @param str the text of the message
 		* @param error a Throwable
 		*/
-	inline protected[actors] def logError(str: String, error: Throwable, tryFallback: Boolean): Unit = log(LogMsg.Error(str, Some(error)), tryFallback)
-	inline protected[actors] def logError(str: String, error: Throwable): Unit = log(LogMsg.Error(str, Some(error)))
-	inline protected[actors] def logError(str: String, tryFallback: Boolean): Unit = log(LogMsg.Error(str), tryFallback)
-	inline protected[actors] def logError(str: String): Unit = log(LogMsg.Error(str))
+	inline protected[actors] def logError(str: String, error: Throwable, tryFallback: Boolean): Unit = log(LogMsg.Error(id, str, Some(error)), tryFallback)
+	inline protected[actors] def logError(str: String, error: Throwable): Unit = log(LogMsg.Error(id, str, Some(error)))
+	inline protected[actors] def logError(str: String, tryFallback: Boolean): Unit = log(LogMsg.Error(id, str), tryFallback)
+	inline protected[actors] def logError(str: String): Unit = log(LogMsg.Error(id, str))
 
 	/** Sends a warn-level log message to the log actor of this actor's system; see [[log]].
 		*
 		* @param str the text of the message
 		*/
-	inline protected[actors] def logWarn(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Warn(str), tryFallback)
+	inline protected[actors] def logWarn(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Warn(id, str), tryFallback)
 
 	/** Sends an info-level log message to the log actor of this actor's system; see [[log]].
 		*
 		* @param str the text of the message
 		*/
-	inline protected[actors] def logInfo(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Info(str), tryFallback)
+	inline protected[actors] def logInfo(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Info(id, str), tryFallback)
 
 	/** Sends a debug-level log message to the log actor of this actor's system; see [[log]].
 		*
 		* @param str the text of the message
 		*/
-	inline protected[actors] def logDebug(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Debug(str), tryFallback)
+	inline protected[actors] def logDebug(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Debug(id, str), tryFallback)
 }

@@ -1,8 +1,9 @@
 package io.github.makingthematrix.signals3.actors
 
 import LogActor.*
-import io.github.makingthematrix.signals3.{Behaviors, Logger}
+import io.github.makingthematrix.signals3.Behaviors
 import io.github.makingthematrix.signals3.Behaviors.PF
+import io.github.makingthematrix.signals3.Logger.*
 
 import scala.concurrent.ExecutionContext
 import scala.util.chaining.scalaUtilChainingOps
@@ -12,15 +13,14 @@ import scala.util.chaining.scalaUtilChainingOps
 	* This functionality might expand in the future but for now this is enough.
 	*/
 final class LogActor private (override val id: ActorId, system: ActorSystem[?])(using ExecutionContext)
-	extends ActorImpl[LogMsg, Boolean](id, _state = false, tags = Set(ActorTag.Log), parent = Some(LocalActorRef(system)), system = Some(system)) {
-}
+	extends ActorImpl[LogMsg, Boolean](id, _state = false, tags = Set(ActorTag.Log), parent = Some(LocalActorRef(system)), system = Some(system))
 
 object LogActor {
 	enum LogMsg {
-		case Debug(msg: String)
-		case Info(msg: String)
-		case Warn(msg: String)
-		case Error(msg: String, error: Option[Throwable] = None)
+		case Debug(actorId: ActorId, msg: String, timestamp: Long = System.currentTimeMillis())
+		case Info(actorId: ActorId, msg: String, timestamp: Long = System.currentTimeMillis())
+		case Warn(actorId: ActorId, msg: String, timestamp: Long = System.currentTimeMillis())
+		case Error(actorId: ActorId, msg: String, error: Option[Throwable] = None, timestamp: Long = System.currentTimeMillis())
 		case SetDebugLogging(flag: Boolean)
 	}
 
@@ -28,15 +28,14 @@ object LogActor {
 	import io.github.makingthematrix.signals3.PBehId.pbeh
 
 	private val logPF: PF[LogMsg, Boolean] = {
-		case (Debug(msg), a) if a.state => Logger.debug(msg); None
-		case (Debug(_), _)              => None
-		case (Info(msg), _)             => Logger.info(msg); None
-		case (Warn(msg), _)             => Logger.warn(msg); None
-		case (Error(msg, None), _)      => Logger.error(msg); None
-		case (Error(msg, Some(err)), _) => Logger.error(msg, err); None
-		case (SetDebugLogging(flag), a) => a.state = flag; None
+		case (Debug(id, msg, ts), a)            => if (a.state) debug(s"$id: $msg", ts); None
+		case (Info(id, msg, ts), _)             => info(s"$id: $msg", ts); None
+		case (Warn(id, msg, ts), _)             => warn(s"$id: $msg", ts); None
+		case (Error(id, msg, None, ts), _)      => error(s"$id: $msg", ts); None
+		case (Error(id, msg, Some(err), ts), _) => error(s"$id: $msg", err, ts); None
+		case (SetDebugLogging(flag), a)         => a.state = flag; None
 	}
-
+	
 	Behaviors.registerPBeh("default-logger".pbeh -> logPF)
 
 	def apply(id: ActorId, system: ActorSystem[?])(using ExecutionContext): LogActor =

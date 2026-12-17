@@ -35,11 +35,11 @@ object Utils {
 		private val msgs = scala.collection.mutable.ArrayBuffer.empty[String]
 		private def add(level: String, msg: String): Unit = msgs.synchronized { msgs += s"$level $msg" }
 
-		override def debug(msg: String): Unit = add("DEBUG", msg)
-		override def info(msg: String): Unit = add("INFO", msg)
-		override def warn(msg: String): Unit = add("WARN", msg)
-		override def error(msg: String): Unit = add("ERROR", msg)
-		override def error(msg: String, throwable: Throwable): Unit = add("ERROR", s"$msg: ${throwable.getMessage}")
+		override def debug(msg: String, timestamp: Long): Unit = add("DEBUG", msg)
+		override def info(msg: String, timestamp: Long): Unit = add("INFO", msg)
+		override def warn(msg: String, timestamp: Long): Unit = add("WARN", msg)
+		override def error(msg: String, timestamp: Long): Unit = add("ERROR", msg)
+		override def error(msg: String, throwable: Throwable, timestamp: Long): Unit = add("ERROR", s"$msg: ${throwable.getMessage}")
 
 		def all: List[String] = msgs.synchronized { msgs.toList }
 		def errorsMentioning(id: ActorId | BehId | FailId | TBehId | PBehId): Int =
