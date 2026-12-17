@@ -490,4 +490,47 @@ class StreamSpec extends munit.FunSuite {
     assertEquals(res.size, 2)
     assertEquals(res(0), Seq("aa", "ab"))
     assertEquals(res(1), Seq("ba", "bb")) // "ac" is never released
+  }
+
+  // the subscriber is dispatched asynchronously (it works in another execution context than the
+  // publisher), so its exception cannot reach the publisher or a recovery guard: it is reported
+  // to the Logger instead of vanishing; see LogActor.md, section 9, for why this matters
+  test("a throwing subscriber is reported to the Logger and the stream keeps working") {
+    val logger = new io.github.makingthematrix.signals3.actors.Utils.CapturingLogger()
+    Logger.set(logger)
+    val source: SourceStream[Int] = Stream[Int]()
+    val received = new java.util.concurrent.ConcurrentLinkedQueue[Int]()
+    source.foreach { _ => throw new RuntimeException("boom in a stream subscriber") }
+    source.foreach(received.add(_))
+
+    source ! 1
+    source ! 2
+
+    val start = System.currentTimeMillis()
+    while (logger.all.count(m => m.startsWith("ERROR") && m.contains("boom in a stream subscriber")) < 2 &&
+      System.currentTimeMillis() - start < 5000) Thread.sleep(20)
+    assertEquals(logger.all.count(m => m.startsWith("ERROR") && m.contains("boom in a stream subscriber")), 2,
+      "every failing dispatch should be reported exactly once")
+    assertEquals(received.size(), 2, "the healthy subscriber should still receive every event")
+
+    Logger.reset()
+  }
+
+  // the same-context dispatch is synchronous: the exception propagates to the publisher, where the
+  // `recover`/`ignoreExceptions` guards upstream can handle it - so the dispatch must neither swallow
+  // it nor report it a second time
+  test("a throwing subscriber dispatched on the publisher's context propagates and is not reported") {
+    val logger = new io.github.makingthematrix.signals3.actors.Utils.CapturingLogger()
+    Logger.set(logger)
+    val source: SourceStream[Int] = Stream[Int]()
+    source.foreach { _ => throw new RuntimeException("boom in a synchronous dispatch") }
+
+    intercept[RuntimeException](source !! 1)
+
+    Thread.sleep(50) // let a wrongly asynchronous report land, if there is one
+    assert(!logger.all.exists(m => m.contains("boom in a synchronous dispatch")),
+      "a synchronous dispatch failure belongs to the publisher, not to a Logger report")
+
+    Logger.reset()
   }}
+

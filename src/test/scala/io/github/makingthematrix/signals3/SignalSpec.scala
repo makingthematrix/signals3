@@ -1267,4 +1267,29 @@ class SignalSpec extends munit.FunSuite {
     assertEquals(res(0), Seq("aa", "ab"))
     assertEquals(res(1), Seq("ba", "bb")) // "ac" is never released
   }
+
+  // the same guarantee as in StreamSpec, for a signal subscriber dispatched asynchronously: its
+  // exception cannot reach the signal's updater or a recovery guard, so it is reported to the Logger
+  test("a throwing signal subscriber is reported to the Logger") {
+    val logger = new io.github.makingthematrix.signals3.actors.Utils.CapturingLogger()
+    Logger.set(logger)
+    val signal = SourceSignal[Int](0)
+    signal.on(defaultContext) { v => throw new RuntimeException(s"boom in a signal subscriber: $v") }
+
+    // the subscription is refreshed with the current value when it is created, and the mutation
+    // dispatches the new value - both dispatches fail and both should be reported
+    signal.mutate(_ + 1)
+
+    val start = System.currentTimeMillis()
+    while (logger.all.count(m => m.startsWith("ERROR") && m.contains("boom in a signal subscriber")) < 2 &&
+      System.currentTimeMillis() - start < 5000) Thread.sleep(20)
+    assertEquals(logger.all.count(m => m.startsWith("ERROR") && m.contains("boom in a signal subscriber")), 2,
+      "every failing dispatch should be reported exactly once")
+    assert(logger.all.exists(m => m.contains("boom in a signal subscriber: 0")),
+      "the refresh with the initial value should be reported")
+    assert(logger.all.exists(m => m.contains("boom in a signal subscriber: 1")),
+      "the mutation should be reported")
+
+    Logger.reset()
+  }
 }

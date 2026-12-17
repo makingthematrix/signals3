@@ -253,7 +253,17 @@ the old queue the loss is near-certain, 8 failed runs out of 8) assert exact-onc
 tells, wrapped log messages routed through the system, and direct probes; with the new queues the suite
 passes in ~0.4s. `LogActorSpec` debug tests: 0 failures over repeated runs.
 
-**What remains**: the stream dispatch still swallows a throwing subscriber silently (`Future(Try(f(event))`
-in `StreamSubscription.onEvent` - the reason this bug was invisible for so long). The actor intake cannot
-throw anymore, but a general dispatch-failure report in `StreamSubscription` (behind the streams'
-`ignoreExceptions` opt-outs) would be a separate, deliberate change of its own.
+**Dispatch failure reporting**: the stream dispatch no longer swallows a throwing subscriber silently -
+the reason this bug stayed invisible for so long. When the dispatch is asynchronous - `Future(Try(f(event)))`
+in `StreamSubscription.onEvent` and its signal twin `SignalSubscription.changed` - the exception can
+reach nobody: the publisher has already returned and no recovery guard can see it, so it is now
+reported with `Logger.error`, in the same convention as `RepeatableFuture`. This does not override any
+`recover`/`ignoreExceptions` opt-out: a guard placed upstream catches only exceptions which propagate
+synchronously through its dispatch, which an async-hop exception never did - those were lost, now
+they are reported. The synchronous dispatch is untouched and still propagates the exception to the
+publisher and to the guards upstream, which is how the recovery machinery works; `RecoverStreamSpec`
+and a boundary test in `StreamSpec` (an exception thrown in a same-context dispatch reaches the
+publisher and produces no report) pin both sides, and dedicated tests in `StreamSpec` and `SignalSpec`
+pin the reporting itself. The actor intake cannot throw anymore anyway (the concurrent queues above);
+this is the belt to those braces - a failure in any per-event dispatch future is now visible to anyone
+who opts into logging, and `Logger` stays silent by default.
