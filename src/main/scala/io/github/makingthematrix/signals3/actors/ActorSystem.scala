@@ -197,7 +197,7 @@ class ActorSystem[Msg : ClassTag] private (
 			val reply = p.map { outerP =>
 				Promise[Msg]().tap { innerP => outerP.completeWith(innerP.future.map(SystemMsg.wrap[Msg](_))) }
 			}
-			msgStream ! (w.msg.asInstanceOf[Msg], reply)
+			msgs.add((w.msg.asInstanceOf[Msg], reply))
 		}
 	}
 
@@ -209,7 +209,7 @@ class ActorSystem[Msg : ClassTag] private (
 			}
 			case None if rq.tryNumber < 2 =>
 				logDebug(s"The actor ${rq.actorId} is not registered in the system $id yet; the message ${rq.msg} was requeued (try ${rq.tryNumber + 1})")
-				systemStream ! (Requeue[M](rq.actorId, rq.msg, rq.tryNumber + 1)(using rq.msgTag), p)
+				sysStream ! (Requeue[M](rq.actorId, rq.msg, rq.tryNumber + 1)(using rq.msgTag), p)
 			case None => respondInvalidId(p, rq.actorId)
 		}
 
@@ -225,8 +225,8 @@ class ActorSystem[Msg : ClassTag] private (
 		if (tag == summon[ClassTag[Msg]]) Some(this.asInstanceOf[ActorSystem[M]]) else None
 		
 	override def tell(msg: SystemMsg, path: ActorPath): Unit = if (!isClosed) path match {
-		case Local(id)              if id.emptyOrSame(this.id)    => systemStream ! (msg, None)
-		case Remote(sysId, `id`)    if sysId.emptyOrSame(this.id) => systemStream ! (msg, None)
+		case Local(id)              if id.emptyOrSame(this.id)    => sysStream ! (msg, None)
+		case Remote(sysId, `id`)    if sysId.emptyOrSame(this.id) => sysStream ! (msg, None)
 		case Local(actorId)                                       => tellLocal(actorId, msg)
 		case Remote(sysId, actorId) if sysId.emptyOrSame(this.id) => tellLocal(actorId, msg)
 		case Remote(sysId, _)       if sysId != id                => remoteSystem(sysId) match {
@@ -262,7 +262,7 @@ class ActorSystem[Msg : ClassTag] private (
 	}
 
 	override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = if (!isClosed) {
-		inline def sendToStream() = CloseableFuture.from(Promise[SystemMsg]().tap { p => systemStream ! (msg, Some(p)) })
+		inline def sendToStream() = CloseableFuture.from(Promise[SystemMsg]().tap { p => sysStream ! (msg, Some(p)) })
 
 		def askActor(actorId: ActorId): CloseableFuture[SystemMsg] = actorRef(actorId) match {
 			case Some(entry)                             => entry.ref.ask(msg)

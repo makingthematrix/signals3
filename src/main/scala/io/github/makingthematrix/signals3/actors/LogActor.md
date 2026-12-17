@@ -189,11 +189,11 @@ in section 4.
 Sections 4, 5, and all of section 6 are done. What remains of the plan: switch the section 4
 sites to the fallback form (`tryFallback = true`, recommended in 4) - the one item still open.
 
-## 9. Known issue: an intermittent silent loss of wrapped messages told to the LogActor
+## 9. Resolved: an intermittent silent loss of wrapped messages told to the LogActor
 
-The `LogActorSpec` debug tests fail intermittently (roughly 1 run in 10, both alone and in the
-full suite) because a wrapped `LogMsg` which the system routes to the log actor sometimes never
-enters its intake. The evidence, collected with a diagnostic co-registered sink:
+The `LogActorSpec` debug tests used to fail intermittently (roughly 1 run in 10, both alone and in the
+full suite): a wrapped `LogMsg` which the system routes to the log actor sometimes never entered its
+intake. The evidence, collected with a diagnostic co-registered sink:
 
 - the system's `unwrap` does route the message - an identical `Log`-tagged sink actor, told by
   the same `refs.foreach(_ ! w)`, receives and processes its copy;
@@ -205,12 +205,55 @@ enters its intake. The evidence, collected with a diagnostic co-registered sink:
 - only wrapped messages told in a particular time window are lost; earlier ones (the log actor's
   own initialization report, submitted before the flag) arrive.
 
-The suspicious machinery is the intake: `ActorImpl` publishes every incoming system message as
-an **unordered future per event** (`StreamSubscription.onEvent` spawns a `Future` per published
-event, and the append into `systemMsgs` happens in that future), while the beat flushes the
-queue on its own schedule (`flushSystemEntries` swaps the `AtomicReference` queue). The exact
-interleaving which loses an append was not pinned down from the outside - it needs a look at
-the private internals of `ActorImpl`'s queues, the stream dispatch, or the beat generator.
+**The mechanism is now pinned down: not the queue swap, but the append racing the drain.** `msgs` and
+`sysMsgs` are `AtomicReference[mutable.Queue]` with appends via `updateAndGet(_ :+ msg)` and flushes via
+`getAndSet(emptyQueue)`. The swap itself is loss-free, but `:+` on a `mutable.Queue` (backed by `ArrayDeque`)
+is not a cheap tail insert - it **copies the whole queue** (`StrictOptimizedSeqOps.appended` iterates the
+old queue into a new builder), and the beat does not merely take the flushed queue away - it drains it
+**in place** (`entries.dequeue()` nulls the array slot and advances `start`, shrinking the live `length`).
+The losing interleaving:
 
-Until it is fixed, expect the two debug tests of `LogActorSpec` to fail about once in ten runs
-with a five-second timeout and a missing initialization or info report.
+1. a per-event future (each stream publish spawns one - `StreamSubscription.onEvent`) reads the queue `Q`
+   inside `updateAndGet` and starts its O(n) copy of `Q`;
+2. the beat fires: `getAndSet` detaches `Q` and `processRegularMessages` starts dequeuing it - mutating
+   the very queue being copied;
+3. the copier's iteration hits `ArrayDeque.apply` -> `requireBounds` against the now-shrunk `length`
+   and throws;
+4. the exception escapes `updateAndGet` (its retry loop has no handler), propagates into
+   `Future(Try(f(event)))` in the subscription, and is silently swallowed. The append never happens;
+   the CAS retry never runs.
+
+No delivery, no "Unhandled msg", no dead-behavior warning, intake healthy before and after - every
+observed symptom.
+
+A queue must be **hot** for the race to exist, which explains the pattern of the losses: the debug tests
+flood the log actor's `msgs` with direct-routed traffic (`SetDebugLogging`, the 100 ms probe loop of
+`awaitDebugFlag`, the registration report), and the wrapped payload made that queue hotter still through
+a **second** unordered future - the `msgStream !` in `unwrap`. The sink's queue was cold (one message, no
+flood), so its copy always survived; the log actor's own init report travels before the flood. A single
+message loses only when its copy overlaps an active drain - a narrow window, hence roughly 1 run in 10.
+
+**The fix, step 1**: `ActorImpl.unwrap` (and the non-tagged branch of `ActorSystem.unwrap`) no longer
+republishes the payload to `msgStream` - it appends the unwrapped message directly to `msgs` via
+`addToMsgs`, on the beat thread, sequenced between `processSystemMessages` and `processRegularMessages`.
+There is no concurrent copy of a queue under drainage for that leg anymore; the unwrapped message is
+also processed in the same beat instead of lagging one, and `sysMsgs` order is preserved into `msgs`
+(the per-event futures could reorder them before).
+
+**The fix, step 2 - the whole bug class**: `msgs` and `sysMsgs` are now `java.util.concurrent.ConcurrentLinkedQueue`s.
+The append is a lock-free `add`, the drain an in-place `poll` loop - no `AtomicReference` swap, no
+functional `:+` copy, no detached queue - so an append can never observe the queue mid-drain and cannot
+throw, whatever the traffic. The beat drains until empty (entries arriving mid-drain, e.g. a requeue,
+can be picked up by the same drain); a pause or a close mid-drain now leaves the remaining entries in the
+queue instead of silently dropping the rest of the batch (a paused actor keeps its messages); `shutdown`
+polls both queues to fail the pending reply promises. As a side effect the O(n) copy per append is gone
+- the old intake was O(n^2) under load. `ActorIntakeStressSpec` pins the guarantee: two floods with a
+`Reactive(0ms)` heartbeat (a beat on every append, so appends and drains overlap continuously - under
+the old queue the loss is near-certain, 8 failed runs out of 8) assert exact-once delivery of direct
+tells, wrapped log messages routed through the system, and direct probes; with the new queues the suite
+passes in ~0.4s. `LogActorSpec` debug tests: 0 failures over repeated runs.
+
+**What remains**: the stream dispatch still swallows a throwing subscriber silently (`Future(Try(f(event))`
+in `StreamSubscription.onEvent` - the reason this bug was invisible for so long). The actor intake cannot
+throw anymore, but a general dispatch-failure report in `StreamSubscription` (behind the streams'
+`ignoreExceptions` opt-outs) would be a separate, deliberate change of its own.

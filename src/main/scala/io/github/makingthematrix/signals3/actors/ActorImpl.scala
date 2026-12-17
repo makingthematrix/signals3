@@ -10,11 +10,10 @@ import io.github.makingthematrix.signals3.actors.LogActor.LogMsg.*
 import io.github.makingthematrix.signals3.actors.SystemMsg.{Done, Ref, WrappedMsg}
 
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicReference}
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import scala.Conversion.into
-import scala.annotation.static
 import scala.collection.mutable
-import scala.collection.mutable.Queue as MQueue
 import scala.concurrent.duration.{DurationLong, FiniteDuration}
 import scala.concurrent.{Await, ExecutionContext, Future, Promise}
 import scala.reflect.ClassTag
@@ -37,7 +36,6 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
   override val system: Option[ActorSystem[?]] = None
 )(using ec: ExecutionContext)
 	extends MutableActor[Msg, State] with Closeable with Pausable with Initializable {
-	import ActorImpl.*
 	import AnyActorRef.*
 	import ActorPath.*
 	import ActorId.*
@@ -47,14 +45,18 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 
 	protected val children = new ConcurrentHashMap[ActorId, AnyActorRef]()
 
-	// a mutable queue of messages incoming from other actors and other sources; see the ! operator.
-	private val msgs = new AtomicReference[MQueue[MsgEntry]](emptyQueue)
-	// a stream that serves as a single entry for the msgs list to prevent concurrent modification; see the "!" operator.
+	// a queue of messages incoming from other actors and other sources; see the ! operator.
+	// The appends happen in the per-event futures of the stream subscriptions - on any thread -
+	// while the beat thread drains the queue in place, so the queue must support a concurrent
+	// add and poll: a swapped-out mutable queue whose append raced the drain used to lose
+	// messages silently (see LogActor.md, section 9).
+	protected val msgs = new ConcurrentLinkedQueue[MsgEntry]
+	// a stream that serves as a single entry for the msgs queue to prevent concurrent modification; see the "!" operator.
 	protected val msgStream: SourceStream[MsgEntry] = Stream[MsgEntry]()
-	// a mutable queue of system messages incoming from the controller; see the ! operator.
-	private val systemMsgs = new AtomicReference[MQueue[SysEntry]](emptyQueue)
-	// a stream that serves as a single entry for the systemMsgs list to prevent concurrent modification; see the "! operator.
-	protected val systemStream: SourceStream[SysEntry] = Stream[SysEntry]()
+	// a queue of system messages incoming from the controller; see the ! operator.
+	protected val sysMsgs = new ConcurrentLinkedQueue[SysEntry]
+	// a stream that serves as a single entry for the sysMsgs queue to prevent concurrent modification; see the "! operator.
+	protected val sysStream: SourceStream[SysEntry] = Stream[SysEntry]()
 	// the id of the actor's behavior - a partial function which tries to process an
 	// incoming message; the functions live in `Behaviors` and are retrieved by the id at the moment
 	// a message is processed; see the processMessages method.
@@ -66,14 +68,29 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	
 	override val isSerial: Boolean = ec.isInstanceOf[SerialDispatchQueue]
 
-	inline private def flushMsgEntries(): MQueue[MsgEntry] =
-		if (msgs.get() != EmptyQueue) msgs.getAndSet(emptyQueue) else emptyQueue[MsgEntry]
-	inline private def flushSystemEntries(): MQueue[SysEntry] =
-		if (systemMsgs.get() != EmptyQueue) systemMsgs.getAndSet(emptyQueue) else emptyQueue[SysEntry]
+	// Fails the reply promises of the entries still waiting in a queue when the actor closes;
+	// the messages themselves are dropped - a closed actor processes nothing anymore.
+	private def failMsgEntries(): Unit = {
+		var entry = msgs.poll()
+		while (entry != null) {
+			val (_, rsp) = entry
+			rsp.foreach(_.tryFailure(actorIsClosed))
+			entry = msgs.poll()
+		}
+	}
+
+	private def failSysEntries(): Unit = {
+		var entry = sysMsgs.poll()
+		while (entry != null) {
+			val (_, rsp) = entry
+			rsp.foreach(_.tryFailure(actorIsClosed))
+			entry = sysMsgs.poll()
+		}
+	}
 
 	// a method used every consecutive beat to calculate the time for the next beat
 	private def interval(): FiniteDuration = {
-		inline def hasMsg: Boolean = msgs.get().nonEmpty || systemMsgs.get().nonEmpty
+		inline def hasMsg: Boolean = !msgs.isEmpty || !sysMsgs.isEmpty
 		heartbeat match {
 			case Linear(time, _)                => time
 			case Reactive(time, _, _) if hasMsg => time
@@ -98,10 +115,8 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		}
 	}
 
-	msgStream.foreach { msg => msgs.updateAndGet(_ :+ msg); updateReactiveBeat() }
-	systemStream.foreach { msg =>
-		systemMsgs.updateAndGet(_ :+ msg); updateReactiveBeat()
-	}
+	msgStream.foreach { msg => msgs.add(msg); updateReactiveBeat() }
+	sysStream.foreach { msg => sysMsgs.add(msg); updateReactiveBeat() }
 
 	/**
 		* Sets the partial behavior which handles the incoming messages.
@@ -137,7 +152,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	}
 	
 	override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = if (!isClosed) {
-		inline def sendToStream() = CloseableFuture.from(Promise[SystemMsg]().tap { p => systemStream ! (msg, Some(p)) })
+		inline def sendToStream() = CloseableFuture.from(Promise[SystemMsg]().tap { p => sysStream ! (msg, Some(p)) })
 		path match {
 			case Local(id) if id.emptyOrSame(this.id)                           => sendToStream()
 			case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => sendToStream()
@@ -160,8 +175,8 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	} else ActorIsClosed[Msg]
 
 	override def tell(msg: SystemMsg, path: ActorPath): Unit = if (!isClosed) path match {
-		case Local(id) if id.emptyOrSame(this.id)                           => systemStream ! (msg, None)
-		case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => systemStream ! (msg, None)
+		case Local(id) if id.emptyOrSame(this.id)                           => sysStream ! (msg, None)
+		case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => sysStream ! (msg, None)
 		case _ if system.nonEmpty                                           => system.get.tell(msg, path)
 		case _ => logError(s"Actor $id, wrong path for system message $msg: $path")
 	}
@@ -264,10 +279,15 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		if (!res && tryFallback) logFallback(msg)
 	}
 	
-	// Processes system messages; should NOT be called directly - always from `processMessages`
+	// Processes system messages; should NOT be called directly - always from `processMessages`.
+	// The queue is drained in place until empty: entries which arrive while the drain runs
+	// (e.g. a requeue) can be picked up by the same drain, everything else waits for the next beat.
 	private def processSystemMessages(): Unit = {
-		val entries = flushSystemEntries()
-		while (entries.nonEmpty) processSysEntry(entries.dequeue())
+		var entry = sysMsgs.poll()
+		while (entry != null) {
+			processSysEntry(entry)
+			entry = sysMsgs.poll()
+		}
 	}
 
 	import SystemMsg.*
@@ -280,7 +300,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 					outerP.completeWith(innerP.future.map(SystemMsg.wrap[Msg](_)))
 				}
 			}
-			msgStream ! (w.msg.asInstanceOf[Msg], reply)
+			msgs.add((w.msg.asInstanceOf[Msg], reply))
 		}
 
 	protected def processSysEntry(msg: SysEntry): Unit = msg match {
@@ -405,8 +425,14 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 				logWarn(s"The partial behavior $pbehId was unregistered but not removed from the registry stack of the actor $id.")
 				unwindBehavior()
 			} else pf.foreach { onMessage =>
-				val entries = flushMsgEntries()
-				while (!isPaused && !isClosed && entries.nonEmpty) processMsgEntry(entries.dequeue())(using onMessage)
+				// An entry is polled only when the guards pass, so a pause or a close mid-drain
+				// leaves the remaining entries in the queue - a paused actor keeps its messages.
+				var go = true
+				while (go && !isPaused && !isClosed) {
+					val entry = msgs.poll()
+					go = entry != null
+					if (go) processMsgEntry(entry)(using onMessage)
+				}
 			}
 		}
 
@@ -479,8 +505,8 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 			in.close()
 			out.close()
 			beat.closeAndCheck()
-			flushMsgEntries().collect { case (_, Some(p)) => p }.foreach(_.tryFailure(actorIsClosed))
-			flushSystemEntries().collect { case (_, Some(p)) => p }.foreach(_.tryFailure(actorIsClosed))
+			failMsgEntries()
+			failSysEntries()
 			parent.foreach(_ ! ActorClosed(id))
 			system.foreach(_ ! ActorClosed(id))
 			resetOnInit()
@@ -495,9 +521,4 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	override def state: State = _state
 
 	override def state_=(newState: State): Unit = { _state = newState }
-}
-
-object ActorImpl {
-	@static private val EmptyQueue = MQueue.empty[Nothing]
-	inline private def emptyQueue[T]: MQueue[T] = EmptyQueue.asInstanceOf[MQueue[T]]
 }
