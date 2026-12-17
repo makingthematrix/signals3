@@ -19,7 +19,8 @@ trusted - so neither a person nor an agent has to read raw sbt output to know if
   depend on them.
 - They write only under `src/main/scala` (`probe`, `mk-smoke`; `smoke` deletes there) and to the
   file given to `check --dump` or `spec --dump`. The real-sbt cases of `self-test` also create and delete files
-  under `src/test/scala`. Scala CLI keeps its build cache in `scripts/src/.scala-build`, which
+  under `src/test/scala`. `ab` checks a git reference out in a worktree under the system
+  temporary directory and removes it after the run. Scala CLI keeps its build cache in `scripts/src/.scala-build`, which
   is git-ignored.
 - `scripts/src` is one Scala CLI project with a main object per script. The files directly in
   `scripts/` are launchers and hold no logic.
@@ -42,7 +43,7 @@ Environment variables:
 
 ## Rules shared by the scripts which run sbt
 
-These hold for `check`, `spec`, `probe`, and `smoke`.
+These hold for `check`, `spec`, `probe`, `smoke`, and `ab`.
 
 - **Failure.** An sbt run failed if sbt exits with a non-zero code *or* logs a line starting
   with `[error]`.
@@ -75,8 +76,10 @@ dump. If sbt failed without a recognized compiler error, its error lines are pri
 
 Use `--all` to run `sbt test`, or give suite names or patterns such as
 `'io.github.makingthematrix.signals3.actors.*'` for `sbt testOnly`. The two modes are mutually
-exclusive. Both print one result line per suite, each failing test with its assertion location and
-two lines of context, and the totals.
+exclusive. Both print one result line per suite, each failing test with its report block, and the
+totals. A report block is the assertion with its source excerpt, and for a comparison failure the
+expected and the obtained value with their diff; the stack-trace frames are dropped. At most 30
+blocks are printed - the rest are counted, and `--dump FILE` holds everything.
 
 - `--test PATTERN` filters by **test name within the selected suites**, not by suite name. Give the
   name as written in `test("…")`, or use `*` as a wildcard. Quote names with spaces and patterns
@@ -99,6 +102,25 @@ two lines of context, and the totals.
   report 0 tests.
 - Exit code: 0 on success (an **unfiltered** no-match still succeeds), 1 on failure, 124 on timeout.
 
+### ab
+
+`scripts/ab [--seq] [--test PATTERN] [--all] <git-ref> <SuiteName...>`
+
+Runs the given suites twice - once on the current working tree, once on the git reference, checked
+out in a throwaway worktree under the system temporary directory - and reports both verdicts, each
+with the full `spec` report of its side. The way to prove a change without hand-swapping files:
+`scripts/ab <ref-before-the-fix> <Suites>` should show the reference failing and the current tree
+passing.
+
+- The options mean what they mean for `spec`, on both sides. `--dump` is rejected: both reports are
+  printed in full.
+- The reference is verified (`git rev-parse`) before anything runs; the worktree is added with
+  `--detach`, and removed after the run whatever the outcome. If the removal fails, the path is
+  printed with the command to remove it by hand.
+- The worktree build is cold - no `target/` is shared - so its side recompiles everything and takes
+  longer.
+- Exit code: 0 if both sides passed, 1 if a side failed or the usage was wrong, 124 if a side timed out.
+
 ### probe
 
 `scripts/probe [-p <package>] [-f <file>]`
@@ -112,6 +134,24 @@ the file again, whatever the result.
 - The snippet is a block of top-level definitions in the braces syntax, without a package clause.
 - A successful probe ends with `[probe] compiled cleanly`.
 - Exit code: 0 if it compiled (warnings allowed), 1 otherwise, 124 for a timeout.
+
+### doc-refs
+
+`scripts/doc-refs [--loose] [<FILE.md>...]`
+
+Checks the `File.scala:NNN` references in the markdown files of the repository against the sources.
+Run it after a code edit which touches files a doc points into, and before committing a doc: it
+turns the manual line-by-line drift review into one command. No sbt is run.
+
+- Every reference must hold: the file exists under `src/main/scala`, `src/test/scala`, or
+  `scripts/src` (by name, wherever in the tree); the line exists in it; and unless `--loose` is
+  given, one of the identifiers named on the doc line (in its backticked spans) appears on the
+  referenced line or next to it - a reference usually points into the middle of a statement, and a
+  doc line without identifiers, or one which names only the file, makes no claim about the content.
+- A stale reference is reported with the content of the line it points at.
+- Without file arguments every `.md` file of the repository is checked (the hidden directories and
+  `target/` are skipped); with arguments only the named files are.
+- Exit code: 0 if every reference is valid, 1 if one is stale or the usage was wrong.
 
 ### mk-smoke
 
@@ -163,8 +203,8 @@ The test suite of the other scripts. Run it after any change in `scripts/`.
 | Kind | What a case does | Cases | Time |
 |---|---|---|---|
 | internal | Calls the functions the scripts are built from, in-process | 18 | milliseconds |
-| contract | Runs a script as a command in a throwaway sandbox, with a fake sbt which replays an output captured from the real one | 69 | about 25 s together |
-| e2e | Runs a script with the real sbt in the repository | 12 | about a minute |
+| contract | Runs a script as a command in a throwaway sandbox, with a fake sbt which replays an output captured from the real one | 80 | about 30 s together |
+| e2e | Runs a script with the real sbt in the repository | 13 | about a minute |
 
 (The counts are as of this writing; the times were measured on one machine.)
 
@@ -203,6 +243,10 @@ The test suite of the other scripts. Run it after any change in `scripts/`.
 
 ## Known limits
 
+- The doc-refs symbol check is a heuristic: a reference which drifted onto a neighboring line can
+  pass as valid if a named identifier sits near it, and the line-existence check alone says nothing
+  about whether the reference still means what the doc says. It catches the common case - a code
+  edit shifting or replacing what a doc points at - it does not prove the doc.
 - git-guard covers only the forms listed above. `git restore <file>` and `git checkout <file>`
   without `--` discard changes too, and pass.
 - The error and warning counts depend on the header format of the Scala 3 compiler as sbt prints

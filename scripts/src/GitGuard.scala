@@ -1,8 +1,5 @@
 package scripts
 
-import java.io.IOException
-import java.nio.charset.StandardCharsets.UTF_8
-
 /**
 	* `scripts/git-guard` - a safety gate around the git commands which can destroy work that is not
 	* ours: `stash pop/apply/clear/drop`, `reset --hard`, `clean` with the force flag, and
@@ -59,7 +56,7 @@ object GitGuard {
 			case _ =>
 				env.out.flush()
 				env.err.flush()
-				git(gitArgs, inherit = true).exit
+				Git.run(gitArgs, inherit = true).exit
 		}
 	}
 
@@ -68,7 +65,7 @@ object GitGuard {
 		env.out.println(s"REFUSED: 'git $line' can discard uncommitted work or act on someone else's stash.")
 		env.out.println()
 		def lines(args: String*): List[String] = {
-			val res = git(args.toList)
+			val res = Git.run(args.toList)
 			if (res.exit == 0) res.out.linesIterator.filter(_.nonEmpty).toList else Nil
 		}
 		val stashes = lines("stash", "list")
@@ -81,18 +78,4 @@ object GitGuard {
 		env.out.println()
 		env.out.println(s"Check the state above. To run the command anyway: scripts/git-guard --i-know $line")
 	}
-
-	private final case class GitResult(exit: Int, out: String)
-
-	// git runs in the current directory - the guard is a wrapper, it works wherever git would
-	private def git(args: List[String], inherit: Boolean = false): GitResult =
-		try {
-			val pb = new ProcessBuilder(("git" :: args)*)
-			if (inherit) pb.inheritIO() else pb.redirectErrorStream(true)
-			val p = pb.start()
-			val out = if (inherit) "" else new String(p.getInputStream.readAllBytes(), UTF_8)
-			GitResult(p.waitFor(), out)
-		} catch {
-			case e: IOException => GitResult(127, s"could not start git: ${e.getMessage}")
-		}
 }

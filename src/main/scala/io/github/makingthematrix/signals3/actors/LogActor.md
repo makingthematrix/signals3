@@ -46,7 +46,7 @@ The `log*` methods live in `MutableActor` (so they can be used inside behaviors)
 `protected[actors]` - currently for the library's internal use:
 
 - `log(msg: LogMsg, tryFallback: Boolean = false): Unit` - abstract, with two implementations:
-  - `ActorImpl.log` (ActorImpl.scala:281): sends the message only if the actor is initialized,
+  - `ActorImpl.log` (ActorImpl.scala:280): sends the message only if the actor is initialized,
     not closed, and has a system - it wraps it in a `WrappedMsg` with the `Log` tag and bangs it
     to the system (the path through the system stream described above).
   - `ActorSystem.log` (ActorSystem.scala:177): sends the message only if the system is
@@ -124,10 +124,10 @@ All these direct `Logger.error` calls now route through the system's log actor:
 
 | Site | Now | Notes |
 |---|---|---|
-| `ActorImpl`, dead behavior on the actor's stack (ActorImpl.scala:432) | `logWarn(..., tryFallback = true)` | a warning, not an error: the situation is recoverable - the actor unwinds the behavior and continues. Covered by `LogActorSpec` and by the dead-behavior test in `ActorSpec` (its report is asserted through a `Log`-tagged log sink) |
-| `ActorImpl`, `onInitFailed` (ActorImpl.scala:455) | `logError(str, t, tryFallback = true)` | the throwable survives the trip now; the report is published to the *system's* stream before `close()` publishes `ActorClosed`, so it leaves the actor before the closed-actor guards can drop it - the *delivery* of the two events has no guaranteed order (the dispatch is an unordered future per event), but neither depends on the other's |
-| `ActorImpl`, `onPauseFailed` (ActorImpl.scala:459) | `logError(str, t, tryFallback = true)` | actor alive, stays open |
-| `ActorImpl`, `onCloseFailed` (ActorImpl.scala:460) | `logError(str, t, tryFallback = true)` | close is rolled back, actor stays open |
+| `ActorImpl`, dead behavior on the actor's stack (ActorImpl.scala:431) | `logWarn(..., tryFallback = true)` | a warning, not an error: the situation is recoverable - the actor unwinds the behavior and continues. Covered by `LogActorSpec` and by the dead-behavior test in `ActorSpec` (its report is asserted through a `Log`-tagged log sink) |
+| `ActorImpl`, `onInitFailed` (ActorImpl.scala:454) | `logError(str, t, tryFallback = true)` | the throwable survives the trip now; the report is published to the *system's* stream before `close()` publishes `ActorClosed`, so it leaves the actor before the closed-actor guards can drop it - the *delivery* of the two events has no guaranteed order (the dispatch is an unordered future per event), but neither depends on the other's |
+| `ActorImpl`, `onPauseFailed` (ActorImpl.scala:458) | `logError(str, t, tryFallback = true)` | actor alive, stays open |
+| `ActorImpl`, `onCloseFailed` (ActorImpl.scala:459) | `logError(str, t, tryFallback = true)` | close is rolled back, actor stays open |
 | `ActorImpl`, `tell(SystemMsg)` wrong path (ActorImpl.scala:183) | `Logger.error` - kept direct | the case implies an empty system, so the guards of `log` always fail and the log route can never serve it - the same reasoning as `respondActorIsClosed` (section 5) |
 | `ActorImpl`, `tell(Msg)` wrong path (ActorImpl.scala:196) | `Logger.error` - kept direct | same as above |
 | `ActorSystem.tell`, invalid system or actor id (ActorSystem.scala:234, 236, 259, 261) | `logError(..., tryFallback = true)` | the system routes directly to its log actors; the failed lookup does not depend on the broken path, only on the `actorRefs` registry |
@@ -147,8 +147,8 @@ be the pre-switch direct call with more machinery in between - they stayed direc
 ## 5. The `respond*` helpers - switched, `respondActorIsClosed` kept direct
 
 - **`respondInvalidId`** (ActorImpl.scala:230), **`respondInvalidState`** (ActorImpl.scala:234),
-  **`respondUnhandledMsg`** (ActorImpl.scala:238), **`respondActorIsInit`**
-  (ActorImpl.scala:246), **`respondNoRefFoundForTags`** (ActorImpl.scala:250) - now call
+  **`respondUnhandledMsg`** (ActorImpl.scala:238), **`respondActorIsInit`** (ActorImpl.scala:246),
+  **`respondNoRefFoundForTags`** (ActorImpl.scala:250) - now call
   `logError(..., tryFallback = true)`: the report is routed through the log actor when the
   machinery is healthy (an initialized, open sender, a system with a registered log actor) and
   delivered straight to `Logger` otherwise - the degraded case behaves exactly as before the

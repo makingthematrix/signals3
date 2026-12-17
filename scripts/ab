@@ -1,0 +1,5 @@
+#!/bin/sh
+# scripts/ab - runs the given suites on the current tree and on a git reference, and reports both.
+# The script is scripts/src/Ab.scala (run "scripts/ab --help" for its options);
+# this file only starts it with Scala CLI.
+exec "$(dirname "$0")/src/launch" Ab "$@"

@@ -24,7 +24,13 @@ do. Read it before using or changing them. They need [Scala CLI](https://scala-c
 - `scripts/spec [--seq] [--dump FILE] (--all | <Suites...> [--test PATTERN])` - run all tests or
   selected suites. To isolate a test, use e.g. `scripts/spec '*ActorSystemSpec' --test '*tag query*'`;
   the filter fails if no tests run.
+- `scripts/ab [--seq] [--all] <git-ref> <Suites...>` - run the suites on the current tree and on a
+  git reference (a throwaway worktree) and report both verdicts - the way to prove a fix without
+  hand-swapping files.
 - `scripts/probe` - check how a snippet compiles inside the library, without touching the sources.
+- `scripts/doc-refs [--loose] [<FILE.md>...]` - verify the `File.scala:NNN` references in the
+  repository's markdown files against the sources. Run it after code edits which touch files a doc
+  points into.
 - `scripts/mk-smoke <Name>` and `scripts/smoke <Name>` - create and run a temporary main object.
 - `scripts/git-guard <git args...>` - a gate in front of the git commands which can discard work.
 - `scripts/self-test [--fast]` - the tests of the scripts; run it after any change in `scripts/`.
@@ -56,6 +62,13 @@ These are behaviors of the test infrastructure which have cost real debugging ti
   thread-local, so the logged code must run synchronously on the test thread (e.g. `actor.close()`
   instead of `actor ? Close`, which processes on the actor's beat thread). See the MEDIUM 3 test
   in `ActorSpec` for the working pattern.
+- The same `scala.Console.withOut` captures **only** what goes through `scala.Console` (`Predef.println`,
+  `Console.println`). A direct `System.out` write - e.g. `PrintlnLogger.print` - silently captures
+  nothing, because `withOut` swaps `Console`'s internal stream and never touches `System.out`
+  (in Scala 3 it does not even accept a `PrintWriter`). To test such code, intercept at the seam:
+  a test subclass overriding the `print`/log method, like the `CapturingPrintlnLogger` of
+  `PrintlnLoggerSpec`. `System.setOut` is process-global - under sbt's parallel suites it steals
+  and loses the output of every other suite - and must not be used for capture.
 - The `ClassTag` context bounds on `Actor`/`ActorImpl`/`ActorBuilder` propagate into test code:
   generic helpers that build actors need `(using ClassTag[Msg], ClassTag[State])` (auto-summoned
   at concrete call sites), and a lambda passed directly to `Behaviors.registerPF`/`registerTF`

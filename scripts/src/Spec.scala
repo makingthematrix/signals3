@@ -5,9 +5,10 @@ import java.nio.file.{Files, Path}
 
 /**
 	* `scripts/spec` - runs `sbt test` or selected suites with `sbt testOnly` and prints a compact report: the
-	* result line of every suite, the failing tests with the locations of their assertions (and a couple
-	* of lines of context each), and the final verdict. Exits non-zero if a test failed - or if the
-	* tests did not get to run at all.
+	* result line of every suite, the failing tests with their report blocks - the location of the assertion,
+	* its source context, and for a comparison failure the expected and the obtained value with their diff
+	* (the stack-trace frames are dropped; at most MaxReportedFailing blocks are printed, the rest counted) -
+	* and the final verdict. Exits non-zero if a test failed - or if the tests did not get to run at all.
 	*
 	* `--seq` runs the suites one after another. By default sbt runs the test classes in parallel threads
 	* of one JVM, and as the tests share one global `Behaviors` registry, a registration or a
@@ -85,14 +86,53 @@ object Spec {
 
 	private val TestsPassed = """\[info\] Passed: Total \d+, Failed 0, Errors 0, Passed [1-9]\d*(?:,.*)?""".r
 
+	/** The failing-test report blocks printed at most; beyond that they are only counted. */
+	private val MaxReportedFailing = 30
+
+	/** A line which ends the report block of a failing test: the next line of munit's terminal
+		* report, or a log line of sbt.
+		*/
+	private def blockEnd(line: String): Boolean =
+		line.startsWith("==> ") || line.startsWith("Test run ") || line.contains(": finished") ||
+			line.startsWith("[info]") || line.startsWith("[error]") || line.startsWith("[warn]")
+
+	/** A stack-trace frame of the exception munit prints under the assertion - or its "... N more". */
+	private val StackFrame = """\s+at .*\([^)]*:\d+\)$""".r
+	private val MoreFrames = """\s*\.\.\. \d+ more$""".r
+
+	/**
+		* The report block of every failing test: its `==> X` line and the lines after it up to the
+		* next block. What survives in a block is what a person reading the report needs: the source
+		* excerpt of the assertion, the failure message, and the expected/obtained values with their
+		* diff - everything except the stack-trace frames.
+		*/
+	private def failingBlocks(lines: Vector[String]): Vector[Vector[String]] = {
+		@annotation.tailrec
+		def go(i: Int, acc: Vector[Vector[String]]): Vector[Vector[String]] =
+			if (i >= lines.length) acc.reverse
+			else if (!lines(i).startsWith("==> X")) go(i + 1, acc)
+			else {
+				val stop = lines.indexWhere(blockEnd, i + 1)
+				val end = if (stop < 0) lines.length else stop
+				val body = lines.slice(i + 1, end).filterNot(l => StackFrame.matches(l) || MoreFrames.matches(l))
+				go(end, (lines(i) +: body) +: acc)
+			}
+		go(0, Vector.empty)
+	}
+
 	private def report(res: SbtResult, env: Env, filter: Option[String]): Int = {
 		res.lines.filter(SuiteResult.findFirstIn(_).isDefined).foreach(env.out.println)
 		env.out.println()
 
-		val failing = Lines.withContext(res.lines, after = 2)(_.startsWith("==> X"))
-		if (failing.nonEmpty) {
+		val blocks = failingBlocks(res.lines)
+		if (blocks.nonEmpty) {
 			env.out.println("failing tests:")
-			failing.foreach(env.out.println)
+			blocks.take(MaxReportedFailing).foreach { block =>
+				block.foreach(env.out.println)
+				env.out.println()
+			}
+			val unreported = blocks.size - MaxReportedFailing
+			if (unreported > 0) env.out.println(s"... and $unreported more failing tests - run with --dump FILE to see them all")
 			env.out.println()
 		}
 		res.lines.filter(Verdict.findFirstIn(_).isDefined).foreach(env.out.println)

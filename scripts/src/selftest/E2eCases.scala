@@ -174,6 +174,10 @@ object E2eCases {
 					.has("No tests ran for --test 'nonexistent'")
 			} finally delete(suite)
 		},
+		e2e("e2e-doc-refs") { ctx =>
+			// the real docs of the repository: every reference in them is valid
+			ctx.runInRepo("doc-refs")().exit(0).has("doc refs: OK")
+		},
 		e2e("e2e-git-guard") { ctx =>
 			ctx.runInRepo("git-guard", "status", "--short")().exit(0)      // plain git commands pass straight through
 			ctx.runInRepo("git-guard", "stash", "pop")().exit(2).has("REFUSED").has("dirty files in the working tree:")

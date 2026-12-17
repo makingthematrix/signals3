@@ -200,8 +200,13 @@ object ContractCases {
 				.has(s"==> X $MainPkg.StdSelfTestFailingSpec.fails on a comparison")
 				.has("StdSelfTestFailingSpec.scala:12")           // the location of the assertion
 				.has("12:\t\tassertEquals(obtained, 3)")            // and its line, from the context
+				.has("values are not the same")                    // the failure message
+				.has("=> Diff (- expected, + obtained)")            // and the expected/obtained values
+				.has("-3")
+				.has("+2")
 				.has(s"==> X $MainPkg.StdSelfTestFailingSpec.fails with an exception")
 				.has("java.lang.IllegalStateException: boom")
+				.lacks("at munit.FunSuite.assertEquals")           // the stack-trace frames are dropped
 				.has("Failed: Total 7, Failed 2, Errors 0, Passed 5")
 				.has("Failed tests")
 				.lacks("\u001b")
@@ -209,7 +214,7 @@ object ContractCases {
 		contract("spec-many-failures") { ctx =>
 			val sb = ctx.sandbox()
 			sb.sbtPrints(Fixtures.manyTestFailures(ctx.fixture("test-fail"), 3000), exit = 1)
-			sb.run("spec", s"$MainPkg.StdSelfTestFailingSpec").exit(1).has("failing tests:").has("Failed: Total 7")
+			sb.run("spec", s"$MainPkg.StdSelfTestFailingSpec").exit(1).has("failing tests:").has("more failing tests").has("Failed: Total 7")
 		},
 		contract("spec-compile-error") { ctx =>
 			// the tests did not even compile - that is a failure, and the reason must be visible
@@ -648,5 +653,148 @@ object ContractCases {
 		}
 	)
 
-	val cases: List[Case] = check ++ spec ++ probe ++ smoke ++ mkSmokeCases ++ gitGuard ++ timeouts
+	// ====================================================================== doc-refs
+
+	/** A small source file with known line numbers: 3 makeWidget, 5 widgetCount, 7 answer. */
+	private val ThingScala =
+		"""package io.github.makingthematrix.signals3
+		  |
+		  |def makeWidget(): Int = 1
+		  |
+		  |def widgetCount(widgets: List[Int]): Int = widgets.length
+		  |
+		  |val answer = 42
+		  |""".stripMargin
+
+	private def withThing(sb: Sandbox): Unit = {
+		sb.write(s"$MainDir/Thing.scala", ThingScala)
+		sb.write("docs/Note.md", "See `makeWidget` (Thing.scala:3) and `widgetCount` (Thing.scala:5).\n")
+	}
+
+	private val docRefs = List(
+		contract("doc-refs-ok") { ctx =>
+			given Ctx = ctx
+			val sb = ctx.sandbox()
+			withThing(sb)
+			sb.run("doc-refs").exit(0).has("doc refs: OK").has("2 refs in docs/Note.md")
+			sbtNotRun(sb)
+		},
+		contract("doc-refs-multi-and-file-only") { ctx =>
+			val sb = ctx.sandbox()
+			withThing(sb)
+			// several numbers after one file name, and a reference which names no symbol at all
+			sb.write("docs/Pair.md", "Both makers (Thing.scala:3, 5), and the file itself: `Thing.scala:7`.\n")
+			sb.run("doc-refs").exit(0).has("5 refs in")
+			// a reference to the body of a helper, with the helper named - it sits next to its def
+			sb.write("docs/Named.md", "The body of `makeWidget` (Thing.scala:4).\n")
+			sb.run("doc-refs").exit(0)
+		},
+		contract("doc-refs-no-file") { ctx =>
+			val sb = ctx.sandbox()
+			withThing(sb)
+			sb.write("docs/Bad.md", "Nothing here (Nope.scala:1).\n")
+			sb.run("doc-refs").exit(1).has("doc refs: FAILED").has("docs/Bad.md:1: Nope.scala:1 - no file named Nope.scala")
+		},
+		contract("doc-refs-no-line") { ctx =>
+			val sb = ctx.sandbox()
+			withThing(sb)
+			sb.write("docs/Bad.md", "Too far down (Thing.scala:99).\n")
+			sb.run("doc-refs").exit(1).has("line 99 does not exist in").has("(the file has 7 lines)")
+		},
+		contract("doc-refs-stale-symbol") { ctx =>
+			val sb = ctx.sandbox()
+			withThing(sb)
+			sb.write("docs/Bad.md", "The maker `makeWidget` (Thing.scala:7).\n")
+			sb.run("doc-refs").exit(1).has("none of [makeWidget] is on line 7").has("1 of 3 refs are stale")
+		},
+		contract("doc-refs-loose") { ctx =>
+			val sb = ctx.sandbox()
+			withThing(sb)
+			sb.write("docs/Bad.md", "The maker `makeWidget` (Thing.scala:7).\n")
+			sb.run("doc-refs", "--loose").exit(0).has("doc refs: OK")
+		},
+		contract("doc-refs-selection") { ctx =>
+			val sb = ctx.sandbox()
+			withThing(sb)
+			sb.write("docs/Bad.md", "The maker `makeWidget` (Thing.scala:7).\n")
+			// the named files replace the default scan - the bad one is not looked at
+			sb.run("doc-refs", "docs/Note.md").exit(0).has("doc refs: OK")
+			sb.run("doc-refs", "docs/NotThere.md").exit(1).has("No such file")
+		}
+	)
+
+	// ====================================================================== ab
+
+	private val GitEnv = Map(
+		"GIT_CONFIG_GLOBAL"   -> "/dev/null",
+		"GIT_CONFIG_NOSYSTEM" -> "1",
+		"GIT_AUTHOR_NAME"     -> "self-test",
+		"GIT_AUTHOR_EMAIL"    -> "self-test@example.com",
+		"GIT_COMMITTER_NAME"  -> "self-test",
+		"GIT_COMMITTER_EMAIL" -> "self-test@example.com"
+	)
+
+	/** A git repository in the sandbox root with two commits, so that `HEAD~1` exists. */
+	private def gitRepoIn(sb: Sandbox)(using ctx: Ctx): Unit = {
+		def git(args: String*): Unit = {
+			val r = Proc.run("git" +: args, sb.root, GitEnv)
+			ctx.check(r.exit == 0, s"sandbox setup: git ${args.mkString(" ")} failed: ${r.out.trim}")
+		}
+		sb.write(s"$MainDir/V1.scala", "class V1\n")
+		git("init", "-q")
+		git("add", "-A")
+		git("commit", "-q", "-m", "v1")
+		sb.write(s"$MainDir/V2.scala", "class V2\n")
+		git("add", "-A")
+		git("commit", "-q", "-m", "v2")
+	}
+
+	private val ab = List(
+		contract("ab-runs-both") { ctx =>
+			given Ctx = ctx
+			val sb = ctx.sandbox()
+			gitRepoIn(sb)
+			sb.sbtReplays("test-pass")
+			sb.run("ab", "HEAD~1", SuiteA).exit(0)
+				.has("=== the current working tree ===")
+				.has("=== HEAD~1 (in a throwaway worktree) ===")
+				.has("ab: the current tree PASSED, HEAD~1 PASSED")
+				.has("Passed: Total")
+			ctx.same(sb.sbtCalls.size, 2, "sbt calls: one per tree")
+			val (here, there) = (sb.sbtCalls.head, sb.sbtCalls(1))
+			ctx.same(here.cwd, sb.root.toString, "the current tree runs sbt in the repository")
+			ctx.same(here.task, s"testOnly $SuiteA", "the task on the current tree")
+			ctx.same(there.task, s"testOnly $SuiteA", "the task in the worktree")
+			ctx.check(there.cwd != sb.root.toString, "the reference runs sbt in the worktree, not in the repository")
+			ctx.check(!Files.exists(java.nio.file.Path.of(there.cwd)), "the worktree is removed after the run")
+		},
+		contract("ab-fails-when-a-side-fails") { ctx =>
+			given Ctx = ctx
+			val sb = ctx.sandbox()
+			gitRepoIn(sb)
+			sb.sbtReplays("test-fail", exit = 1)
+			sb.run("ab", "HEAD~1", s"$MainPkg.StdSelfTestFailingSpec").exit(1)
+				.has("ab: the current tree FAILED, HEAD~1 FAILED")
+			ctx.same(sb.sbtCalls.size, 2, "sbt calls: one per tree")
+			ctx.check(!Files.exists(java.nio.file.Path.of(sb.sbtCalls(1).cwd)), "the worktree is removed after a failure")
+		},
+		contract("ab-bad-ref") { ctx =>
+			given Ctx = ctx
+			val sb = ctx.sandbox()
+			gitRepoIn(sb)
+			sb.run("ab", "nosuchref", SuiteA).exit(1).has("Unknown git reference: nosuchref")
+			sbtNotRun(sb)
+		},
+		contract("ab-usage") { ctx =>
+			given Ctx = ctx
+			val sb = ctx.sandbox()
+			gitRepoIn(sb)
+			sb.run("ab", "HEAD~1").exit(1).has("at least one suite name")
+			sb.run("ab", "--dump", "out.txt", "HEAD~1", SuiteA).exit(1).has("no --dump")
+			sb.run("ab", "--all", "HEAD~1", "--all").exit(1).has("before the git reference")
+			sbtNotRun(sb)
+		}
+	)
+
+	val cases: List[Case] = check ++ spec ++ probe ++ smoke ++ mkSmokeCases ++ gitGuard ++ timeouts ++ docRefs ++ ab
 }

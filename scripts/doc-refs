@@ -1,0 +1,5 @@
+#!/bin/sh
+# scripts/doc-refs - verifies the File.scala:NNN references in the markdown files against the sources.
+# The script is scripts/src/DocRefs.scala (run "scripts/doc-refs --help" for its options);
+# this file only starts it with Scala CLI.
+exec "$(dirname "$0")/src/launch" DocRefs "$@"
