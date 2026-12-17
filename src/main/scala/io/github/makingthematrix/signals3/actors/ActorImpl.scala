@@ -267,13 +267,12 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		Option(children.get(childId)).flatMap(_.as[M])
 
 	protected def logFallback(msg: LogMsg): Unit = {
-		inline def str(actorId: ActorId, msg: String, timestamp: Long): String = s"[$timestamp] $actorId: $msg"
 		msg match {
-			case Debug(id, msg, ts) => Logger.debug(str(id, msg, ts))
-			case Info(id, msg, ts) => Logger.info(str(id, msg, ts))
-			case Warn(id, msg, ts) => Logger.warn(str(id, msg, ts))
-			case Error(id, msg, None, ts) => Logger.error(str(id, msg, ts))
-			case Error(id, msg, Some(error), ts) => Logger.error(str(id, msg, ts), error)
+			case Debug(id, msg, ts) => Logger.debug(s"$id: $msg", ts)
+			case Info(id, msg, ts) => Logger.info(s"$id: $msg", ts)
+			case Warn(id, msg, ts) => Logger.warn(s"$id: $msg", ts)
+			case Error(id, msg, None, ts) => Logger.error(s"$id: $msg", ts)
+			case Error(id, msg, Some(error), ts) => Logger.error(s"$id: $msg", error, ts)
 			case _ =>
 		}
 	}

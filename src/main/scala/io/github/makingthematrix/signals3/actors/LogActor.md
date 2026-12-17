@@ -13,7 +13,10 @@ and the `LogActorSpec` tests (the pipeline end to end, the dead-behavior warning
 `respondInvalidId` report, the silent ignore of log messages in a system without a log actor, and
 the two debug tests of the flag). The plan is complete: the section 4 sites use the fallback form
 (`tryFallback = true`), except the two `ActorImpl.tell` wrong-path cases, which are kept direct -
-their case implies an empty system, so the log route can never serve them.
+their case implies an empty system, so the log route can never serve them. Since then, the pipeline
+gained timestamps: every `LogMsg` carries the time of its creation, the `Logger` API passes it
+through to the rendering, and `PrintlnLogger` renders it either as raw epoch millis or as a
+formatted date-time (section 10).
 
 ## 1. The mechanism
 
@@ -33,7 +36,9 @@ their case implies an empty system, so the log route can never serve them.
    the wrapped message's (`LogMsg`), and forwards the `WrappedMsg` to each.
 4. **Logging** - the log actor's `unwrap` (inherited from `ActorImpl`) checks the protocol tag,
    enqueues the `LogMsg` payload, and the `default-logger` behavior maps it to
-   `Logger.debug/info/warn/error` - the pluggable `Logger` instance set via `Logger.set`.
+   `Logger.debug/info/warn/error` - the pluggable `Logger` instance set via `Logger.set` -
+   passing the message's own timestamp along, so the rendered time is the time of the event,
+   not the time the log actor got to it.
 
 ## 2. The log API
 
@@ -41,16 +46,17 @@ The `log*` methods live in `MutableActor` (so they can be used inside behaviors)
 `protected[actors]` - currently for the library's internal use:
 
 - `log(msg: LogMsg, tryFallback: Boolean = false): Unit` - abstract, with two implementations:
-  - `ActorImpl.log` (ActorImpl.scala:277): sends the message only if the actor is initialized,
+  - `ActorImpl.log` (ActorImpl.scala:281): sends the message only if the actor is initialized,
     not closed, and has a system - it wraps it in a `WrappedMsg` with the `Log` tag and bangs it
     to the system (the path through the system stream described above).
   - `ActorSystem.log` (ActorSystem.scala:177): sends the message only if the system is
     initialized, not closed, and at least one actor with the `Log` tag and the `LogMsg` protocol
     is registered in it; it tells the `LogMsg` to each of them **directly** (no wrapping, no hop
     through its own `sysStream`).
-  - In both: if the guards fail and `tryFallback` is `true`, the message goes straight to
-    `Logger` at its level, throwable included. The method returns nothing, so a call site cannot
-    observe whether the route worked - the fallback decision is static, per call site.
+  - In both: if the guards fail and `tryFallback` is `true`, the message goes through
+    `logFallback` (ActorImpl.scala:269) - straight to `Logger`, at its level, throwable and
+    timestamp included. The method returns nothing, so a call site cannot observe whether the
+    route worked - the fallback decision is static, per call site.
 - `logError(str)` / `logError(str, error)` / `logWarn(str)` / `logInfo(str)` / `logDebug(str)` -
   the level helpers building the `LogMsg` cases. Every one of them accepts the `tryFallback`
   flag (`logError` as an overload, the rest as a defaulted parameter), `false` by default: the
@@ -58,7 +64,11 @@ The `log*` methods live in `MutableActor` (so they can be used inside behaviors)
   lose its report passes `true`.
 
 `LogMsg.Error` carries an optional `Throwable`, so a stack trace survives the trip: the
-`default-logger` behavior maps `Error(msg, Some(err))` to `Logger.error(msg, err)`.
+`default-logger` behavior maps `Error(msg, Some(err), ts)` to `Logger.error(msg, err, ts)`.
+Every `LogMsg` case also carries a `timestamp: Long`, defaulted to the moment the case is
+constructed - i.e. when a `log*` helper runs. It travels with the message through both routes and
+through the fallback (section 10), so a report always shows the time of the event itself, not the
+time the log actor processed it - which can be a beat later, or arbitrarily later under load.
 
 **Debug filtering** lives in the LogActor's state - a `Boolean` flag, `false` by default. The
 `default-logger` behavior drops `Debug` messages unless the flag is on; everything else is always
@@ -97,11 +107,11 @@ Decided:
   system) - a plain `log*` call **ignores** the message: not having a log actor is a deliberate
   decision of the user and the library does not second-guess it.
 - **A call site which must not lose its report passes `tryFallback = true`**: the message is
-  routed when possible, straight to `Logger` otherwise. That - the `default-logger` behavior,
-  which calls `Logger.*` directly by definition and must never route through itself, and the sites
-  kept direct because the log route can never serve them (`respondActorIsClosed`, the
-  `ActorImpl.tell` wrong-path cases) - is the only code, other than `LogActor`, which may call
-  `Logger` directly.
+  routed when possible, straight to `Logger` otherwise. That - the `default-logger` behavior and
+  the shared `logFallback` (the degenerate leg of `log` itself, which goes to `Logger` by
+  definition and must never route through the actor it reports on), and the sites kept direct
+  because the log route can never serve them (`respondActorIsClosed`, the `ActorImpl.tell`
+  wrong-path cases) - is the only code, other than `LogActor`, which may call `Logger` directly.
 - **A call site cannot observe the outcome** (`log` returns `Unit`): "sent but no receiver" is
   invisible to callers - and for actor-side messages it is now also silent: `ActorSystem.unwrap`
   drops a `Log`-tagged `WrappedMsg` with no receiver without a word, the mirror image of
@@ -114,16 +124,17 @@ All these direct `Logger.error` calls now route through the system's log actor:
 
 | Site | Now | Notes |
 |---|---|---|
-| `ActorImpl`, dead behavior on the actor's stack (ActorImpl.scala:428) | `logWarn(..., tryFallback = true)` | a warning, not an error: the situation is recoverable - the actor unwinds the behavior and continues. Covered by `LogActorSpec` and by the dead-behavior test in `ActorSpec` (its report is asserted through a `Log`-tagged log sink) |
-| `ActorImpl`, `onInitFailed` (ActorImpl.scala:450) | `logError(str, t, tryFallback = true)` | the throwable survives the trip now; the report is published to the *system's* stream before `close()` publishes `ActorClosed`, so it leaves the actor before the closed-actor guards can drop it - the *delivery* of the two events has no guaranteed order (the dispatch is an unordered future per event), but neither depends on the other's |
-| `ActorImpl`, `onPauseFailed` (ActorImpl.scala:455) | `logError(str, t, tryFallback = true)` | actor alive, stays open |
-| `ActorImpl`, `onCloseFailed` (ActorImpl.scala:456) | `logError(str, t, tryFallback = true)` | close is rolled back, actor stays open |
+| `ActorImpl`, dead behavior on the actor's stack (ActorImpl.scala:432) | `logWarn(..., tryFallback = true)` | a warning, not an error: the situation is recoverable - the actor unwinds the behavior and continues. Covered by `LogActorSpec` and by the dead-behavior test in `ActorSpec` (its report is asserted through a `Log`-tagged log sink) |
+| `ActorImpl`, `onInitFailed` (ActorImpl.scala:455) | `logError(str, t, tryFallback = true)` | the throwable survives the trip now; the report is published to the *system's* stream before `close()` publishes `ActorClosed`, so it leaves the actor before the closed-actor guards can drop it - the *delivery* of the two events has no guaranteed order (the dispatch is an unordered future per event), but neither depends on the other's |
+| `ActorImpl`, `onPauseFailed` (ActorImpl.scala:459) | `logError(str, t, tryFallback = true)` | actor alive, stays open |
+| `ActorImpl`, `onCloseFailed` (ActorImpl.scala:460) | `logError(str, t, tryFallback = true)` | close is rolled back, actor stays open |
 | `ActorImpl`, `tell(SystemMsg)` wrong path (ActorImpl.scala:183) | `Logger.error` - kept direct | the case implies an empty system, so the guards of `log` always fail and the log route can never serve it - the same reasoning as `respondActorIsClosed` (section 5) |
 | `ActorImpl`, `tell(Msg)` wrong path (ActorImpl.scala:196) | `Logger.error` - kept direct | same as above |
 | `ActorSystem.tell`, invalid system or actor id (ActorSystem.scala:234, 236, 259, 261) | `logError(..., tryFallback = true)` | the system routes directly to its log actors; the failed lookup does not depend on the broken path, only on the `actorRefs` registry |
 
-`Logger` is not imported by `ActorSystem` anymore; `ActorImpl` still uses it in the helpers kept
-direct (section 5) and in the two wrong-path cases above.
+`Logger` is not imported by `ActorSystem` anymore; `ActorImpl` still uses it in `logFallback`
+(the fallback shared by both `log` implementations, section 2), in the helper kept direct
+(section 5), and in the two wrong-path cases above.
 
 Every site of this section which the log route can serve uses the fallback form: the report is
 routed through the log actor when the machinery is healthy (an initialized, open sender, a system
@@ -141,8 +152,8 @@ be the pre-switch direct call with more machinery in between - they stayed direc
   `logError(..., tryFallback = true)`: the report is routed through the log actor when the
   machinery is healthy (an initialized, open sender, a system with a registered log actor) and
   delivered straight to `Logger` otherwise - the degraded case behaves exactly as before the
-  switch, for actors and systems alike (the fallback lives in the trait-level `log`, shared by
-  both implementations).
+  switch, for actors and systems alike (the fallback lives in `ActorImpl.logFallback`, shared by
+  both `log` implementations).
 - **`respondActorIsClosed`** (ActorImpl.scala:242) - kept direct: the actor is closed exactly
   when this helper fires, so the log guards always fail - switching would mean the fallback always
   fires, which is the same direct `Logger` call with more machinery in between. The two
@@ -279,3 +290,42 @@ publisher and produces no report) pin both sides, and dedicated tests in `Stream
 pin the reporting itself. The actor intake cannot throw anymore anyway (the concurrent queues above);
 this is the belt to those braces - a failure in any per-event dispatch future is now visible to anyone
 who opts into logging, and `Logger` stays silent by default.
+
+## 10. Timestamps - captured at creation, rendered by the Logger
+
+Every `LogMsg` case carries a `timestamp: Long`, defaulted to `System.currentTimeMillis()` at the
+moment the case is constructed - i.e. when a `log*` helper runs, or when a user builds the message
+by hand. The timestamp is part of the message, so it survives both routes - the actor-side wrapped
+route and the system's direct route - and the fallback: the reported time is always the time of the
+event, never the time the log actor got to it.
+
+The `Logger` side of the pipeline:
+
+- every method of the `Logger` trait takes the `timestamp` alongside the message; the `Logger`
+  object's inline helpers (`Logger.debug/info/warn/error`) default it to now, so ad-hoc direct
+  calls (the sites of section 3) still work without passing one;
+- the `default-logger` behavior passes the message's timestamp explicitly
+  (`debug(s"$id: $msg", ts)` etc., through the `Logger.*` import in `LogActor`), including the
+  `Error` case with its throwable (`Logger.error(msg, err, ts)`);
+- `BaseLogger` renders the final line as `[<timestamp>] <LEVEL>: <msg>` - the timestamp as raw
+  epoch millis by default - and hands it to the abstract `print`;
+- `logFallback` (ActorImpl.scala:269) mirrors the behavior: it passes `$id: $msg` with the
+  message's own timestamp, so a fallback report renders exactly like a routed one - one timestamp,
+  the event's.
+
+`PrintlnLogger` can render the timestamp as a formatted date-time instead of raw millis: it takes
+an optional `dateTimeFormat: DateTimeFormatter` (plus a `zoneId`, the system default when not
+given), and when it is set, the timestamp is formatted with it in the same `[$ts]` prefix:
+
+- `PrintlnLogger(PrintlnLogger.fullFormat)` - `yyyy-MM-dd HH:mm:ss.SSS [z]`, e.g.
+  `[2025-06-15 13:45:21.123 [UTC]] INFO: hello`;
+- `PrintlnLogger(PrintlnLogger.shortFormat)` - `HH:mm:ss.SSS`, for shorter logs, e.g.
+  `[13:45:21.123] INFO: hello`;
+- `PrintlnLogger("<pattern>")` - any custom date-time pattern, e.g.
+  `PrintlnLogger("yyyy-MM-dd HH:mm:ss")`; the pattern is resolved eagerly, so an invalid one
+  throws while the logger is constructed - never at a logging call;
+- `PrintlnLogger()` - no format: raw epoch millis, exactly as before.
+
+Covered by `PrintlnLoggerSpec`: the raw-millis default, both ready-made formats, a custom pattern
+in the default zone, the formatted timestamp on error reports with stack traces, and the eager
+pattern validation.

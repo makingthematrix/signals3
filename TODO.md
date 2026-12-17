@@ -3,17 +3,14 @@
 ## Open
 
 ### To do
-- [ ] LogActor as a special subclass of ActorImpl
-- [ ] When an actor receives a reference of LogActor, it starts to gather logging and debugging data (not before)
 - [ ] PersistenceActor as a special subclass of ActorImpl
 - [ ] When an actor receives a reference of PersistenceActor, it sends its state to the PersistenceActor at Close
 - [ ] `HealthCheck` system message, sent from the parent to the child; if the child doesn't respond in time, the message is repeated, and then the child is closed
 - [ ] The `Restart` system message and logic
+- [ ] StatsActor, similar to LogActor, it receives statistics messages such as messages-per-second, messages-per-type-per-second, etc.
+      Can be used together with logic that sends back system messages for spawning/closing/restarting.
 - [ ] The ability to register actors from another actor system
 - [ ] Make constants configurable through environment variables
-- [ ] Look into a possibility to rewrite Behaviors without class tags: 
-  - https://dev.to/raquo/existential-crisis-implementing-mapk-in-scala-3-2fo1
-  - https://typelevel.org/vault/
 - [ ] Write specs and Scaladoc
     - [ ] Carry the actor message-type guidance from D7 in `DifferentMessageTypes.md` into the actor specifications.
 - [ ] Refactor for safety and performance
@@ -72,3 +69,5 @@
 - [x] Refactor partial behaviors to only one behavior at once allowed + behaviors folding in Behaviors
 - [x] Go through usages of onInit and onClose and think if some of them can be turned to one-shots. Or: any inline lambda can be one-shot?
 - [x] Try out opaque types for PBeh / TBeh / Beh and their ids -- did not work out
+- [x] LogActor as a special subclass of ActorImpl
+- [x] When an actor receives a reference of LogActor, it starts to gather logging and debugging data (not before)
