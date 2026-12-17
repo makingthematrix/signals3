@@ -71,8 +71,12 @@ object DocRefs {
 					}
 			val loose = o.loose
 			val perFile = mdFiles.map { md =>
+				val mdLines = Files.readAllLines(md, UTF_8).asScala.toVector
+				// a fenced code block is an example, not a live reference - what it holds is not checked
+				val insideFence = mdLines.scanLeft(false)((fence, line) =>
+					if (line.trim.startsWith("```")) !fence else fence)
 				val refsOf = for {
-					(mdLine, i) <- Files.readAllLines(md, UTF_8).asScala.toVector.zipWithIndex
+					(mdLine, i) <- mdLines.zipWithIndex if !insideFence(i)
 					ref <- Ref.findAllMatchIn(mdLine).toVector
 					n <- ref.group(2).split(',').map(_.trim.toInt).toVector
 				} yield checkRef(env, sources, loose, md, i + 1, mdLine, ref.group(1), n)

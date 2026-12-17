@@ -1,0 +1,135 @@
+# Architecture
+
+How the signals3 repository is built and how to work in it. The workflow rules for an agent
+(which tests to run, which traps to avoid) live in `AGENTS.md`; the full specification of every
+script - every option, exit code, and the reasoning behind them - lives in `scripts/SPECS.md`.
+This file is the map: what is where, and how the everyday loop around the scripts looks.
+
+## The library
+
+- `src/main/scala/io/github/makingthematrix/signals3/` - the core of the event streaming library:
+  streams (`Stream`, `SourceStream`), signals (`Signal`, `SourceSignal`, and their combinators),
+  generators, closeable futures, threading and event contexts, and the pluggable `Logger`.
+- `.../actors/` - the actor model built on top of the streams: `Actor`/`ActorImpl`, `ActorSystem`,
+  behaviors, and `LogActor` - the system-level sink for log messages. The logging pipeline is
+  documented in `actors/LogActor.md`.
+- `.../priv/` - the internal machinery (stream and signal subscriptions, the behavior registry).
+- `.../ui/` - dispatching to a UI thread (Android, JavaFX).
+- `src/test/scala/...` - the munit suites. They run in parallel threads of one JVM and share the
+  global `Behaviors` registry - see `AGENTS.md` for what that means in practice.
+
+The feature documents, for a deeper read than this map:
+
+| Document | Subject |
+|---|---|
+| `actors/LogActor.md` | The logging pipeline: the `log*` API, routing, fallbacks, timestamps |
+| `DifferentMessageTypes.md` | Actors with mixed message types, `ClassTag` matching, hierarchies |
+| `BehaviorsRegistry.md` | The `Behaviors` registry and its ids |
+| `BehaviorsRefactoring.md` | The refactor from in-actor functions to registered behaviors |
+| `Issues.md` | Known problems and open questions |
+| `TODO.md` | The roadmap |
+| `resources/ActorSystem_HowTo.md` | A longer introduction to the actor system |
+
+## The scripts
+
+Everything is driven by `sbt`; `scripts/` is a toolbox of small wrappers around it (and around
+`git`) which print a verdict that can be trusted - so nobody has to read raw sbt output to know
+whether a step passed. They need [Scala CLI](https://scala-cli.virtuslab.org) and run from
+anywhere in the repository; every one of them answers `--help`. Internally they are one Scala CLI
+project under `scripts/src` - the files in `scripts/` are only launchers.
+
+The everyday loop:
+
+1. **Compile** - `scripts/check --clean` (the `--clean` matters: only a clean compile reports
+   every warning).
+2. **Test** - `scripts/spec '<Suite>' ...` for the suites related to the change; `--all` for the
+   whole suite; `--test '*pattern*'` to isolate a single test.
+3. **Prove the change** - `scripts/ab <git-ref> '<Suites>'`: the same suites on the current tree
+   and on a reference. *New* - see below.
+4. **Check the docs** - `scripts/doc-refs`: the `File.scala:NNN` references in the markdown files
+   still point at what they claim. *New* - see below.
+5. **If `scripts/` itself changed** - `scripts/self-test`, the regression suite of the toolbox.
+
+### `scripts/spec` - modified: failures now show their values
+
+`scripts/spec [--seq] [--dump FILE] (--all | <Suites...> [--test PATTERN])`
+
+A failing `assertEquals` used to be reported with only the assertion location and two lines of
+source context - the expected and the obtained value, which munit prints in its terminal report,
+never made it into the summary. Now each failing test is reported with its whole block: the
+location, the source excerpt, the failure message, and the expected/obtained values with their
+diff (`=> Diff (- expected, + obtained)`); the stack-trace frames are dropped. At most 30 failing
+tests are printed - the rest are counted, and `--dump FILE` holds the full output.
+
+How to use it when a test fails: read the diff first, then the location - the diff usually makes
+the fix obvious without scrolling anywhere. The old way - rerunning with filters and guessing
+what the test actually got - is gone.
+
+### `scripts/ab` - new: prove a change against a reference
+
+`scripts/ab [--seq] [--test PATTERN] [--all] <git-ref> <SuiteName...>`
+
+Runs the given suites twice: once on the current working tree, once on the git reference
+(a commit, `HEAD~1`, a branch), checked out in a throwaway worktree under the system temporary
+directory. Both sides get the full `spec` report, plus one verdict line:
+
+```
+=== the current working tree ===
+<the spec report of the current tree>
+=== HEAD~1 (in a throwaway worktree) ===
+<the spec report of the reference>
+ab: the current tree PASSED, HEAD~1 FAILED
+```
+
+Use it whenever a change is supposed to fix a failure: run the failing suite on the code from
+before the fix, and the proof is `ab` showing the reference failing and the current tree passing.
+This replaces the manual way of doing it - stashing files, checking out the old version by hand,
+restoring, hoping nothing was forgotten.
+
+- The reference is verified before anything runs; a typo fails fast without running sbt.
+- The worktree is removed after the run, whatever the outcome.
+- Its sbt build is cold (no `target/` is shared), so the reference side recompiles everything and
+  takes longer - budget a compile per run.
+- Exit code: 0 if both sides passed, 1 if a side failed or the usage was wrong, 124 on a timeout.
+
+### `scripts/doc-refs` - new: verify the doc references
+
+`scripts/doc-refs [--loose] [<FILE.md>...]`
+
+Checks every `File.scala:NNN` reference in the markdown files against the sources:
+
+- the referenced file exists (by name, anywhere under `src/main/scala`, `src/test/scala`, or
+  `scripts/src`);
+- the referenced line exists in it;
+- unless `--loose` is given, one of the identifiers named next to the reference (in the doc
+  line's backticked spans) appears on the referenced line or next to it - a reference usually
+  points into the middle of a statement, and a doc line which names nothing but the file makes no
+  claim about the content, only that the line exists.
+
+A stale reference is reported with the content of the line it points at, so the fix is a look at
+one line, not a hunt:
+
+```
+LogActor.md:49: ActorImpl.scala:281 - none of [ActorImpl.log, log] is on line 281 of
+src/main/scala/.../ActorImpl.scala, or next to it; the line reads: ...
+doc refs: FAILED | 1 of 22 refs are stale
+```
+
+Run it after a code edit which touches files a doc points into (its first run on this repository
+caught five references shifted by a one-line edit), and before committing a doc. Without file
+arguments it checks every `.md` file of the repository; with arguments, only the named ones.
+The check is a detector, not a proof: it catches the common drift - a shift, a rename, a deleted
+line - not every conceivable one.
+
+### The rest of the toolbox, unchanged
+
+| Script | What it does |
+|---|---|
+| `scripts/check [--clean] [--dump FILE]` | Compile the main and the test trees; error and warning counts; the first compiler error in full |
+| `scripts/probe` | How a snippet compiles inside the library, without touching the sources |
+| `scripts/mk-smoke <Name>` / `scripts/smoke <Name>` | Create and run a temporary main object - for when the test suite cannot run |
+| `scripts/git-guard` | A safety gate in front of the git commands which can discard work |
+| `scripts/self-test` | The regression suite of the scripts themselves - run it after any change in `scripts/` |
+
+The environment variables (`SCRIPTS_SBT_TIMEOUT`, `SCRIPTS_REPO_ROOT`), the shared rules of every
+sbt run, and the known limits are in `scripts/SPECS.md`.

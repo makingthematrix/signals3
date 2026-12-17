@@ -150,7 +150,8 @@ turns the manual line-by-line drift review into one command. No sbt is run.
   doc line without identifiers, or one which names only the file, makes no claim about the content.
 - A stale reference is reported with the content of the line it points at.
 - Without file arguments every `.md` file of the repository is checked (the hidden directories and
-  `target/` are skipped); with arguments only the named files are.
+  `target/` are skipped); with arguments only the named files are. What a fenced code block
+  holds is not checked - an example is not a live reference.
 - Exit code: 0 if every reference is valid, 1 if one is stale or the usage was wrong.
 
 ### mk-smoke
@@ -203,7 +204,7 @@ The test suite of the other scripts. Run it after any change in `scripts/`.
 | Kind | What a case does | Cases | Time |
 |---|---|---|---|
 | internal | Calls the functions the scripts are built from, in-process | 18 | milliseconds |
-| contract | Runs a script as a command in a throwaway sandbox, with a fake sbt which replays an output captured from the real one | 80 | about 30 s together |
+| contract | Runs a script as a command in a throwaway sandbox, with a fake sbt which replays an output captured from the real one | 81 | about 30 s together |
 | e2e | Runs a script with the real sbt in the repository | 13 | about a minute |
 
 (The counts are as of this writing; the times were measured on one machine.)

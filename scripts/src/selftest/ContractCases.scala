@@ -720,6 +720,18 @@ object ContractCases {
 			// the named files replace the default scan - the bad one is not looked at
 			sb.run("doc-refs", "docs/Note.md").exit(0).has("doc refs: OK")
 			sb.run("doc-refs", "docs/NotThere.md").exit(1).has("No such file")
+		},
+		contract("doc-refs-skips-code-blocks") { ctx =>
+			val sb = ctx.sandbox()
+			withThing(sb)
+			// what a fenced code block holds is an example, not a live reference
+			sb.write("docs/Example.md",
+				"""Example output:
+				  |```
+				  |Note.md:49: Nope.scala:9 - none of [makeWidget] is on line 9 of Nope.scala
+				  |```
+				  |""".stripMargin)
+			sb.run("doc-refs").exit(0).has("doc refs: OK").has("2 refs in")
 		}
 	)
 
