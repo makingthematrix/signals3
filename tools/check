@@ -1,0 +1,5 @@
+#!/bin/sh
+# tools/check - compiles the main and the test trees and prints a compact summary.
+# The script is tools/src/Check.scala (run "tools/check --help" for its options);
+# this file only starts it with Scala CLI.
+exec "$(dirname "$0")/src/launch" Check "$@"

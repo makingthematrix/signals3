@@ -9,34 +9,45 @@ This is a Scala project implementing a lightweight event streaming library.
 - `src/test/scala/io/github/makingthematrix/signals3/`: Unit tests
 - `signals3-log4s/`: The optional log4s backend module (`io.github.makingthematrix.signals3.log4s.Log4sLogger`).
   It depends on the core project and on log4s, and is deliberately NOT aggregated into root, so the
-  root commands and the scripts do not cover it - build and test it explicitly with `sbt signals3Log4s/test`.
+  root commands and the tools do not cover it - build and test it explicitly with `sbt signals3Log4s/test`.
+- `tools/`: All development tools, with launchers directly in the folder. The build-loop helpers live
+  in `tools/src`; the spec-graph CLI (`tools/spec-graph`) lives in `tools/spec-graph-src`. Neither
+  project is part of the sbt build - test them with `tools/self-test` and
+  `scala-cli test tools/spec-graph-src`.
 
 ## Development Workflow
 1. Clone the repository: `git clone https://github.com/makingthematrix/signals3.git`.
 2. Run tests always with `sbt testOnly` followed by a list of test classes that are directly related to the feature you work on.
 3. Run the project: `sbt run`.
 
-## Development Scripts
+## Development Tools
 
-The `scripts/` folder contains small helpers for the everyday build loop around sbt. They are
-described in `scripts/SPECS.md` - every option and exit code, and why they behave the way they
-do. Read it before using or changing them. They need [Scala CLI](https://scala-cli.virtuslab.org).
+The `tools/` folder contains the build-loop helpers and the spec-graph CLI. Their full contract -
+every option, exit code, and the reasoning behind them - is in `tools/SPEC.md`. Read it before using
+or changing them. They need [Scala CLI](https://scala-cli.virtuslab.org).
 
-- `scripts/check [--clean]` - compile the main and the test trees; error and warning counts.
+- `tools/check [--clean]` - compile the main and the test trees; error and warning counts.
   Use `--clean` before declaring a step done: only a clean compile reports every warning.
-- `scripts/spec [--seq] [--dump FILE] (--all | <Suites...> [--test PATTERN])` - run all tests or
-  selected suites. To isolate a test, use e.g. `scripts/spec '*ActorSystemSpec' --test '*tag query*'`;
+- `tools/testsuite [--seq] [--dump FILE] (--all | <Suites...> [--test PATTERN])` - run all tests or
+  selected suites. To isolate a test, use e.g. `tools/testsuite '*ActorSystemSpec' --test '*tag query*'`;
   the filter fails if no tests run.
-- `scripts/ab [--seq] [--all] <git-ref> <Suites...>` - run the suites on the current tree and on a
+- `tools/ab [--seq] [--all] <git-ref> <Suites...>` - run the suites on the current tree and on a
   git reference (a throwaway worktree) and report both verdicts - the way to prove a fix without
   hand-swapping files.
-- `scripts/probe` - check how a snippet compiles inside the library, without touching the sources.
-- `scripts/doc-refs [--loose] [<FILE.md>...]` - verify the `File.scala:NNN` references in the
+- `tools/probe` - check how a snippet compiles inside the library, without touching the sources.
+- `tools/doc-refs [--loose] [<FILE.md>...]` - verify the `File.scala:NNN` references in the
   repository's markdown files against the sources. Run it after code edits which touch files a doc
   points into.
-- `scripts/mk-smoke <Name>` and `scripts/smoke <Name>` - create and run a temporary main object.
-- `scripts/git-guard <git args...>` - a gate in front of the git commands which can discard work.
-- `scripts/self-test [--fast]` - the tests of the scripts; run it after any change in `scripts/`.
+- `tools/mk-smoke <Name>` and `tools/smoke <Name>` - create and run a temporary main object.
+- `tools/git-guard <git args...>` - a gate in front of the git commands which can discard work.
+- `tools/self-test [--fast]` - the tests of the build-loop helpers; run it after any change in `tools/`.
+
+## Spec-graph CLI
+
+The `spec_*` tools the spec-graph workflow names are local CLI subcommands here, not session tools.
+From the repo root run `tools/spec-graph <search|grep|get|graph|create|update|delete|validate> [...]`
+(`--root DIR` to point elsewhere; `scala-cli test tools/spec-graph-src` tests it). Parameters and behavior:
+[tools/SPEC.md](tools/SPEC.md).
 
 ## Testing Notes
 
@@ -56,7 +67,7 @@ These are behaviors of the test infrastructure which have cost real debugging ti
     while that suite runs in parallel with another, the reset wipes the registry of the whole
   JVM mid-flight for the other suite. The signature symptom is a mid-test `InvalidIdException`
   for an id the test just registered. To tell a real failure from a cross-suite interaction,
-  run the suite alone (`scripts/spec <Suite>`), or several suites with `scripts/spec --seq`.
+  run the suite alone (`tools/testsuite <Suite>`), or several suites with `tools/testsuite --seq`.
 - `waitFor` and `awaitCF` in the test `Utils` return their result instead of asserting:
   wrap `waitFor` in `assert(...)`, or the test passes even when the expectation never arrives.
 - To assert on the library's `println` diagnostics in a test: capture with `scala.Console.withOut` /

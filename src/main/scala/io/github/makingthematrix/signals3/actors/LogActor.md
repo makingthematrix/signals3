@@ -397,7 +397,7 @@ The friction found while designing it, for the record:
   and signals3 lacked, is implemented since - section 13.
 
 **Open decisions for the module**: whether to aggregate it into root (so `sbt test` and
-`scripts/check` cover it too, at the price of resolving log4s on every build), and when to
+`tools/check` cover it too, at the price of resolving log4s on every build), and when to
 publish it alongside the core.
 
 ## 12. The `source` parameter - implemented

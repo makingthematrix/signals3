@@ -1,0 +1,3 @@
+# Project-local skills staged by ThinkRail live directly under .vibe/, not .vibe/skills/,
+# so they need an explicit search path to be discovered.
+skill_paths = ["~/workspace/makingthematrix.github.io/.vibe"]

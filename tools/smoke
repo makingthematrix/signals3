@@ -1,0 +1,5 @@
+#!/bin/sh
+# tools/smoke - runs a temporary smoke-test main and deletes it afterwards.
+# The script is tools/src/Smoke.scala (run "tools/smoke --help" for its options);
+# this file only starts it with Scala CLI.
+exec "$(dirname "$0")/src/launch" Smoke "$@"

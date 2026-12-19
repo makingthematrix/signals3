@@ -65,7 +65,7 @@ P1 implements C1 and C5, P3 implements C3, P4 implements C4, and P7 implements C
 
 ## Current state (verified)
 
-Baseline at `e23654a`: `scripts/check --clean` - 0 errors, 0 warnings; the seven actor suites - 203
+Baseline at `e23654a`: `tools/check --clean` - 0 errors, 0 warnings; the seven actor suites - 203
 tests pass. The full suite has 673 tests (counted in the prototype runs; I did not run the full suite
 at the baseline separately).
 
@@ -387,7 +387,7 @@ Notes for the wording:
 
 ## The plan
 
-Every phase ends with `scripts/check --clean` at 0 errors and no new warnings, and the listed suites green.
+Every phase ends with `tools/check --clean` at 0 errors and no new warnings, and the listed suites green.
 The old `ActorSpec.scala:280` warning in the prototype record is historical, not a warning allowance.
 Follow the production rule in `AGENTS.md`: never throw exceptions, including in callbacks. Return
 request failures through the future/promise; log errors for sends that have no reply channel.
@@ -397,7 +397,7 @@ fail the test directly. Assert expected protocol failures explicitly.
 
 ### P0. Baseline
 
-`scripts/check --clean`, then `scripts/spec 'io.github.makingthematrix.signals3.actors.*'`: 206 tests
+`tools/check --clean`, then `tools/testsuite 'io.github.makingthematrix.signals3.actors.*'`: 206 tests
 (the 203 of `e23654a` and the three regression tests of the bugs 1, 3, and 4), about 2 minutes.
 
 ### P1. `SystemMsg`: the tagged cases
@@ -412,14 +412,14 @@ fail the test directly. Assert expected protocol failures explicitly.
    `ClassTag[Msg]` in scope (`ActorImpl`, `ActorSystem`, including the two `Requeue`s the system builds).
 
 Nothing else changes yet - the old trusted `TypeTest`s still compile.
-Verify: `scripts/check --clean`; `ActorSpec`, `ActorSystemSpec`.
+Verify: `tools/check --clean`; `ActorSpec`, `ActorSystemSpec`.
 
 ### P2. `AnyActorRef` (additive)
 
 1. `ActorRef.scala`: the `AnyActorRef` type and object, as in D1, with the `mismatch` text of D4.
 2. Scaladoc for it, in the style of the `AnyPF` comments in `Behaviors`, stating the two rules of D2.
 
-Verify: `scripts/check --clean` (nothing uses the new code yet; `private[actors]` members do not trip
+Verify: `tools/check --clean` (nothing uses the new code yet; `private[actors]` members do not trip
 `-Wunused`).
 
 ### P3. `ActorImpl.children`
@@ -458,7 +458,7 @@ wrapped in `assert`.
 - `getChild[M]`: defined for the right type, empty for the wrong type and for an unknown id; a behavior
   sends to the child through it; a spawned child is found under the parent's type.
 
-Verify: `scripts/check --clean`; `DifferentMessageTypesSpec`, `ActorSpec`, `ActorIntegrationSpec`,
+Verify: `tools/check --clean`; `DifferentMessageTypesSpec`, `ActorSpec`, `ActorIntegrationSpec`,
 `ActorSystemSpec`. Until P4 a system still takes the type of a `Register`/`RegisterAsChild` on trust.
 
 ### P4. `ActorSystem.actorRefs`, the checked routing, the `contains` fix
@@ -534,7 +534,7 @@ Tests, added to `DifferentMessageTypesSpec`:
   `ActorSystemSpec`.
 - `AskForRefAsync` delivers a `Ref` with the right tag (extend `CapturingActor`, see P8).
 
-Verify: `scripts/check --clean`; all actor suites.
+Verify: `tools/check --clean`; all actor suites.
 
 **After P4 the goals 1-3 are met** for actors registered by message.
 
@@ -561,11 +561,11 @@ Tests, added to `DifferentMessageTypesSpec`:
   a behavior and the same message type, so that a system taking the message itself would answer it.
 - A wrapped `tell` to an actor which registers a moment later is delivered (`SysRequeue`).
 
-Verify: `scripts/check --clean`; all actor suites.
+Verify: `tools/check --clean`; all actor suites.
 
 ### P6. Checkpoint
 
-`scripts/spec 'io.github.makingthematrix.signals3.actors.*'`, then `sbt test`. A good point to commit,
+`tools/testsuite 'io.github.makingthematrix.signals3.actors.*'`, then `sbt test`. A good point to commit,
 and to stop if C2 is answered with "not now".
 
 ### P7. The child side: a parent and a system of another type (C2)
@@ -595,7 +595,7 @@ Tests, added to `DifferentMessageTypesSpec`:
 - The same across two systems: two actors of another type, one in each system, `tell` and `ask`.
 - A child spawned by an actor of another type registers in the system under its parent's type.
 
-Verify: `scripts/check --clean`; all actor suites. `ConversionActorSpec` and `ActorSystemRemoteSpec`
+Verify: `tools/check --clean`; all actor suites. `ConversionActorSpec` and `ActorSystemRemoteSpec`
 must pass unchanged: actors of the system's own type keep the typed path, the conversion bridges
 included.
 
@@ -628,8 +628,8 @@ system-message paths: `Local("")` as direct, forwarding through an owner, and an
    `assert(a == b)` - munit's `assertEquals` refuses `ClassTag[?]` against `ClassTag[X]`.
 4. `TODO.md`: move "Simplify ActorSystem and maybe unite it with ActorRef" and "Make it easier to create
    children who use different type of messages" to Done.
-5. Final verification: `scripts/check --clean` — 0 errors, 0 warnings; actor suites — 225/225;
-   `scripts/spec --all` (`sbt test`) — 695/695. `Compile / doc` generated the API docs with five
+5. Final verification: `tools/check --clean` — 0 errors, 0 warnings; actor suites — 225/225;
+   `tools/testsuite --all` (`sbt test`) — 695/695. `Compile / doc` generated the API docs with five
    warnings (one classpath option and four existing unresolved links).
 
 ---

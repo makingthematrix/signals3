@@ -1,9 +1,16 @@
+---
+id: signals3-architecture
+type: architecture-design
+status: active
+title: Architecture
+---
+
 # Architecture
 
 How the signals3 repository is built and how to work in it. The workflow rules for an agent
 (which tests to run, which traps to avoid) live in `AGENTS.md`; the full specification of every
-script - every option, exit code, and the reasoning behind them - lives in `scripts/SPECS.md`.
-This file is the map: what is where, and how the everyday loop around the scripts looks.
+tool - every option, exit code, and the reasoning behind them - lives in `tools/SPEC.md`.
+This file is the map: what is where, and how the everyday loop around the tools looks.
 
 ## The library
 
@@ -30,29 +37,32 @@ The feature documents, for a deeper read than this map:
 | `TODO.md` | The roadmap |
 | `resources/ActorSystem_HowTo.md` | A longer introduction to the actor system |
 
-## The scripts
+## The tools
 
-Everything is driven by `sbt`; `scripts/` is a toolbox of small wrappers around it (and around
-`git`) which print a verdict that can be trusted - so nobody has to read raw sbt output to know
-whether a step passed. They need [Scala CLI](https://scala-cli.virtuslab.org) and run from
-anywhere in the repository; every one of them answers `--help`. Internally they are one Scala CLI
-project under `scripts/src` - the files in `scripts/` are only launchers.
+`tools/` is the single home of the repository's development tooling; the files directly in it are
+launchers. The build-loop helpers in `tools/src` wrap `sbt` and `git` and print verdicts which can be
+trusted - so nobody has to read raw sbt output to know whether a step passed. The spec-graph CLI in
+`tools/spec-graph-src` queries and maintains the repository's spec graph. Both are Scala CLI projects,
+not part of the sbt build. The helpers run from anywhere; `tools/spec-graph` uses the current directory
+as its spec root unless `--root DIR` says otherwise.
 
 The everyday loop:
 
-1. **Compile** - `scripts/check --clean` (the `--clean` matters: only a clean compile reports
+1. **Compile** - `tools/check --clean` (the `--clean` matters: only a clean compile reports
    every warning).
-2. **Test** - `scripts/spec '<Suite>' ...` for the suites related to the change; `--all` for the
+2. **Test** - `tools/testsuite '<Suite>' ...` for the suites related to the change; `--all` for the
    whole suite; `--test '*pattern*'` to isolate a single test.
-3. **Prove the change** - `scripts/ab <git-ref> '<Suites>'`: the same suites on the current tree
+3. **Prove the change** - `tools/ab <git-ref> '<Suites>'`: the same suites on the current tree
    and on a reference. *New* - see below.
-4. **Check the docs** - `scripts/doc-refs`: the `File.scala:NNN` references in the markdown files
+4. **Check the docs** - `tools/doc-refs`: the `File.scala:NNN` references in the markdown files
    still point at what they claim. *New* - see below.
-5. **If `scripts/` itself changed** - `scripts/self-test`, the regression suite of the toolbox.
+5. **If the build-loop tools changed** - `tools/self-test`, their regression suite.
+6. **If spec-graph or the specs changed** - `scala-cli test tools/spec-graph-src` and
+   `tools/spec-graph validate`.
 
-### `scripts/spec` - modified: failures now show their values
+### `tools/testsuite` - modified: failures now show their values
 
-`scripts/spec [--seq] [--dump FILE] (--all | <Suites...> [--test PATTERN])`
+`tools/testsuite [--seq] [--dump FILE] (--all | <Suites...> [--test PATTERN])`
 
 A failing `assertEquals` used to be reported with only the assertion location and two lines of
 source context - the expected and the obtained value, which munit prints in its terminal report,
@@ -65,19 +75,19 @@ How to use it when a test fails: read the diff first, then the location - the di
 the fix obvious without scrolling anywhere. The old way - rerunning with filters and guessing
 what the test actually got - is gone.
 
-### `scripts/ab` - new: prove a change against a reference
+### `tools/ab` - new: prove a change against a reference
 
-`scripts/ab [--seq] [--test PATTERN] [--all] <git-ref> <SuiteName...>`
+`tools/ab [--seq] [--test PATTERN] [--all] <git-ref> <SuiteName...>`
 
 Runs the given suites twice: once on the current working tree, once on the git reference
 (a commit, `HEAD~1`, a branch), checked out in a throwaway worktree under the system temporary
-directory. Both sides get the full `spec` report, plus one verdict line:
+directory. Both sides get the full `testsuite` report, plus one verdict line:
 
 ```
 === the current working tree ===
-<the spec report of the current tree>
+<the testsuite report of the current tree>
 === HEAD~1 (in a throwaway worktree) ===
-<the spec report of the reference>
+<the testsuite report of the reference>
 ab: the current tree PASSED, HEAD~1 FAILED
 ```
 
@@ -92,14 +102,14 @@ restoring, hoping nothing was forgotten.
   takes longer - budget a compile per run.
 - Exit code: 0 if both sides passed, 1 if a side failed or the usage was wrong, 124 on a timeout.
 
-### `scripts/doc-refs` - new: verify the doc references
+### `tools/doc-refs` - new: verify the doc references
 
-`scripts/doc-refs [--loose] [<FILE.md>...]`
+`tools/doc-refs [--loose] [<FILE.md>...]`
 
 Checks every `File.scala:NNN` reference in the markdown files against the sources:
 
 - the referenced file exists (by name, anywhere under `src/main/scala`, `src/test/scala`, or
-  `scripts/src`);
+  `tools/src`);
 - the referenced line exists in it;
 - unless `--loose` is given, one of the identifiers named next to the reference (in the doc
   line's backticked spans) appears on the referenced line or next to it - a reference usually
@@ -121,15 +131,25 @@ arguments it checks every `.md` file of the repository; with arguments, only the
 The check is a detector, not a proof: it catches the common drift - a shift, a rename, a deleted
 line - not every conceivable one.
 
-### The rest of the toolbox, unchanged
+### `tools/spec-graph` - query and maintain the spec graph
 
-| Script | What it does |
+`tools/spec-graph [--root DIR] <search|grep|get|graph|create|update|delete|validate> [...]`
+
+The local counterpart of the session tools named by the spec-graph workflow. It reads the spec graph
+from the current directory unless `--root DIR` overrides it; the write subcommands change spec files,
+and `validate` checks ids, links, and parent cycles after structural edits. Its parameters, output
+contract, provenance, and deliberate deviations from the TypeScript original are in `tools/SPEC.md`.
+
+### The rest of the build-loop helpers
+
+| Tool | What it does |
 |---|---|
-| `scripts/check [--clean] [--dump FILE]` | Compile the main and the test trees; error and warning counts; the first compiler error in full |
-| `scripts/probe` | How a snippet compiles inside the library, without touching the sources |
-| `scripts/mk-smoke <Name>` / `scripts/smoke <Name>` | Create and run a temporary main object - for when the test suite cannot run |
-| `scripts/git-guard` | A safety gate in front of the git commands which can discard work |
-| `scripts/self-test` | The regression suite of the scripts themselves - run it after any change in `scripts/` |
+| `tools/check [--clean] [--dump FILE]` | Compile the main and the test trees; error and warning counts; the first compiler error in full |
+| `tools/probe` | How a snippet compiles inside the library, without touching the sources |
+| `tools/mk-smoke <Name>` / `tools/smoke <Name>` | Create and run a temporary main object - for when the test suite cannot run |
+| `tools/git-guard` | A safety gate in front of the git commands which can discard work |
+| `tools/self-test` | The regression suite of the build-loop helpers - run it after any change in `tools/` |
 
-The environment variables (`SCRIPTS_SBT_TIMEOUT`, `SCRIPTS_REPO_ROOT`), the shared rules of every
-sbt run, and the known limits are in `scripts/SPECS.md`.
+The environment variables (`SCRIPTS_SBT_TIMEOUT`, `SCRIPTS_REPO_ROOT`, `SCRIPTS_HOME`), the shared
+rules of every sbt run, the known limits, and the spec-graph provenance and deviations are in
+`tools/SPEC.md`.

@@ -1,0 +1,5 @@
+#!/bin/sh
+# tools/spec-graph - the agent-facing CLI over the repository's spec graph.
+# The tool is tools/spec-graph-src/SpecGraphCli.scala (run "tools/spec-graph help" for its commands);
+# this file only starts it with Scala CLI.
+exec "$(dirname "$0")/spec-graph-src/launch" SpecGraphCli "$@"

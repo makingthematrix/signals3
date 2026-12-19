@@ -1,0 +1,5 @@
+#!/bin/sh
+# tools/git-guard - a safety gate around the git commands which can discard work.
+# The script is tools/src/GitGuard.scala (run "tools/git-guard --help" for its options);
+# this file only starts it with Scala CLI.
+exec "$(dirname "$0")/src/launch" GitGuard "$@"
