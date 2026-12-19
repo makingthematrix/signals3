@@ -88,7 +88,7 @@ object Behaviors {
 			if (!behId.isEmpty) {
 				if (registerBeh(behId -> f)) Some(behId -> f)
 				else {
-					Logger.warn(s"Beh.register, Behavior with id $behId is already registered")
+					Logger.warn("Beh.register", s"Behavior with id $behId is already registered")
 					None
 				}
 			} else Some(registerF(f) -> f)
@@ -105,7 +105,7 @@ object Behaviors {
 			if (!failId.isEmpty) {
 				if (registerFail(failId -> t)) Some(failId -> t)
 				else {
-					Logger.warn(s"Fail.register, Fail with id $failId is already registered")
+					Logger.warn("Fail.register", s"Fail with id $failId is already registered")
 					None
 				}
 			} else Some(registerFailCase(t) -> t)
@@ -209,7 +209,7 @@ object Behaviors {
 			if (entry.msgTag == msgTag && entry.stateTag == stateTag)
 				Some(id -> entry.pf.asInstanceOf[PF[Msg, State]])
 			else {
-				Logger.debug(s"Behaviors.getPBeh wrong-typed retrieval tried for id $id")
+				Logger.debug("Behaviors.getPBeh", s"Wrong-typed retrieval tried for id $id")
 				None
 			}
 		}
@@ -257,7 +257,7 @@ object Behaviors {
 		private def getValidPBehs[Msg : ClassTag, State : ClassTag](pbehId1: PBehId, pbehIds: PBehId*): List[PBeh[Msg, State]] = {
 			val (validIds, invalidIds) = (pbehId1 :: pbehIds.toList).partition(pbehs.containsKey)
 			if (invalidIds.nonEmpty) {
-				Logger.error(s"PBeh.getValidPBeh, invalid partial behaviors: ${invalidIds.mkString(", ")}")
+				Logger.error("PBeh.getValidPBeh", s"Invalid partial behaviors: ${invalidIds.mkString(", ")}")
 				Nil
 			} else validIds.flatMap(getPBeh[Msg, State])
 		}
@@ -266,7 +266,7 @@ object Behaviors {
 			if (!pbehId.isEmpty) {
 				if (registerPBeh(pbehId -> pf)) Some(pbehId -> pf)
 				else {
-					Logger.warn(s"PBeh.register, PBeh with id $pbehId is already registered")
+					Logger.warn("PBeh.register", s"PBeh with id $pbehId is already registered")
 					None
 				}
 			} else Some(registerPF(pf) -> pf)
@@ -293,7 +293,7 @@ object Behaviors {
 			if (entry.msgTag == msgTag && entry.stateTag == stateTag)
 				Some(id -> entry.tf.asInstanceOf[TF[Msg, State]])
 			else {
-				Logger.debug(s"Behaviors.getTBeh wrong-typed retrieval tried for id $id")
+				Logger.debug("Behaviors.getTBeh", s"Wrong-typed retrieval tried for id $id")
 				None
 			}
 		}
@@ -324,7 +324,7 @@ object Behaviors {
 			if (!tbehId.isEmpty) {
 				if (registerTBeh(tbehId -> tf)) Some(tbehId -> tf)
 				else {
-					Logger.warn(s"TBeh.register, total behavior with id $tbehId is already registered")
+					Logger.warn("TBeh.register", s"Total behavior with id $tbehId is already registered")
 					None
 				}
 			} else Some(registerTF(tf) -> tf)

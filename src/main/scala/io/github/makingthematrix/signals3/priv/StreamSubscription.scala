@@ -27,7 +27,7 @@ final private[signals3] class StreamSubscription[E](source: Stream[E],
           Future {
             if (subscribed) Try(f(event)) match {
               case Failure(t) =>
-                Logger.error("StreamSubscription.onEvent, Exception thrown inside a stream subscriber", t)
+                Logger.error("StreamSubscription.onEvent", "Exception thrown inside a stream subscriber", t)
               case _ =>
             }
           }(using ec)

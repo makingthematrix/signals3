@@ -38,7 +38,7 @@ abstract class GeneratorStream[E] protected[signals3] (interval: FiniteDuration 
   protected def onBeat(): Unit = if (!isInitialized) initialize()
 	
 	onInit { () => beat }
-	onInitFailed { t => Logger.error(s"GeneratorStream initialization failed: ${t.getMessage}") }
+	onInitFailed { t => Logger.error("GeneratorStream", s"Initialization failed: ${t.getMessage}") }
 
   /**
     * Calls `onBeat` immediately and resets the beat so that the next call to `onBeat` planned by the beat logic

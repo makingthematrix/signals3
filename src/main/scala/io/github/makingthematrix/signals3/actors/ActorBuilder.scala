@@ -1,6 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.actors.Actor.defBeat
+import io.github.makingthematrix.signals3.actors.ActorId.*
 import io.github.makingthematrix.signals3.*
 import io.github.makingthematrix.signals3.Behaviors.{PF, TF}
 
@@ -503,20 +504,20 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
     // relative run order - the actor also doesn't attach them in any particular order.
 	  val (validInits, invalidInits) = onInitIds.partition(Behaviors.isRegistered)
 	  if (invalidInits.nonEmpty) {
-		  Logger.error(s"Invalid onInit ids found when building Actor ${id}: $invalidInits")
+		  Logger.error(id.str, s"Invalid onInit ids found when building the actor: $invalidInits")
 	  }
     validInits.foreach(actor.onInit)
 
 	  if (!pbehId.isEmpty) {
 		  if (Behaviors.isRegistered(pbehId)) actor.setBehavior(pbehId)
 		  else {
-			  Logger.error(s"Invalid behavior id found when building Actor ${id}: $pbehId")
+			  Logger.error(id.str, s"Invalid behavior id found when building the actor: $pbehId")
 		  }
 	  }
 
 	  val (validBeats, invalidBeats) = onBeatIds.partition(Behaviors.isRegistered)
 	  if (invalidBeats.nonEmpty) {
-		  Logger.error(s"Invalid onBeat ids found when building Actor ${id}: $invalidBeats")
+		  Logger.error(id.str, s"Invalid onBeat ids found when building the actor: $invalidBeats")
 	  }
 	  validBeats.foreach(actor.onBeat)
 	  // the beat TFs are adapted with the built actor now - the functions close over it
@@ -524,19 +525,19 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 
     val (validPauses, invalidPauses) = onPauseIds.partition(Behaviors.isRegistered)
 	  if (invalidPauses.nonEmpty) {
-		  Logger.error(s"Invalid onPause ids found when building Actor ${id}: $invalidPauses")
+		  Logger.error(id.str, s"Invalid onPause ids found when building the actor: $invalidPauses")
 	  }
 	  validPauses.foreach(actor.onPause)
 
 	  val (validUnpauses, invalidUnpauses) = onUnpauseIds.partition(Behaviors.isRegistered)
 	  if (invalidUnpauses.nonEmpty) {
-		  Logger.error(s"Invalid onUnpause ids found when building Actor ${id}: $invalidUnpauses")
+		  Logger.error(id.str, s"Invalid onUnpause ids found when building the actor: $invalidUnpauses")
 	  }
 	  validUnpauses.foreach(actor.onUnpause)
 
 	  val (validCloses, invalidCloses) = onCloseIds.partition(Behaviors.isRegistered)
 	  if (invalidCloses.nonEmpty) {
-		  Logger.error(s"Invalid onClose ids found when building Actor ${id}: $invalidCloses")
+		  Logger.error(id.str, s"Invalid onClose ids found when building the actor: $invalidCloses")
 	  }
 	  validCloses.foreach(actor.onClose)
 

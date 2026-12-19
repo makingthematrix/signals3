@@ -33,13 +33,14 @@ object Utils {
 	  */
 	class CapturingLogger extends Logger {
 		private val msgs = scala.collection.mutable.ArrayBuffer.empty[String]
-		private def add(level: String, msg: String): Unit = msgs.synchronized { msgs += s"$level $msg" }
+		private def add(level: String, source: String, msg: String): Unit =
+			msgs.synchronized { msgs += s"$level ${if (source.nonEmpty) s"$source: " else ""}$msg" }
 
-		override def debug(msg: String, timestamp: Long): Unit = add("DEBUG", msg)
-		override def info(msg: String, timestamp: Long): Unit = add("INFO", msg)
-		override def warn(msg: String, timestamp: Long): Unit = add("WARN", msg)
-		override def error(msg: String, timestamp: Long): Unit = add("ERROR", msg)
-		override def error(msg: String, throwable: Throwable, timestamp: Long): Unit = add("ERROR", s"$msg: ${throwable.getMessage}")
+		override def debug(source: String, msg: String, timestamp: Long): Unit = add("DEBUG", source, msg)
+		override def info(source: String, msg: String, timestamp: Long): Unit = add("INFO", source, msg)
+		override def warn(source: String, msg: String, timestamp: Long): Unit = add("WARN", source, msg)
+		override def error(source: String, msg: String, timestamp: Long): Unit = add("ERROR", source, msg)
+		override def error(source: String, msg: String, throwable: Throwable, timestamp: Long): Unit = add("ERROR", source, s"$msg: ${throwable.getMessage}")
 
 		def all: List[String] = msgs.synchronized { msgs.toList }
 		def errorsMentioning(id: ActorId | BehId | FailId | TBehId | PBehId): Int =

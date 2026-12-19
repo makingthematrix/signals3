@@ -31,7 +31,7 @@ final class RepeatableFuture(interval: () => FiniteDuration)(body: => Unit)(usin
 
 	private def onRepeat(): Unit = if (!alreadyRunning.getAndSet(true)){
 		Try(body) match {
-			case Failure(exception) => Logger.error("RepeatableFuture.onRepeat, Exception thrown inside repeat", exception)
+			case Failure(exception) => Logger.error("RepeatableFuture.onRepeat", "Exception thrown inside repeat", exception)
 			case _ =>
 		}
 		if (!isClosed && !isPaused) task = sched(interval())

@@ -24,7 +24,7 @@ final private[signals3] class SignalSubscription[V](source: Signal[V],
           Future {
             if (subscribed) Try(f(event)) match {
               case Failure(t) =>
-                Logger.error("SignalSubscription.changed, Exception thrown inside a signal subscriber", t)
+                Logger.error("SignalSubscription.changed", "Exception thrown inside a signal subscriber", t)
               case _ =>
             }
           }(using ec)

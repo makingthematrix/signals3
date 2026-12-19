@@ -43,18 +43,18 @@ class LogActorSpec extends FunSuite {
 		val warned: SourceSignal[Int] = SourceSignal(0)
 		val errored: SourceSignal[Int] = SourceSignal(0)
 
-		override def info(msg: String, timestamp: Long): Unit = {
-			super.info(msg, timestamp)
+		override def info(source: String, msg: String, timestamp: Long): Unit = {
+			super.info(source, msg, timestamp)
 			reported.mutate(_ + 1)
 		}
 
-		override def warn(msg: String, timestamp: Long): Unit = {
-			super.warn(msg, timestamp)
+		override def warn(source: String, msg: String, timestamp: Long): Unit = {
+			super.warn(source, msg, timestamp)
 			warned.mutate(_ + 1)
 		}
 
-		override def error(msg: String, timestamp: Long): Unit = {
-			super.error(msg, timestamp)
+		override def error(source: String, msg: String, timestamp: Long): Unit = {
+			super.error(source, msg, timestamp)
 			errored.mutate(_ + 1)
 		}
 	}

@@ -1,6 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
 import LogActor.*
+import ActorId.*
 import io.github.makingthematrix.signals3.Behaviors
 import io.github.makingthematrix.signals3.Behaviors.PF
 import io.github.makingthematrix.signals3.Logger.*
@@ -28,11 +29,11 @@ object LogActor {
 	import io.github.makingthematrix.signals3.PBehId.pbeh
 
 	private val logPF: PF[LogMsg, Boolean] = {
-		case (Debug(id, msg, ts), a)            => if (a.state) debug(s"$id: $msg", ts); None
-		case (Info(id, msg, ts), _)             => info(s"$id: $msg", ts); None
-		case (Warn(id, msg, ts), _)             => warn(s"$id: $msg", ts); None
-		case (Error(id, msg, None, ts), _)      => error(s"$id: $msg", ts); None
-		case (Error(id, msg, Some(err), ts), _) => error(s"$id: $msg", err, ts); None
+		case (Debug(id, msg, ts), a)            => if (a.state) debug(id.str, msg, ts); None
+		case (Info(id, msg, ts), _)             => info(id.str, msg, ts); None
+		case (Warn(id, msg, ts), _)             => warn(id.str, msg, ts); None
+		case (Error(id, msg, None, ts), _)      => error(id.str, msg, ts); None
+		case (Error(id, msg, Some(err), ts), _) => error(id.str, msg, err, ts); None
 		case (SetDebugLogging(flag), a)         => a.state = flag; None
 	}
 	

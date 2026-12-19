@@ -16,7 +16,10 @@ the two debug tests of the flag). The plan is complete: the section 4 sites use 
 their case implies an empty system, so the log route can never serve them. Since then, the pipeline
 gained timestamps: every `LogMsg` carries the time of its creation, the `Logger` API passes it
 through to the rendering, and `PrintlnLogger` renders it either as raw epoch millis or as a
-formatted date-time (section 10).
+formatted date-time (section 10). Section 11 records an analysis of plugging the external log4s
+library into the `Logger`: what is already easy, and the semantic frictions found (the actor id
+baked into the message string, the timestamp with no SLF4J counterpart, double filtering), with
+candidate changes - the first of them, the `source` parameter, is implemented since (section 12).
 
 ## 1. The mechanism
 
@@ -37,7 +40,8 @@ formatted date-time (section 10).
 4. **Logging** - the log actor's `unwrap` (inherited from `ActorImpl`) checks the protocol tag,
    enqueues the `LogMsg` payload, and the `default-logger` behavior maps it to
    `Logger.debug/info/warn/error` - the pluggable `Logger` instance set via `Logger.set` -
-   passing the message's own timestamp along, so the rendered time is the time of the event,
+   passing the message's own actor id as the `source` and its timestamp along, so the rendered
+   time is the time of the event,
    not the time the log actor got to it.
 
 ## 2. The log API
@@ -54,9 +58,10 @@ The `log*` methods live in `MutableActor` (so they can be used inside behaviors)
     is registered in it; it tells the `LogMsg` to each of them **directly** (no wrapping, no hop
     through its own `sysStream`).
   - In both: if the guards fail and `tryFallback` is `true`, the message goes through
-    `logFallback` (ActorImpl.scala:269) - straight to `Logger`, at its level, throwable and
-    timestamp included. The method returns nothing, so a call site cannot observe whether the
-    route worked - the fallback decision is static, per call site.
+    `logFallback` (ActorImpl.scala:269) - straight to `Logger`, at its level, with the message's
+    actor id as the source, throwable and timestamp included. The method returns nothing, so a
+    call site cannot observe whether the route worked - the fallback decision is static, per call
+    site.
 - `logError(str)` / `logError(str, error)` / `logWarn(str)` / `logInfo(str)` / `logDebug(str)` -
   the level helpers building the `LogMsg` cases. Every one of them accepts the `tryFallback`
   flag (`logError` as an overload, the rest as a defaulted parameter), `false` by default: the
@@ -64,7 +69,7 @@ The `log*` methods live in `MutableActor` (so they can be used inside behaviors)
   lose its report passes `true`.
 
 `LogMsg.Error` carries an optional `Throwable`, so a stack trace survives the trip: the
-`default-logger` behavior maps `Error(msg, Some(err), ts)` to `Logger.error(msg, err, ts)`.
+`default-logger` behavior maps `Error(id, msg, Some(err), ts)` to `Logger.error(id.str, msg, err, ts)`.
 Every `LogMsg` case also carries a `timestamp: Long`, defaulted to the moment the case is
 constructed - i.e. when a `log*` helper runs. It travels with the message through both routes and
 through the fallback (section 10), so a report always shows the time of the event itself, not the
@@ -301,31 +306,110 @@ event, never the time the log actor got to it.
 
 The `Logger` side of the pipeline:
 
-- every method of the `Logger` trait takes the `timestamp` alongside the message; the `Logger`
-  object's inline helpers (`Logger.debug/info/warn/error`) default it to now, so ad-hoc direct
+- every method of the `Logger` trait takes the `source` (the identity of the emitter - for an
+  actor, its id; see section 12) and the `timestamp` alongside the message; the `Logger` object's
+  inline helpers (`Logger.debug/info/warn/error`) default the timestamp to now, so ad-hoc direct
   calls (the sites of section 3) still work without passing one;
-- the `default-logger` behavior passes the message's timestamp explicitly
-  (`debug(s"$id: $msg", ts)` etc., through the `Logger.*` import in `LogActor`), including the
-  `Error` case with its throwable (`Logger.error(msg, err, ts)`);
-- `BaseLogger` renders the final line as `[<timestamp>] <LEVEL>: <msg>` - the timestamp as raw
-  epoch millis by default - and hands it to the abstract `print`;
-- `logFallback` (ActorImpl.scala:269) mirrors the behavior: it passes `$id: $msg` with the
-  message's own timestamp, so a fallback report renders exactly like a routed one - one timestamp,
-  the event's.
+- the `default-logger` behavior passes the message's actor id as the source and its timestamp
+  explicitly (`debug(id.str, msg, ts)` etc., through the `Logger.*` import in `LogActor`),
+  including the `Error` case with its throwable (`Logger.error(id.str, msg, err, ts)`);
+- `BaseLogger` renders the final line as `[<timestamp>] <LEVEL>: <source>: <msg>` - the timestamp
+  as raw epoch millis by default, the source part omitted when the source is empty - and hands it
+  to the abstract `print`;
+- `logFallback` (ActorImpl.scala:269) mirrors the behavior: it passes the message's actor id as
+  the source with the message's own timestamp, so a fallback report renders exactly like a routed
+  one - one source, one timestamp, the event's.
 
 `PrintlnLogger` can render the timestamp as a formatted date-time instead of raw millis: it takes
 an optional `dateTimeFormat: DateTimeFormatter` (plus a `zoneId`, the system default when not
 given), and when it is set, the timestamp is formatted with it in the same `[$ts]` prefix:
 
 - `PrintlnLogger(PrintlnLogger.fullFormat)` - `yyyy-MM-dd HH:mm:ss.SSS [z]`, e.g.
-  `[2025-06-15 13:45:21.123 [UTC]] INFO: hello`;
+  `[2025-06-15 13:45:21.123 [UTC]] INFO: my-actor: hello`;
 - `PrintlnLogger(PrintlnLogger.shortFormat)` - `HH:mm:ss.SSS`, for shorter logs, e.g.
-  `[13:45:21.123] INFO: hello`;
+  `[13:45:21.123] INFO: my-actor: hello`;
 - `PrintlnLogger("<pattern>")` - any custom date-time pattern, e.g.
   `PrintlnLogger("yyyy-MM-dd HH:mm:ss")`; the pattern is resolved eagerly, so an invalid one
   throws while the logger is constructed - never at a logging call;
 - `PrintlnLogger()` - no format: raw epoch millis, exactly as before.
 
-Covered by `PrintlnLoggerSpec`: the raw-millis default, both ready-made formats, a custom pattern
-in the default zone, the formatted timestamp on error reports with stack traces, and the eager
-pattern validation.
+Covered by `PrintlnLoggerSpec`: the raw-millis default, the source rendering and its omission for
+an empty source, both ready-made formats, a custom pattern in the default zone, the formatted
+timestamp on error reports with stack traces, and the eager pattern validation.
+
+## 11. Plugging in log4s - analysis; the source parameter implemented (section 12)
+
+[log4s](https://github.com/Log4s/log4s) is the main logging library for Scala: an SLF4J façade
+whose `org.log4s.getLogger` derives a logger **category** (name) from the enclosing class at
+compile time, whose macros wrap dynamic message expressions in `is<Level>Enabled` checks (so
+interpolation is skipped when the level is off), which takes exceptions as
+`logger.error(e)(msg)`, and which supports MDC. The decision: signals3 does **not** depend on
+log4s, but plugging it into the `Logger` must be easy. The mechanical part already is - the
+trait is five methods and `Logger.set` is global, so an adapter is ~15 lines; with the `source`
+parameter of section 12 it also maps the emitter to an SLF4J category:
+
+```scala
+class Log4sLogger extends Logger {
+  def debug(source: String, msg: String, ts: Long): Unit = org.log4s.getLogger(source).debug(msg)
+  def info(source: String, msg: String, ts: Long): Unit  = org.log4s.getLogger(source).info(msg)
+  def warn(source: String, msg: String, ts: Long): Unit  = org.log4s.getLogger(source).warn(msg)
+  def error(source: String, msg: String, ts: Long): Unit = org.log4s.getLogger(source).error(msg)
+  def error(source: String, msg: String, t: Throwable, ts: Long): Unit =
+    org.log4s.getLogger(source).error(t)(msg)
+}
+```
+
+The friction is semantic, not mechanical:
+
+- **The actor id used to be destroyed before it reached `Logger` - resolved** (section 12).
+  SLF4J's central feature is named categories (per-logger levels, routing, filtering in the
+  backend), but `LogMsg` carries `actorId` as a structured field and both the `default-logger`
+  behavior and `logFallback` used to interpolate it into the string (`s"$id: $msg"`) before
+  calling `Logger` - by the time an adapter ran, the source was unparseable text. The `source`
+  parameter now carries it separately, so an adapter can do `getLogger(source).debug(msg)` and
+  users get per-actor categories, per-actor level config, and MDC.
+- **The timestamp has no SLF4J counterpart.** SLF4J stamps events at call time and has no API to
+  set the event timestamp, so the section-10 guarantee (event time, not processing time) can
+  only survive as a message prefix or an MDC entry. Worth documenting as *the* recommended
+  mapping - a deliberate signals3 feature a log4s user would otherwise silently lose.
+- **Double filtering, and log4s's laziness is defeated.** signals3 pre-builds every message
+  string at the call site and filters debug later, in the LogActor's flag; log4s's macro magic
+  cannot operate on a pre-built string. The user must keep `SetDebugLogging(true)` and the
+  backend's debug level in sync, or messages are dropped at one of two layers. Optional: a cheap
+  system-wide volatile flag would let `logDebug` call sites skip construction entirely when
+  debug is off. Minor: log4s's `trace` level has no signals3 counterpart.
+
+**Recommendations** (the `source` parameter is implemented - section 12; the rest is not): ship
+the adapter as a separate sbt module (`signals3-log4s`, depending on both, core stays clean) so
+plugging in is one `Logger.set(...)` line - or, if no module, put the complete adapter in the
+`Logger` Scaladoc with the timestamp and category caveats called out.
+
+## 12. The `source` parameter - implemented
+
+Every method of the `Logger` trait now takes a `source: String` first - the identity of whoever
+emitted the message - alongside the message and the timestamp. The point (section 11): a backend
+can map the source to a logging category (an SLF4J logger name) instead of parsing it out of the
+message text.
+
+- **Actors**: the source is `actorId.str`. The `LogMsg` cases already carried `actorId` as a
+  structured field, so the routing needed no change - only the final hand-over to `Logger`
+  changed: the `default-logger` behavior and `logFallback` (ActorImpl.scala:269) used to
+  interpolate `s"$id: $msg"` into the message text; they now pass `id.str` as the source and the
+  message text unchanged. The direct `Logger` call sites were cleaned of the now-redundant id
+  interpolation: `respondActorIsClosed` (ActorImpl.scala:241) and the two wrong-path cases of
+  `ActorImpl.tell` (ActorImpl.scala:183, 196) now pass `id.str` as the source, and the
+  `ActorBuilder` reports pass the id of the actor being built.
+- **Library-internal, non-actor sites** (no actor id exists there): the source is a stable
+  category string - the site prefix that used to lead the message text moves into the source
+  (`"Beh.register"`, `"PBeh.register"`, `"Behaviors.getPBeh"`, `"StreamSubscription.onEvent"`,
+  `"SignalSubscription.changed"`, `"RepeatableFuture.onRepeat"`, `"GeneratorStream"`,
+  `"GeneratorSignal"`), and `BehaviorRegistry` uses `"BehaviorRegistry"` - except its report from
+  the actor-taking `run`, which uses the actor's id like any actor site.
+- **Rendering**: `BaseLogger` renders `[<timestamp>] <LEVEL>: <source>: <msg>`, omitting the
+  source part when the source is empty; `PrintlnLogger` formats the timestamp through a
+  `tsString` hook instead of overriding the rendering. For actor logs the rendered line is
+  byte-identical to the old format (`[ts] LEVEL: <actorId>: <msg>`), because the id simply moved
+  from the message text into the source slot.
+- **Tests**: `PrintlnLoggerSpec` pins the source rendering and its omission for an empty source;
+  the `LogActorSpec` assertions are unchanged - the test `CapturingLogger` records
+  `"LEVEL source: msg"`, which matches the old `"LEVEL id: msg"` text exactly.

@@ -5,25 +5,34 @@ import java.time.{Instant, ZoneId}
 import java.time.format.DateTimeFormatter
 import scala.annotation.static
 
+/**
+	* The logging backend of the library. Every method takes the ''source'' of the message - the identity
+	* of whoever emitted it (for an actor, its id) - alongside the message itself, so a backend can map
+	* it to a logging category (an SLF4J logger name, for example) instead of parsing it out of the text.
+	* An empty source is allowed and is rendered without a source part by [[BaseLogger]].
+	*/
 trait Logger {
-	def debug(msg: String, timestamp: Long): Unit
-	def info(msg: String, timestamp: Long): Unit
-	def warn(msg: String, timestamp: Long): Unit
-	def error(msg: String, timestamp: Long): Unit
-	def error(msg: String, throwable: Throwable, timestamp: Long): Unit
+	def debug(source: String, msg: String, timestamp: Long): Unit
+	def info(source: String, msg: String, timestamp: Long): Unit
+	def warn(source: String, msg: String, timestamp: Long): Unit
+	def error(source: String, msg: String, timestamp: Long): Unit
+	def error(source: String, msg: String, throwable: Throwable, timestamp: Long): Unit
 }
 
 abstract class BaseLogger extends Logger {
 	protected def print(msg: String): Unit
-	protected def str(msg: String, ts: Long) = s"[$ts] $msg\n"
+	protected def tsString(ts: Long): String = ts.toString
+	protected def sourceString(source: String): String = if (source.nonEmpty) s"$source: " else ""
+	protected def str(level: String, source: String, msg: String, ts: Long): String =
+		s"[${tsString(ts)}] $level: ${sourceString(source)}$msg\n"
 	protected val stackTraceLines: Int = 10
 
-	override def debug(msg: String, ts: Long): Unit = print(str(s"DEBUG: $msg",ts))
-	override def info(msg: String, ts: Long): Unit = print(str(s"INFO: $msg",ts))
-	override def warn(msg: String, ts: Long): Unit = print(str(s"WARN: $msg",ts))
-	override def error(msg: String, ts: Long): Unit = print(str(s"ERROR: $msg",ts))
-	override def error(msg: String, throwable: Throwable, ts: Long): Unit =
-		print(str(s"ERROR: $msg, ${throwable.getMessage}\n${stackTrace(throwable)}", ts))
+	override def debug(source: String, msg: String, ts: Long): Unit = print(str("DEBUG", source, msg, ts))
+	override def info(source: String, msg: String, ts: Long): Unit = print(str("INFO", source, msg, ts))
+	override def warn(source: String, msg: String, ts: Long): Unit = print(str("WARN", source, msg, ts))
+	override def error(source: String, msg: String, ts: Long): Unit = print(str("ERROR", source, msg, ts))
+	override def error(source: String, msg: String, throwable: Throwable, ts: Long): Unit =
+		print(str("ERROR", source, s"$msg, ${throwable.getMessage}\n${stackTrace(throwable)}", ts))
 
 
 	private def stackTrace(throwable: Throwable): String = {
@@ -45,9 +54,7 @@ abstract class BaseLogger extends Logger {
 class PrintlnLogger(dateTimeFormat: Option[DateTimeFormatter] = None, zoneId: ZoneId = ZoneId.systemDefault()) extends BaseLogger {
 	override def print(msg: String): Unit = System.out.print(msg)
 
-	override protected def str(msg: String, ts: Long): String = s"[${tsString(ts)}] $msg\n"
-
-	private def tsString(ts: Long): String =
+	override protected def tsString(ts: Long): String =
 		dateTimeFormat.fold(ts.toString)(_.format(Instant.ofEpochMilli(ts).atZone(zoneId)))
 }
 
@@ -83,11 +90,11 @@ object Logger {
 	inline def apply(): Logger = instance
 	inline def reset(): Unit = { instance = silentLogger }
 
-	inline def debug(msg: String, ts: Long = System.currentTimeMillis()): Unit = instance.debug(msg, ts)
-	inline def info(msg: String, ts: Long = System.currentTimeMillis()): Unit = instance.info(msg, ts)
-	inline def warn(msg: String, ts: Long = System.currentTimeMillis()): Unit = instance.warn(msg, ts)
-	inline def error(msg: String, ts: Long): Unit = instance.error(msg, ts)
-	inline def error(msg: String, throwable: Throwable, ts: Long): Unit = instance.error(msg, throwable, ts)
-	inline def error(msg: String): Unit = instance.error(msg, System.currentTimeMillis())
-	inline def error(msg: String, throwable: Throwable): Unit = instance.error(msg, throwable, System.currentTimeMillis())
+	inline def debug(source: String, msg: String, ts: Long = System.currentTimeMillis()): Unit = instance.debug(source, msg, ts)
+	inline def info(source: String, msg: String, ts: Long = System.currentTimeMillis()): Unit = instance.info(source, msg, ts)
+	inline def warn(source: String, msg: String, ts: Long = System.currentTimeMillis()): Unit = instance.warn(source, msg, ts)
+	inline def error(source: String, msg: String, ts: Long): Unit = instance.error(source, msg, ts)
+	inline def error(source: String, msg: String, throwable: Throwable, ts: Long): Unit = instance.error(source, msg, throwable, ts)
+	inline def error(source: String, msg: String): Unit = instance.error(source, msg, System.currentTimeMillis())
+	inline def error(source: String, msg: String, throwable: Throwable): Unit = instance.error(source, msg, throwable, System.currentTimeMillis())
 }

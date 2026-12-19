@@ -919,11 +919,11 @@ class ActorSpec extends FunSuite{
 	test("a close behavior whose id is no longer registered at close time is reported (MEDIUM 3)") {
 		 class TestLogger extends Logger {
 			private val sb = StringBuilder()
-			override def debug(msg: String, timestamp: Long): Unit = sb.append(s"DEBUG $msg")
-			override def info(msg: String, timestamp: Long): Unit = sb.append(s"INFO $msg")
-			override def warn(msg: String, timestamp: Long): Unit = sb.append(s"WARN $msg")
-			override def error(msg: String, timestamp: Long): Unit = sb.append(s"ERROR $msg")
-			override def error(msg: String, throwable: Throwable, timestamp: Long): Unit = sb.append(s"ERROR $msg: ${throwable.getMessage}")
+			override def debug(source: String, msg: String, timestamp: Long): Unit = sb.append(s"DEBUG $source: $msg")
+			override def info(source: String, msg: String, timestamp: Long): Unit = sb.append(s"INFO $source: $msg")
+			override def warn(source: String, msg: String, timestamp: Long): Unit = sb.append(s"WARN $source: $msg")
+			override def error(source: String, msg: String, timestamp: Long): Unit = sb.append(s"ERROR $source: $msg")
+			override def error(source: String, msg: String, throwable: Throwable, timestamp: Long): Unit = sb.append(s"ERROR $source: $msg: ${throwable.getMessage}")
 
 			def result(): String = sb.result()
 		}

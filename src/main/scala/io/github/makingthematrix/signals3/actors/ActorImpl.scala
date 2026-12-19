@@ -180,7 +180,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 		case _ if system.nonEmpty                                           => system.get.tell(msg, path)
 		// kept direct: this case implies an empty system, so the guards of `log` always fail and the
 		// log route can never serve it - the same reasoning as `respondActorIsClosed`
-		case _ => Logger.error(s"Actor $id, wrong path for system message $msg: $path")
+		case _ => Logger.error(id.str, s"ActorImpl.tell, wrong path for system message $msg: $path")
 	}
 
 	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) {
@@ -193,7 +193,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 				case None        => system.get.inform(msg, path)
 			}
 			// kept direct, as in the system message tell above
-			case _ => Logger.error(s"ActorImpl.tell, wrong path: $path")
+			case _ => Logger.error(id.str, s"ActorImpl.tell, wrong path: $path")
 		}
 	}
 
@@ -239,7 +239,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 	}
 
 	final protected def respondActorIsClosed(pOpt: Option[Promise[SystemMsg]]): Unit = {
-		respond(pOpt, ActorIsClosed[SystemMsg]); if (pOpt.isEmpty) Logger.error(s"Actor is closed: $id.")
+		respond(pOpt, ActorIsClosed[SystemMsg]); if (pOpt.isEmpty) Logger.error(id.str, "Actor is closed.")
 	}
 
 	final protected def respondActorIsInit(pOpt: Option[Promise[SystemMsg]]): Unit = {
@@ -268,11 +268,11 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 
 	protected def logFallback(msg: LogMsg): Unit = {
 		msg match {
-			case Debug(id, msg, ts) => Logger.debug(s"$id: $msg", ts)
-			case Info(id, msg, ts) => Logger.info(s"$id: $msg", ts)
-			case Warn(id, msg, ts) => Logger.warn(s"$id: $msg", ts)
-			case Error(id, msg, None, ts) => Logger.error(s"$id: $msg", ts)
-			case Error(id, msg, Some(error), ts) => Logger.error(s"$id: $msg", error, ts)
+			case Debug(id, msg, ts) => Logger.debug(id.str, msg, ts)
+			case Info(id, msg, ts) => Logger.info(id.str, msg, ts)
+			case Warn(id, msg, ts) => Logger.warn(id.str, msg, ts)
+			case Error(id, msg, None, ts) => Logger.error(id.str, msg, ts)
+			case Error(id, msg, Some(error), ts) => Logger.error(id.str, msg, error, ts)
 			case _ =>
 		}
 	}

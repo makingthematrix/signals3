@@ -40,7 +40,7 @@ abstract class GeneratorSignal[V] protected[signals3] (init: V, interval: Finite
   protected def onBeat(): Unit = if (!isInitialized) initialize()
 
 	onInit { () => beat }
-	onInitFailed { t => Logger.error(s"GeneratorSignal initialization failed: ${t.getMessage}") }
+	onInitFailed { t => Logger.error("GeneratorSignal", s"Initialization failed: ${t.getMessage}") }
 
   /**
     * Calls `onBeat` immediately and resets the beat so that the next call to `onBeat` planned by the beat logic
