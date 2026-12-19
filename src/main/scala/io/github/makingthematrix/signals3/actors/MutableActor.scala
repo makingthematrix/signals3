@@ -136,7 +136,7 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 
 	/** Looks up a direct child by id and declared protocol. Use the child's `Msg` (the root of
 	  * a hierarchy); a missing id or unequal `ClassTag` gives `None`. */
-	def getChild[M](childId: ActorId)(using msgTag: ClassTag[M]): Option[ActorRef[M]]
+	def getChild[M : ClassTag](childId: ActorId): Option[ActorRef[M]]
 
 	/**
 		* Sends a log message to the log actor of this actor's system.

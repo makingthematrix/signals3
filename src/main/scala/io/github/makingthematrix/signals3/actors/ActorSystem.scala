@@ -16,12 +16,12 @@ import scala.util.{Failure, Success}
   * have different protocols. Use `inform` or `inquire` for a destination with another protocol.
   * @tparam Msg the protocol of the system's ordinary typed routes, not of every registered actor;
   *             see Message types in [[Actor]]. */
-class ActorSystem[Msg : ClassTag] private (
+class ActorSystem[Msg : ClassTag] private(
   override val id: ActorId,
   override protected val heartbeat: HeartBeatStrategy,
   override val tags: Set[ActorTag]
 )(using ec: ExecutionContext)
-	extends ActorImpl[Msg, Unit](id, (), heartbeat, tags) { self =>
+	extends BaseActor[Msg, Unit](id, (), heartbeat, tags) { self =>
 	import ActorId.*
 	import ActorPath.*
 	import AnyActorRef.*

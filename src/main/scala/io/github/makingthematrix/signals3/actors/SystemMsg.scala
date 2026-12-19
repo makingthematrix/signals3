@@ -77,9 +77,10 @@ enum SystemMsg {
 	           onPause: Set[BehId] = Set.empty,
 	           onUnpause: Set[BehId] = Set.empty,
 	           onClose: Set[BehId] = Set.empty,
+	           tags: Set[ActorTag] = Set.empty,
+	           initialize: Boolean = true,
 	           useSerialDispatch: Boolean = false,
-	           executionContext: Option[ExecutionContext] = None
-	          )
+	           executionContext: Option[ExecutionContext] = None)
 	case ActorClosed(actorId: ActorId)
 	case Register[Msg](ref: ActorRef[Msg], tags: Set[ActorTag] = Set.empty, asChild: Boolean = false)(using val msgTag: ClassTag[Msg])
 	case RegisterAsChild[Msg](ref: ActorRef[Msg], tags: Set[ActorTag] = Set.empty)(using val msgTag: ClassTag[Msg])

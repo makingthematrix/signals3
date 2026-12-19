@@ -371,7 +371,7 @@ class ConversionActorSpec extends FunSuite {
     val got = Signal(Seq.empty[MsgB])
     val onB = newActor(b, "onB2".act, "default".pbeh -> { case (m, _) => got.mutate(_ :+ m); None })
     awaitRef(b, "onB2".act)
-    val capturer = CapturingActor(a)
+    val capturer = CapturingBaseActor(a)
     capturer.initialize()
 
     expectSuccessCF(a ? AskForRefAsync(capturer, "onB2".act, "B".act), Done)

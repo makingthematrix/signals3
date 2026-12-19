@@ -49,8 +49,8 @@ object Utils {
 	}
 
 	/** An actor that captures the Ref delivered by AskForRefAsync in a system message. */
-	class CapturingActor[Msg : ClassTag](sys: ActorSystem[Msg])(using ExecutionContext)
-		extends ActorImpl[Msg, Int]("capturing".act, 0, Actor.defBeat, Set.empty, None, Some(sys)){
+	class CapturingBaseActor[Msg : ClassTag](sys: ActorSystem[Msg])(using ExecutionContext)
+		extends BaseActor[Msg, Int]("capturing".act, 0, Actor.defBeat, Set.empty, None, Some(sys)){
 		val received: SourceSignal[Ref[?]] = Signal[Ref[?]]()
 		def receivedRef: Option[ActorRef[Msg]] = received.currentValue.map(checkedRef[Msg])
 		@volatile var receivedCount: Int = 0
@@ -149,10 +149,10 @@ object Utils {
 	}
 
 	def sysChild2[Msg: ClassTag, State: ClassTag](sys: ActorSystem[Msg],
-	                                             id: ActorId,
-	                                             state: State,
-	                                             pbehId: PBehId = PBehId.Empty,
-	                                             tags: Set[ActorTag] = Set.empty)
+	                                              id: ActorId,
+	                                              state: State,
+	                                              pbehId: PBehId = PBehId.Empty,
+	                                              tags: Set[ActorTag] = Set.empty)
 	                                            (using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
 		val actor = ActorBuilder[Msg, State](state).withId(id).setBehaviorIf(pbehId.nonEmpty, pbehId).withSystem(sys).build()
 		resultCF(sys ? Register(LocalActorRef(actor), tags, asChild = true)) match {
@@ -309,7 +309,7 @@ object Utils {
 		}
 
 	/** Waits until the capturing actor receives a Ref. */
-	def awaitCaptured[Msg](capturer: CapturingActor[Msg]): ActorRef[Msg] = {
+	def awaitCaptured[Msg](capturer: CapturingBaseActor[Msg]): ActorRef[Msg] = {
 		val start = System.currentTimeMillis()
 		while (System.currentTimeMillis() - start < 5000) {
 			capturer.receivedRef match {

@@ -95,7 +95,7 @@ class ActorSystemRemoteSpec extends FunSuite {
 
   test("AskForRefAsync with an unknown system id completes the asker with a failure instead of hanging") {
     val (a, b) = crossRegistered("a".act, "b".act)
-    val capturer = new CapturingActor(a)
+    val capturer = new CapturingBaseActor(a)
     capturer.initialize()
     expectFailureCF(a ? AskForRefAsync(capturer, "someActor".act, "UNKNOWN".act), InvalidIdException("UNKNOWN".act))
     close(capturer, a, b)

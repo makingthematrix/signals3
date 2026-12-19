@@ -27,7 +27,7 @@ import scala.jdk.CollectionConverters.*
 	* @tparam Msg   The declared regular-message protocol; see Message types in [[Actor]].
 	* @tparam State The type representing the internal state of the actor.
 	*/
-private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
+class BaseActor[Msg : ClassTag, State : ClassTag](
 	override val id: ActorId,
   protected var _state: State,
   protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
@@ -404,6 +404,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 				.addOnPauses(data.onPause)
 				.addOnUnpauses(data.onUnpause)
 				.addOnCloses(data.onClose)
+				.withTags(data.tags)
 			val b2 = data.executionContext.fold(b1)(b1.withParallelDispatch)
 			val b3 = if (data.useSerialDispatch) b2.withSerialDispatch() else b2
 			val b4 = {
@@ -411,7 +412,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 				else if (currentBehavior.nonEmpty && Behaviors.isRegistered(currentBehavior.get)) b3.setBehavior(currentBehavior.get)
 				else b3
 			}
-			val child = LocalActorRef(b4.build())
+			val child = LocalActorRef(b4.build(data.initialize))
 			children.put(child.id, AnyActorRef(child))
 			respond(p, Ref(child))
 		}

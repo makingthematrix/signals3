@@ -14,8 +14,8 @@ import scala.util.chaining.scalaUtilChainingOps
 	* and trace messages should be logged - both are dropped unless the flag is on, trace being the more
 	* verbose of the two. This functionality might expand in the future but for now this is enough.
 	*/
-final class LogActor private (override val id: ActorId, system: ActorSystem[?])(using ExecutionContext)
-	extends ActorImpl[LogMsg, Boolean](id, _state = false, tags = Set(ActorTag.Log), parent = Some(LocalActorRef(system)), system = Some(system))
+final class LogActor private(override val id: ActorId, system: ActorSystem[?])(using ExecutionContext)
+	extends BaseActor[LogMsg, Boolean](id, _state = false, tags = Set(ActorTag.Log), parent = Some(LocalActorRef(system)), system = Some(system))
 
 object LogActor {
 	enum LogMsg {
@@ -29,8 +29,6 @@ object LogActor {
 
 	import LogMsg.*
 	import io.github.makingthematrix.signals3.PBehId.pbeh
-
-
 
 	private val logPF: PF[LogMsg, Boolean] = {
 		case (Trace(id, msg, ts), a)            => if (a.state) trace(id.str, msg, ts); None

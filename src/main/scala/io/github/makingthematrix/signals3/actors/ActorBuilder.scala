@@ -44,21 +44,21 @@ import scala.reflect.ClassTag
   * @tparam State The type of internal state maintained by the actor
   */
 final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
-	                                    val id: ActorId,
-                                      val state: State,
-                                      val pbehId: PBehId = PBehId.Empty,
-                                      val heartbeat: HeartBeatStrategy = defBeat,
-                                      val onInitIds: Set[BehId | TBehId] = Set.empty,
-                                      val useSerialDispatch: Boolean = false,
-                                      val executionContext: Option[ExecutionContext] = None,
-                                      val tags: Set[ActorTag] = Set.empty,
-                                      val onBeatIds: Set[TBehId] = Set.empty,
-                                      val parent: Option[ActorRef[?]] = None,
-                                      val system: Option[ActorSystem[?]] = None,
-                                      val onPauseIds: Set[BehId] = Set.empty,
-                                      val onUnpauseIds: Set[BehId] = Set.empty,
-                                      val onCloseIds: Set[BehId] = Set.empty,
-                                      val beatFuncs: List[TF[Msg, State]] = Nil
+	                                                           val id: ActorId,
+	                                                           val state: State,
+	                                                           val pbehId: PBehId = PBehId.Empty,
+	                                                           val heartbeat: HeartBeatStrategy = defBeat,
+	                                                           val onInitIds: Set[BehId | TBehId] = Set.empty,
+	                                                           val useSerialDispatch: Boolean = false,
+	                                                           val executionContext: Option[ExecutionContext] = None,
+	                                                           val tags: Set[ActorTag] = Set.empty,
+	                                                           val onBeatIds: Set[TBehId] = Set.empty,
+	                                                           val parent: Option[ActorRef[?]] = None,
+	                                                           val system: Option[ActorSystem[?]] = None,
+	                                                           val onPauseIds: Set[BehId] = Set.empty,
+	                                                           val onUnpauseIds: Set[BehId] = Set.empty,
+	                                                           val onCloseIds: Set[BehId] = Set.empty,
+	                                                           val beatFuncs: List[TF[Msg, State]] = Nil
                                      ) {
 
   // The single point of copying all the fields - every `with*` method goes through it,
@@ -491,15 +491,15 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
   inline def withNoSystemIf(p: => Boolean): ActorBuilder[Msg, State] =
     if (p) withNoSystem() else this
 
-  def build()(using ec: ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
+  def build(initialize: Boolean = true)(using ec: ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
     if (useSerialDispatch)
-      buildActor(state)(using DispatchQueue(DispatchQueue.Serial, ExecutionContext.global))
+      buildActor(state, initialize)(using DispatchQueue(DispatchQueue.Serial, ExecutionContext.global))
     else
-      buildActor(state)(using executionContext.getOrElse(ec))
+      buildActor(state, initialize)(using executionContext.getOrElse(ec))
   }
 
-  private def buildActor(state: State)(using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
-    val actor = new ActorImpl[Msg, State](id, state, heartbeat, tags, parent, system)
+  private def buildActor(state: State, initialize: Boolean)(using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
+    val actor = new BaseActor[Msg, State](id, state, heartbeat, tags, parent, system)
     // The builder's ids are unordered sets, so the behaviors configured here have no guaranteed
     // relative run order - the actor also doesn't attach them in any particular order.
 	  val (validInits, invalidInits) = onInitIds.partition(Behaviors.isRegistered)
@@ -541,7 +541,7 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 	  }
 	  validCloses.foreach(actor.onClose)
 
-	  actor.initialize()
+	  if (initialize) actor.initialize()
     actor
   }
 }

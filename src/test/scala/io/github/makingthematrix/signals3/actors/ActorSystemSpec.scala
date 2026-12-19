@@ -461,7 +461,7 @@ class ActorSystemSpec extends FunSuite {
 
 	test("cross-system AskForRefAsync for an actor missing on the peer fails with InvalidIdException") {
 		val (a, b) = crossRegistered("a".act, "b".act)
-		val capturer = new CapturingActor(a)
+		val capturer = new CapturingBaseActor(a)
 		capturer.initialize()
 		expectFailureCF(a ? AskForRefAsync(capturer, "nonexistent".act, "b".act), InvalidIdException(ActorId("nonexistent")))
 		Thread.sleep(100)
@@ -756,7 +756,7 @@ class ActorSystemSpec extends FunSuite {
 	test("AskForRefAsync with tags delivers the Ref to the sender and returns Done") {
 		val sys = newSystem[String]("sys".act)
 		val a = newTaggedActor(sys, "a".act, ActorTag.Log)
-		val capturer = new CapturingActor(sys)
+		val capturer = new CapturingBaseActor(sys)
 		capturer.initialize()
 		expectSuccessCF(sys ? AskForRefAsync(capturer, tags = Set(ActorTag.Log)), Done)
 		val ref = awaitCaptured(capturer)
@@ -767,7 +767,7 @@ class ActorSystemSpec extends FunSuite {
 
 	test("AskForRefAsync with tags and no match fails with NoRefFound and sends nothing to the sender") {
 		val sys = newSystem[String]("sys".act)
-		val capturer = new CapturingActor(sys)
+		val capturer = new CapturingBaseActor(sys)
 		capturer.initialize()
 		expectFailureCF(sys ? AskForRefAsync(capturer, tags = Set(ActorTag.Log)), NoRefFound(Set(ActorTag.Log)))
 		Thread.sleep(200)
@@ -778,7 +778,7 @@ class ActorSystemSpec extends FunSuite {
 	test("AskForRefAsync for a remote actor delivers a RemoteActorRef to the sender") {
 		val (a, b) = crossRegistered("a".act, "b".act)
 		val onB = newActor(b, "onB".act, { case (msg, _) => Some(s"B: $msg") })
-		val capturer = new CapturingActor(a)
+		val capturer = new CapturingBaseActor(a)
 		capturer.initialize()
 		awaitRef(b, "onB".act)
 		expectSuccessCF(a ? AskForRefAsync(capturer, "onB".act, "b".act), Done)
@@ -851,7 +851,7 @@ class ActorSystemSpec extends FunSuite {
 
 	test("AskForSystemAsync with an empty id delivers a ref to the system itself to the sender") {
 		val sys = newSystem[String]("sys".act)
-		val capturer = new CapturingActor(sys)
+		val capturer = new CapturingBaseActor(sys)
 		capturer.initialize()
 		expectSuccessCF(sys ? AskForSystemAsync(capturer), Done)
 		val ref = awaitCaptured(capturer)
@@ -865,7 +865,7 @@ class ActorSystemSpec extends FunSuite {
 
 	test("AskForSystemAsync for a registered remote system delivers a RemoteActorRef to the sender") {
 		val (a, b) = crossRegistered("a".act, "b".act)
-		val capturer = new CapturingActor(a)
+		val capturer = new CapturingBaseActor(a)
 		capturer.initialize()
 		expectSuccessCF(a ? AskForSystemAsync(capturer, "b".act), Done)
 		val ref = awaitCaptured(capturer)
@@ -879,7 +879,7 @@ class ActorSystemSpec extends FunSuite {
 
 	test("AskForSystemAsync for an unknown system id fails with InvalidSystemIdException and sends nothing to the sender") {
 		val sys = newSystem[String]("sys".act)
-		val capturer = new CapturingActor(sys)
+		val capturer = new CapturingBaseActor(sys)
 		capturer.initialize()
 		expectFailureCF(sys ? AskForSystemAsync(capturer, "UNKNOWN".act), InvalidIdException("UNKNOWN".act))
 		Thread.sleep(100)
@@ -890,7 +890,7 @@ class ActorSystemSpec extends FunSuite {
 	test("AskForSystemAsync by tags delivers the tagged system's ref to the sender") {
 		val a = newSystem[String]("a".act)
 		val b = newSystem[String]("b".act)
-		val capturer = new CapturingActor[String](a)
+		val capturer = new CapturingBaseActor[String](a)
 		capturer.initialize()
 
 		awaitCF(a ? RegisterSystem(b.toRemote, Set(ActorTag.Stats)))
@@ -908,7 +908,7 @@ class ActorSystemSpec extends FunSuite {
 
 	test("AskForSystemAsync by tags with no match fails with NoRefFound and sends nothing to the sender") {
 		val sys = newSystem[String]("sys".act)
-		val capturer = new CapturingActor(sys)
+		val capturer = new CapturingBaseActor(sys)
 		capturer.initialize()
 		expectFailureCF(sys ? AskForSystemAsync(capturer, tags = Set(ActorTag.Log)), NoRefFound(Set(ActorTag.Log)))
 		Thread.sleep(100)

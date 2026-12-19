@@ -290,7 +290,7 @@ object Actor {
 		*/
 	def apply[Msg : ClassTag, State : ClassTag](state: State, pf: PF[Msg, State], beat: HeartBeatStrategy)
 	                          (using ExecutionContext): Actor[Msg, State] =
-		new ActorImpl[Msg, State](ActorId(), state, beat).tap { actor =>
+		new BaseActor[Msg, State](ActorId(), state, beat).tap { actor =>
 			actor.setBehavior(Behaviors.registerPF(pf))
 			actor.initialize()
 		}

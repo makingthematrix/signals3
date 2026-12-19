@@ -126,7 +126,7 @@ class DifferentMessageTypesSpec extends FunSuite {
 		expectSuccessCF(typed ? Note("ask"), Note("ask"))
 		assert(refReply(resultCF(sys ? AskForRef(sys.id))).as[String].exists(_.id == sys.id))
 
-		val capturer = new Utils.CapturingActor(sys)
+		val capturer = new Utils.CapturingBaseActor(sys)
 		capturer.initialize()
 		expectSuccessCF(sys ? AskForRefAsync(capturer, tags = Set(ActorTag.Log)), Done)
 		assert(result(capturer.received.head).as[ChildMsg].contains(reg.ref))
@@ -329,7 +329,7 @@ class DifferentMessageTypesSpec extends FunSuite {
 	test("a path ask rejects an unwrapped reply or a reply tagged with a narrower protocol") {
 		val sys = serialSystem("dmt-reply-tags".act)
 		val wrongTag = WrappedMsg[Note](Note("reply"))
-		val peer = new ActorImpl[ChildMsg, Unit]("dmt-bad-replies".act, (), system = Some(sys)) {
+		val peer = new BaseActor[ChildMsg, Unit]("dmt-bad-replies".act, (), system = Some(sys)) {
 			override protected def processSysEntry(entry: SysEntry): Unit = entry match {
 				case (w: WrappedMsg[?], p) => respond(p, if (w.msg == Note("bare")) Done else wrongTag)
 				case _ => super.processSysEntry(entry)
