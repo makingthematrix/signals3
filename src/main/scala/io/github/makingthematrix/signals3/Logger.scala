@@ -12,6 +12,7 @@ import scala.annotation.static
 	* An empty source is allowed and is rendered without a source part by [[BaseLogger]].
 	*/
 trait Logger {
+	def trace(source: String, msg: String, timestamp: Long): Unit
 	def debug(source: String, msg: String, timestamp: Long): Unit
 	def info(source: String, msg: String, timestamp: Long): Unit
 	def warn(source: String, msg: String, timestamp: Long): Unit
@@ -27,6 +28,7 @@ abstract class BaseLogger extends Logger {
 		s"[${tsString(ts)}] $level: ${sourceString(source)}$msg\n"
 	protected val stackTraceLines: Int = 10
 
+	override def trace(source: String, msg: String, ts: Long): Unit = print(str("TRACE", source, msg, ts))
 	override def debug(source: String, msg: String, ts: Long): Unit = print(str("DEBUG", source, msg, ts))
 	override def info(source: String, msg: String, ts: Long): Unit = print(str("INFO", source, msg, ts))
 	override def warn(source: String, msg: String, ts: Long): Unit = print(str("WARN", source, msg, ts))
@@ -90,6 +92,7 @@ object Logger {
 	inline def apply(): Logger = instance
 	inline def reset(): Unit = { instance = silentLogger }
 
+	inline def trace(source: String, msg: String, ts: Long = System.currentTimeMillis()): Unit = instance.trace(source, msg, ts)
 	inline def debug(source: String, msg: String, ts: Long = System.currentTimeMillis()): Unit = instance.debug(source, msg, ts)
 	inline def info(source: String, msg: String, ts: Long = System.currentTimeMillis()): Unit = instance.info(source, msg, ts)
 	inline def warn(source: String, msg: String, ts: Long = System.currentTimeMillis()): Unit = instance.warn(source, msg, ts)

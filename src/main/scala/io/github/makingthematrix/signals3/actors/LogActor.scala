@@ -10,14 +10,16 @@ import scala.concurrent.ExecutionContext
 import scala.util.chaining.scalaUtilChainingOps
 
 /**
-	* The state of the LogActor is of type Boolean. Its only purpose is to hold a flag informing if debug messages should be logged.
-	* This functionality might expand in the future but for now this is enough.
+	* The state of the LogActor is of type Boolean. Its only purpose is to hold a flag informing if debug
+	* and trace messages should be logged - both are dropped unless the flag is on, trace being the more
+	* verbose of the two. This functionality might expand in the future but for now this is enough.
 	*/
 final class LogActor private (override val id: ActorId, system: ActorSystem[?])(using ExecutionContext)
 	extends ActorImpl[LogMsg, Boolean](id, _state = false, tags = Set(ActorTag.Log), parent = Some(LocalActorRef(system)), system = Some(system))
 
 object LogActor {
 	enum LogMsg {
+		case Trace(actorId: ActorId, msg: String, timestamp: Long = System.currentTimeMillis())
 		case Debug(actorId: ActorId, msg: String, timestamp: Long = System.currentTimeMillis())
 		case Info(actorId: ActorId, msg: String, timestamp: Long = System.currentTimeMillis())
 		case Warn(actorId: ActorId, msg: String, timestamp: Long = System.currentTimeMillis())
@@ -28,7 +30,10 @@ object LogActor {
 	import LogMsg.*
 	import io.github.makingthematrix.signals3.PBehId.pbeh
 
+
+
 	private val logPF: PF[LogMsg, Boolean] = {
+		case (Trace(id, msg, ts), a)            => if (a.state) trace(id.str, msg, ts); None
 		case (Debug(id, msg, ts), a)            => if (a.state) debug(id.str, msg, ts); None
 		case (Info(id, msg, ts), _)             => info(id.str, msg, ts); None
 		case (Warn(id, msg, ts), _)             => warn(id.str, msg, ts); None

@@ -285,4 +285,47 @@ class LogActorSpec extends FunSuite {
 		Logger.reset()
 		close(sender, logActor, sys)
 	}
+
+	test("a trace log message is dropped until the LogActor receives SetDebugLogging(true)") {
+		val logger = SignalingLogger()
+		Logger.set(logger)
+
+		// 1. the actor system and its log actor; the debug flag of the log actor is off by default,
+		//    and it gates trace messages exactly like debug ones - trace is the more verbose level
+		val sys = newSystem[String]("log-spec-trace-flag-system".act)
+		val logActor = LogActor(sys)
+		assert(Behaviors.isRegistered("default-logger".pbeh), "the default-logger behavior is not registered")
+
+		// 2. a regular actor which logs a trace message and then an info message on every message
+		//    it receives. The info message proves the route works - if it is delivered, the trace
+		//    message right behind it reached the log actor too, so its drop is the flag's doing
+		val sender = newActor(sys, "log-spec-trace-flag-sender".act, { case (msg, actor) =>
+			actor.logTrace(s"a log-spec-trace-flag trace message sent with: $msg")
+			actor.logInfo(s"log-spec-trace-flag-sync: $msg")
+			Some(s"log-spec-trace-flag-sender: $msg")
+		})
+
+		// 3. while the flag is off, the trace message is dropped
+		expectSuccessCF(sender ? "go 1", "log-spec-trace-flag-sender: go 1")
+		assert(waitFor(logger.reported, 1),
+			s"the sync info message did not reach the custom logger within $Timeout; captured: ${logger.all}")
+		Thread.sleep(200) // let an in-flight trace message arrive, if it ever would
+		assert(!logger.all.exists(m => m.startsWith("TRACE") && m.contains("log-spec-trace-flag") && m.contains("go 1")),
+			s"the log actor delivered a trace message while the flag was off: ${logger.all}")
+
+		// 4. the flag is turned on - the probe sync proves it was processed
+		logActor ! LogMsg.SetDebugLogging(true)
+		awaitDebugFlag(logActor, logger, "the log-spec-trace-flag probe")
+
+		// 5. the trace message sent now is delivered - exactly once
+		expectSuccessCF(sender ? "go 2", "log-spec-trace-flag-sender: go 2")
+		val start = System.currentTimeMillis()
+		while (System.currentTimeMillis() - start < 5000 &&
+			!logger.all.exists(m => m.startsWith("TRACE") && m.contains("log-spec-trace-flag") && m.contains("go 2"))) Thread.sleep(50)
+		assertEquals(logger.all.count(m => m.startsWith("TRACE") && m.contains("log-spec-trace-flag") && m.contains("go 2")), 1,
+			s"the trace message should have been delivered exactly once, after the flag: ${logger.all}")
+
+		Logger.reset()
+		close(sender, logActor, sys)
+	}
 }

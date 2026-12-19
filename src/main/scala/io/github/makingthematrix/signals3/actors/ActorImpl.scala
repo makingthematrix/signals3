@@ -268,6 +268,7 @@ private[actors] class ActorImpl[Msg : ClassTag, State : ClassTag](
 
 	protected def logFallback(msg: LogMsg): Unit = {
 		msg match {
+			case Trace(id, msg, ts) => Logger.trace(id.str, msg, ts)
 			case Debug(id, msg, ts) => Logger.debug(id.str, msg, ts)
 			case Info(id, msg, ts) => Logger.info(id.str, msg, ts)
 			case Warn(id, msg, ts) => Logger.warn(id.str, msg, ts)

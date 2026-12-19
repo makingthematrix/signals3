@@ -11,15 +11,17 @@ through the system's log actor, the dead-behavior report as a `logWarn` - the sw
 initialization, pause/unpause, and the requeue retries, all plain `logDebug` gated by the flag) -
 and the `LogActorSpec` tests (the pipeline end to end, the dead-behavior warning, the
 `respondInvalidId` report, the silent ignore of log messages in a system without a log actor, and
-the two debug tests of the flag). The plan is complete: the section 4 sites use the fallback form
+the debug and trace tests of the flag). The plan is complete: the section 4 sites use the fallback form
 (`tryFallback = true`), except the two `ActorImpl.tell` wrong-path cases, which are kept direct -
 their case implies an empty system, so the log route can never serve them. Since then, the pipeline
 gained timestamps: every `LogMsg` carries the time of its creation, the `Logger` API passes it
 through to the rendering, and `PrintlnLogger` renders it either as raw epoch millis or as a
-formatted date-time (section 10). Section 11 records an analysis of plugging the external log4s
-library into the `Logger`: what is already easy, and the semantic frictions found (the actor id
-baked into the message string, the timestamp with no SLF4J counterpart, double filtering), with
-candidate changes - the first of them, the `source` parameter, is implemented since (section 12).
+formatted date-time (section 10). Section 11 records the log4s integration: the frictions found
+(the actor id baked into the message string, the timestamp with no SLF4J counterpart, double
+filtering) and their resolutions - the `source` parameter (section 12) and the drafted
+`signals3-log4s` adapter module (section 11). Since then the API gained the `trace` level -
+`Logger.trace`, `LogMsg.Trace`, the `logTrace` helper, gated by the same LogActor flag as debug
+(section 13).
 
 ## 1. The mechanism
 
@@ -39,7 +41,7 @@ candidate changes - the first of them, the `source` parameter, is implemented si
    the wrapped message's (`LogMsg`), and forwards the `WrappedMsg` to each.
 4. **Logging** - the log actor's `unwrap` (inherited from `ActorImpl`) checks the protocol tag,
    enqueues the `LogMsg` payload, and the `default-logger` behavior maps it to
-   `Logger.debug/info/warn/error` - the pluggable `Logger` instance set via `Logger.set` -
+   `Logger.trace/debug/info/warn/error` - the pluggable `Logger` instance set via `Logger.set` -
    passing the message's own actor id as the `source` and its timestamp along, so the rendered
    time is the time of the event,
    not the time the log actor got to it.
@@ -50,7 +52,7 @@ The `log*` methods live in `MutableActor` (so they can be used inside behaviors)
 `protected[actors]` - currently for the library's internal use:
 
 - `log(msg: LogMsg, tryFallback: Boolean = false): Unit` - abstract, with two implementations:
-  - `ActorImpl.log` (ActorImpl.scala:280): sends the message only if the actor is initialized,
+  - `ActorImpl.log` (ActorImpl.scala:281): sends the message only if the actor is initialized,
     not closed, and has a system - it wraps it in a `WrappedMsg` with the `Log` tag and bangs it
     to the system (the path through the system stream described above).
   - `ActorSystem.log` (ActorSystem.scala:177): sends the message only if the system is
@@ -62,7 +64,8 @@ The `log*` methods live in `MutableActor` (so they can be used inside behaviors)
     actor id as the source, throwable and timestamp included. The method returns nothing, so a
     call site cannot observe whether the route worked - the fallback decision is static, per call
     site.
-- `logError(str)` / `logError(str, error)` / `logWarn(str)` / `logInfo(str)` / `logDebug(str)` -
+- `logError(str)` / `logError(str, error)` / `logWarn(str)` / `logInfo(str)` / `logDebug(str)` /
+  `logTrace(str)` -
   the level helpers building the `LogMsg` cases. Every one of them accepts the `tryFallback`
   flag (`logError` as an overload, the rest as a defaulted parameter), `false` by default: the
   plain calls ignore the message when the log route is unavailable; a call site which must not
@@ -76,14 +79,16 @@ through the fallback (section 10), so a report always shows the time of the even
 time the log actor processed it - which can be a beat later, or arbitrarily later under load.
 
 **Debug filtering** lives in the LogActor's state - a `Boolean` flag, `false` by default. The
-`default-logger` behavior drops `Debug` messages unless the flag is on; everything else is always
-logged. The flag is toggled at runtime with the `SetDebugLogging(flag)` message - bang it at the
-log actor directly (`logActor ! SetDebugLogging(true)`), or route it through `log` from any actor
-of the system, like any other `LogMsg`. This makes `logDebug` cheap to use for verbose events
-(lifecycle, registration - see 6): they are silent by default and appear only when the user opts
-in. One caveat: the flag lives in the LogActor, so the **fallback bypasses it** - a
-`logDebug(str, tryFallback = true)` whose route is unavailable goes straight to `Logger.debug`
-unfiltered. A call site which must respect the debug filter uses the plain form.
+`default-logger` behavior drops `Debug` and `Trace` messages unless the flag is on; everything
+else is always logged (trace is the more verbose of the two gated levels, so the same opt-in
+controls both - see section 13). The flag is toggled at runtime with the `SetDebugLogging(flag)`
+message - bang it at the log actor directly (`logActor ! SetDebugLogging(true)`), or route it
+through `log` from any actor of the system, like any other `LogMsg`. This makes `logDebug` and
+`logTrace` cheap to use for verbose events (lifecycle, registration - see 6): they are silent by
+default and appear only when the user opts in. One caveat: the flag lives in the LogActor, so
+the **fallback bypasses it** - a `logDebug(str, tryFallback = true)` (or `logTrace`) whose route
+is unavailable goes straight to `Logger.debug` unfiltered. A call site which must respect the
+debug filter uses the plain form.
 
 The pipeline is covered by `LogActorSpec`: a system, a log actor, a regular actor whose behavior
 calls `logInfo`, and a custom `Logger` which intercepts the message and checks it is the one sent;
@@ -95,13 +100,14 @@ a third test which bangs an `AskForRef` for a nonexistent actor at the system an
 the first test exercising `ActorSystem.log`'s path (the two debug tests exercise it as well,
 through the registration reports of newly registered actors), the other three cover the actor-side
 `WrappedMsg` route; and a fourth test which checks that a log message sent by an actor of a
-system without a log actor is silently ignored - neither delivered nor complained about; and two
-debug tests of the flag: in the first, the flag is proven processed by a probe sync (a `Debug`
+system without a log actor is silently ignored - neither delivered nor complained about; and the
+flag tests: in the first, the flag is proven processed by a probe sync (a `Debug`
 probe is banged at the log actor until one is delivered), after which the registration report
 (the direct route) and the initialization report (the wrapped route, a beat slower) of a newly
 registered actor reach the custom `Logger`; in the second, a debug message sent while the flag
 is off is dropped, and the one sent after the flag is turned on - probe-synced the same way -
-is delivered exactly once.
+is delivered exactly once; the third does the same for a trace message, which the flag gates
+exactly like debug (section 13).
 
 ## 3. The logging policy
 
@@ -129,10 +135,10 @@ All these direct `Logger.error` calls now route through the system's log actor:
 
 | Site | Now | Notes |
 |---|---|---|
-| `ActorImpl`, dead behavior on the actor's stack (ActorImpl.scala:431) | `logWarn(..., tryFallback = true)` | a warning, not an error: the situation is recoverable - the actor unwinds the behavior and continues. Covered by `LogActorSpec` and by the dead-behavior test in `ActorSpec` (its report is asserted through a `Log`-tagged log sink) |
+| `ActorImpl`, dead behavior on the actor's stack (ActorImpl.scala:432) | `logWarn(..., tryFallback = true)` | a warning, not an error: the situation is recoverable - the actor unwinds the behavior and continues. Covered by `LogActorSpec` and by the dead-behavior test in `ActorSpec` (its report is asserted through a `Log`-tagged log sink) |
 | `ActorImpl`, `onInitFailed` (ActorImpl.scala:454) | `logError(str, t, tryFallback = true)` | the throwable survives the trip now; the report is published to the *system's* stream before `close()` publishes `ActorClosed`, so it leaves the actor before the closed-actor guards can drop it - the *delivery* of the two events has no guaranteed order (the dispatch is an unordered future per event), but neither depends on the other's |
-| `ActorImpl`, `onPauseFailed` (ActorImpl.scala:458) | `logError(str, t, tryFallback = true)` | actor alive, stays open |
-| `ActorImpl`, `onCloseFailed` (ActorImpl.scala:459) | `logError(str, t, tryFallback = true)` | close is rolled back, actor stays open |
+| `ActorImpl`, `onPauseFailed` (ActorImpl.scala:459) | `logError(str, t, tryFallback = true)` | actor alive, stays open |
+| `ActorImpl`, `onCloseFailed` (ActorImpl.scala:460) | `logError(str, t, tryFallback = true)` | close is rolled back, actor stays open |
 | `ActorImpl`, `tell(SystemMsg)` wrong path (ActorImpl.scala:183) | `Logger.error` - kept direct | the case implies an empty system, so the guards of `log` always fail and the log route can never serve it - the same reasoning as `respondActorIsClosed` (section 5) |
 | `ActorImpl`, `tell(Msg)` wrong path (ActorImpl.scala:196) | `Logger.error` - kept direct | same as above |
 | `ActorSystem.tell`, invalid system or actor id (ActorSystem.scala:234, 236, 259, 261) | `logError(..., tryFallback = true)` | the system routes directly to its log actors; the failed lookup does not depend on the broken path, only on the `actorRefs` registry |
@@ -308,7 +314,7 @@ The `Logger` side of the pipeline:
 
 - every method of the `Logger` trait takes the `source` (the identity of the emitter - for an
   actor, its id; see section 12) and the `timestamp` alongside the message; the `Logger` object's
-  inline helpers (`Logger.debug/info/warn/error`) default the timestamp to now, so ad-hoc direct
+  inline helpers (`Logger.trace/debug/info/warn/error`) default the timestamp to now, so ad-hoc direct
   calls (the sites of section 3) still work without passing one;
 - the `default-logger` behavior passes the message's actor id as the source and its timestamp
   explicitly (`debug(id.str, msg, ts)` etc., through the `Logger.*` import in `LogActor`),
@@ -337,52 +343,62 @@ Covered by `PrintlnLoggerSpec`: the raw-millis default, the source rendering and
 an empty source, both ready-made formats, a custom pattern in the default zone, the formatted
 timestamp on error reports with stack traces, and the eager pattern validation.
 
-## 11. Plugging in log4s - analysis; the source parameter implemented (section 12)
+## 11. Plugging in log4s - the signals3-log4s module (drafted)
 
 [log4s](https://github.com/Log4s/log4s) is the main logging library for Scala: an SLF4J façade
 whose `org.log4s.getLogger` derives a logger **category** (name) from the enclosing class at
 compile time, whose macros wrap dynamic message expressions in `is<Level>Enabled` checks (so
 interpolation is skipped when the level is off), which takes exceptions as
 `logger.error(e)(msg)`, and which supports MDC. The decision: signals3 does **not** depend on
-log4s, but plugging it into the `Logger` must be easy. The mechanical part already is - the
-trait is five methods and `Logger.set` is global, so an adapter is ~15 lines; with the `source`
-parameter of section 12 it also maps the emitter to an SLF4J category:
+log4s, but plugging it into the `Logger` must be easy. The adapter is drafted as its own module -
+`signals3-log4s/`, depending on the core project and on log4s 1.10.0, deliberately **not**
+aggregated into root (the everyday root commands and the scripts keep their meaning; the module
+is built with `sbt signals3Log4s/test`) - with the class
+`io.github.makingthematrix.signals3.log4s.Log4sLogger`. Plugging in is one call:
 
 ```scala
-class Log4sLogger extends Logger {
-  def debug(source: String, msg: String, ts: Long): Unit = org.log4s.getLogger(source).debug(msg)
-  def info(source: String, msg: String, ts: Long): Unit  = org.log4s.getLogger(source).info(msg)
-  def warn(source: String, msg: String, ts: Long): Unit  = org.log4s.getLogger(source).warn(msg)
-  def error(source: String, msg: String, ts: Long): Unit = org.log4s.getLogger(source).error(msg)
-  def error(source: String, msg: String, t: Throwable, ts: Long): Unit =
-    org.log4s.getLogger(source).error(t)(msg)
-}
+Logger.set(Log4sLogger())   // io.github.makingthematrix.signals3.log4s.Log4sLogger
 ```
 
-The friction is semantic, not mechanical:
+The module's mapping, and why:
+
+- the **source** becomes the log4s logger category (`org.log4s.getLogger(source)`, cached per
+  category; an empty source falls back to a configurable `defaultSource`), so an actor's reports
+  land under its own id and can be filtered, routed or levelled per actor in the backend;
+- the **timestamp** - which SLF4J cannot set on an event, it stamps the processing time - travels
+  in the MDC under a configurable key (`timestampMdcKey`, default `"timestamp"`) for the duration
+  of the call, via `MDC.withCtx`, which restores any previous value of the key afterwards; render
+  it with the backend's MDC pattern (e.g. `%X{timestamp}` in logback) to keep the section-10
+  event time, and pass `None` to disable the mapping;
+- a **throwable** goes as `logger.error(t)(msg)`, the log4s idiom.
+
+Covered by `Log4sLoggerSpec` against a real logback backend (test scope, logback 1.2.x because
+log4s 1.10.0 targets slf4j-api 1.7.x): the category mapping, the levels, the throwable, the MDC
+timestamp observed at append time and its cleanup, the empty-source default, the disabled
+mapping, and the one-line plug-in through `Logger.set`.
+
+The friction found while designing it, for the record:
 
 - **The actor id used to be destroyed before it reached `Logger` - resolved** (section 12).
   SLF4J's central feature is named categories (per-logger levels, routing, filtering in the
   backend), but `LogMsg` carries `actorId` as a structured field and both the `default-logger`
   behavior and `logFallback` used to interpolate it into the string (`s"$id: $msg"`) before
   calling `Logger` - by the time an adapter ran, the source was unparseable text. The `source`
-  parameter now carries it separately, so an adapter can do `getLogger(source).debug(msg)` and
+  parameter now carries it separately, so the module can do `getLogger(source).debug(msg)` and
   users get per-actor categories, per-actor level config, and MDC.
-- **The timestamp has no SLF4J counterpart.** SLF4J stamps events at call time and has no API to
-  set the event timestamp, so the section-10 guarantee (event time, not processing time) can
-  only survive as a message prefix or an MDC entry. Worth documenting as *the* recommended
-  mapping - a deliberate signals3 feature a log4s user would otherwise silently lose.
-- **Double filtering, and log4s's laziness is defeated.** signals3 pre-builds every message
-  string at the call site and filters debug later, in the LogActor's flag; log4s's macro magic
-  cannot operate on a pre-built string. The user must keep `SetDebugLogging(true)` and the
-  backend's debug level in sync, or messages are dropped at one of two layers. Optional: a cheap
-  system-wide volatile flag would let `logDebug` call sites skip construction entirely when
-  debug is off. Minor: log4s's `trace` level has no signals3 counterpart.
+- **The timestamp has no SLF4J counterpart - resolved in the module** as the MDC mapping above;
+  without it the section-10 guarantee (event time, not processing time) would be silently lost.
+- **Double filtering, and log4s's laziness is defeated** - still open, documented in the
+  module's Scaladoc. signals3 pre-builds every message string at the call site and filters debug
+  later, in the LogActor's flag; log4s's macro magic cannot operate on a pre-built string. The
+  user must keep `SetDebugLogging(true)` and the backend's debug level in sync, or messages are
+  dropped at one of two layers. Optional: a cheap system-wide volatile flag would let `logDebug`
+  call sites skip construction entirely when debug is off. The `trace` level, which log4s has
+  and signals3 lacked, is implemented since - section 13.
 
-**Recommendations** (the `source` parameter is implemented - section 12; the rest is not): ship
-the adapter as a separate sbt module (`signals3-log4s`, depending on both, core stays clean) so
-plugging in is one `Logger.set(...)` line - or, if no module, put the complete adapter in the
-`Logger` Scaladoc with the timestamp and category caveats called out.
+**Open decisions for the module**: whether to aggregate it into root (so `sbt test` and
+`scripts/check` cover it too, at the price of resolving log4s on every build), and when to
+publish it alongside the core.
 
 ## 12. The `source` parameter - implemented
 
@@ -413,3 +429,26 @@ message text.
 - **Tests**: `PrintlnLoggerSpec` pins the source rendering and its omission for an empty source;
   the `LogActorSpec` assertions are unchanged - the test `CapturingLogger` records
   `"LEVEL source: msg"`, which matches the old `"LEVEL id: msg"` text exactly.
+
+## 13. The `trace` level - implemented
+
+log4s (and SLF4J) has a `trace` level below `debug`; signals3 lacked it, so the level was added
+across the whole logging API:
+
+- `Logger` gains `trace(source, msg, timestamp)` - the trait, `BaseLogger` (rendering `TRACE`
+  like the other levels), the `object Logger` inline helpers, and every implementor: the
+  `signals3-log4s` module's `Log4sLogger` (mapping to `org.log4s.Logger.trace`) and the test
+  loggers.
+- `LogMsg` gains the `Trace(actorId, msg, timestamp)` case, and both pattern-matching sites
+  handle it: the `default-logger` behavior in `LogActor` and `logFallback` in `ActorImpl`
+  (ActorImpl.scala:269).
+- `MutableActor` gains the `logTrace(str, tryFallback)` helper, completing the level-helper
+  family (`logError/logWarn/logInfo/logDebug/logTrace`).
+- **Filtering decision**: the LogActor's debug flag gates `Trace` exactly like `Debug` - trace
+  is strictly more verbose than debug, so the same opt-in (`SetDebugLogging(true)`) controls
+  both; the fallback bypasses the flag for trace exactly as it does for debug (section 2).
+- Covered by `LogActorSpec` (a trace message is dropped while the flag is off and delivered
+  exactly once after it is turned on, probe-synced like the debug test), `PrintlnLoggerSpec`
+  (the `TRACE` rendering), and the module's `Log4sLoggerSpec` (trace maps through to the
+  backend when its level enables it - logback's default root level is DEBUG, which filters
+  trace out, so the test sets the level explicitly).

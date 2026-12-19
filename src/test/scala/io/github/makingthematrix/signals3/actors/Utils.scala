@@ -36,6 +36,7 @@ object Utils {
 		private def add(level: String, source: String, msg: String): Unit =
 			msgs.synchronized { msgs += s"$level ${if (source.nonEmpty) s"$source: " else ""}$msg" }
 
+		override def trace(source: String, msg: String, timestamp: Long): Unit = add("TRACE", source, msg)
 		override def debug(source: String, msg: String, timestamp: Long): Unit = add("DEBUG", source, msg)
 		override def info(source: String, msg: String, timestamp: Long): Unit = add("INFO", source, msg)
 		override def warn(source: String, msg: String, timestamp: Long): Unit = add("WARN", source, msg)

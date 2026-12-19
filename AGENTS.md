@@ -7,6 +7,9 @@ This is a Scala project implementing a lightweight event streaming library.
 - `src/main/scala/io/github/makingthematrix/signals3/`: Core implementation
 - `src/main/scala/io/github/makingthematrix/signals3/actors`: The implementation of the Actor model
 - `src/test/scala/io/github/makingthematrix/signals3/`: Unit tests
+- `signals3-log4s/`: The optional log4s backend module (`io.github.makingthematrix.signals3.log4s.Log4sLogger`).
+  It depends on the core project and on log4s, and is deliberately NOT aggregated into root, so the
+  root commands and the scripts do not cover it - build and test it explicitly with `sbt signals3Log4s/test`.
 
 ## Development Workflow
 1. Clone the repository: `git clone https://github.com/makingthematrix/signals3.git`.

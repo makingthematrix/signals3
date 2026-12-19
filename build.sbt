@@ -75,3 +75,23 @@ ThisBuild / sbtPluginPublishLegacyMavenStyle := false
 
 Compile / packageBin / packageOptions +=
   Package.ManifestAttributes("Automatic-Module-Name" -> "signals3")
+
+// The optional log4s backend. A separate module, so the core keeps no dependency on log4s;
+// it depends on the core project and on log4s. Deliberately NOT aggregated into root:
+// the everyday root commands (compile, test, the scripts) keep their current meaning, and
+// the module is built and tested explicitly with `sbt signals3Log4s/test`.
+lazy val signals3Log4s = (project in file("signals3-log4s"))
+  .dependsOn(root)
+  .settings(
+    name := "signals3-log4s",
+    description := "The optional log4s backend for signals3",
+    libraryDependencies ++= Seq(
+      "org.log4s" %% "log4s" % "1.10.0",
+      "org.scalameta" %% "munit" % "1.3.6" % Test,
+      // log4s 1.10.0 targets slf4j-api 1.7.x, so the test backend must be logback 1.2.x
+      "ch.qos.logback" % "logback-classic" % "1.2.13" % Test
+    ),
+    scalacOptions ++= standardOptions ++ scala3Options,
+    Compile / packageBin / packageOptions +=
+      Package.ManifestAttributes("Automatic-Module-Name" -> "signals3.log4s")
+  )

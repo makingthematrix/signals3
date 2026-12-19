@@ -919,6 +919,7 @@ class ActorSpec extends FunSuite{
 	test("a close behavior whose id is no longer registered at close time is reported (MEDIUM 3)") {
 		 class TestLogger extends Logger {
 			private val sb = StringBuilder()
+			override def trace(source: String, msg: String, timestamp: Long): Unit = sb.append(s"TRACE $source: $msg")
 			override def debug(source: String, msg: String, timestamp: Long): Unit = sb.append(s"DEBUG $source: $msg")
 			override def info(source: String, msg: String, timestamp: Long): Unit = sb.append(s"INFO $source: $msg")
 			override def warn(source: String, msg: String, timestamp: Long): Unit = sb.append(s"WARN $source: $msg")

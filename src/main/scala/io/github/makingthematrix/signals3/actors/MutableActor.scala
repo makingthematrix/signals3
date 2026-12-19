@@ -181,4 +181,12 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* @param str the text of the message
 		*/
 	inline protected[actors] def logDebug(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Debug(id, str), tryFallback)
+
+	/** Sends a trace-level log message to the log actor of this actor's system; see [[log]].
+		* Like debug, it is dropped by the log actor unless debug logging was enabled on it -
+		* trace is the more verbose of the two levels.
+		*
+		* @param str the text of the message
+		*/
+	inline protected[actors] def logTrace(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Trace(id, str), tryFallback)
 }

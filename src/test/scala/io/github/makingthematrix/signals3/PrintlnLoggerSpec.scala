@@ -37,6 +37,12 @@ class PrintlnLoggerSpec extends FunSuite {
 		assertEquals(logger.output, s"[$ts] INFO: hello\n")
 	}
 
+	test("the trace level is rendered like the others") {
+		val logger = new CapturingPrintlnLogger()
+		logger.trace("test-source", "hello", ts)
+		assertEquals(logger.output, s"[$ts] TRACE: test-source: hello\n")
+	}
+
 	test("the full format renders date, time, millis and zone") {
 		val logger = new CapturingPrintlnLogger(Some(PrintlnLogger.fullFormat), utc)
 		logger.info("test-source", "hello", ts)
