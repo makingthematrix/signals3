@@ -5,6 +5,7 @@ import scripts.*
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, PrintStream}
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
+import scala.jdk.CollectionConverters.*
 
 /**
 	* The cases which call the functions of the scripts directly, in this JVM - no process is started,
@@ -248,6 +249,67 @@ object InternalCases {
 			ctx.same(report.count(_.startsWith("Test run ")), 2, "the suite result lines")
 			ctx.same(report.count(_.startsWith("==> X ")), 2, "the failing tests")
 			ctx.check(!t.out.contains("sbt failed before"), "a failed test is not an sbt failure")
+		},
+		internal("session-tag-show") { ctx =>
+			val t = io(ctx)
+			val doc = t.root.resolve("Task.md")
+			Files.writeString(doc, "<!-- vibe-session: abc-123 -->\n# Task\n", UTF_8)
+			ctx.same(SessionTag.run(List("show", "Task.md"), t.env), 0, "the exit code of show with a hashtag")
+			ctx.same(t.out.trim, "abc-123", "show prints the stored hashtag")
+		},
+		internal("session-tag-show-missing") { ctx =>
+			val t = io(ctx)
+			val doc = t.root.resolve("Task.md")
+			Files.writeString(doc, "# Task\nno hashtag here\n", UTF_8)
+			ctx.same(SessionTag.run(List("show", "Task.md"), t.env), 2, "the exit code of show without a hashtag")
+			ctx.check(t.err.contains("No vibe-session hashtag"), "the missing hashtag is reported")
+		},
+		internal("session-tag-check-match") { ctx =>
+			val t = io(ctx)
+			val doc = t.root.resolve("Task.md")
+			Files.writeString(doc, "<!-- vibe-session: abc-123 -->\n# Task\n", UTF_8)
+			ctx.same(SessionTag.run(List("check", "Task.md", "abc-123"), t.env), 0, "the exit code of check on match")
+			ctx.check(t.out.contains("OK"), "check reports the match")
+		},
+		internal("session-tag-check-mismatch") { ctx =>
+			val t = io(ctx)
+			val doc = t.root.resolve("Task.md")
+			Files.writeString(doc, "<!-- vibe-session: abc-123 -->\n# Task\n", UTF_8)
+			ctx.same(SessionTag.run(List("check", "Task.md", "different-id"), t.env), 1, "the exit code of check on mismatch")
+			ctx.check(t.out.contains("MISMATCH"), "check reports the mismatch")
+			ctx.check(t.out.contains("ask the user"), "check reminds to ask the user")
+		},
+		internal("session-tag-check-no-tag") { ctx =>
+			val t = io(ctx)
+			val doc = t.root.resolve("Task.md")
+			Files.writeString(doc, "# Task\n", UTF_8)
+			ctx.same(SessionTag.run(List("check", "Task.md", "abc-123"), t.env), 2, "the exit code of check without a hashtag")
+		},
+		internal("session-tag-set-insert") { ctx =>
+			val t = io(ctx)
+			val doc = t.root.resolve("Task.md")
+			Files.writeString(doc, "# Task\ncontent\n", UTF_8)
+			ctx.same(SessionTag.run(List("set", "Task.md", "new-id"), t.env), 0, "the exit code of set")
+			val lines = Files.readAllLines(doc, UTF_8).asScala.toVector
+			ctx.same(lines.head, "<!-- vibe-session: new-id -->", "set inserts the hashtag as the first line")
+			ctx.same(lines(1), "# Task", "the original first line is preserved")
+		},
+		internal("session-tag-set-replace") { ctx =>
+			val t = io(ctx)
+			val doc = t.root.resolve("Task.md")
+			Files.writeString(doc, "<!-- vibe-session: old-id -->\n# Task\n", UTF_8)
+			ctx.same(SessionTag.run(List("set", "Task.md", "new-id"), t.env), 0, "the exit code of set on replace")
+			val lines = Files.readAllLines(doc, UTF_8).asScala.toVector
+			ctx.same(lines.head, "<!-- vibe-session: new-id -->", "set replaces the existing hashtag")
+			ctx.same(lines.length, 2, "no extra line is added")
+		},
+		internal("session-tag-usage") { ctx =>
+			val t = io(ctx)
+			ctx.same(SessionTag.run(List("--help"), t.env), 0, "the exit code of --help")
+			ctx.check(t.out.contains("Usage: tools/session-tag"), "--help prints the usage")
+			ctx.same(SessionTag.run(Nil, t.env), 2, "the exit code of no arguments")
+			ctx.same(SessionTag.run(List("bad-command", "Task.md"), t.env), 2, "the exit code of an unknown command")
+			ctx.same(SessionTag.run(List("show", "no-such-file.md"), t.env), 2, "the exit code of a missing file")
 		}
 	)
 }

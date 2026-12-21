@@ -1,0 +1,5 @@
+#!/bin/sh
+# tools/session-tag - reads, checks, and writes the vibe session hashtag at the top of a task document.
+# The script is tools/src/SessionTag.scala (run "tools/session-tag --help" for its options);
+# this file only starts it with Scala CLI.
+exec "$(dirname "$0")/src/launch" SessionTag "$@"

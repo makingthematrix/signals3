@@ -40,6 +40,8 @@ or changing them. They need [Scala CLI](https://scala-cli.virtuslab.org).
   points into.
 - `tools/mk-smoke <Name>` and `tools/smoke <Name>` - create and run a temporary main object.
 - `tools/git-guard <git args...>` - a gate in front of the git commands which can discard work.
+- `tools/session-tag <show|check|set> <FILE.md> [ID]` - read, check, or write the vibe session
+  hashtag at the top of a task document (the session continuity rule below).
 - `tools/self-test [--fast]` - the tests of the build-loop helpers; run it after any change in `tools/`.
 
 ## Spec-graph CLI
@@ -112,6 +114,16 @@ These are behaviors of the test infrastructure which have cost real debugging ti
 - Avoid modifying the `build.sbt` file unless necessary.
 - Use `sbt` for all build tasks.
 - Some unit tests deal with concurrency and can be flaky. If a unit test that is not directly related to the feature you work on fails, rerun it (but only once).
+
+### Session continuity rule
+The document describing the current task (e.g., `Persistence.md`) must have the **vibe session
+hashtag** — the session ID used in `vibe --continue <hashtag>` — at the very top of the file,
+as an HTML comment: `<!-- vibe-session: <id> -->`. Use `tools/session-tag` to manage it:
+- `tools/session-tag check <FILE.md>` — compare the stored hashtag with the current session ID.
+  On mismatch (exit 1), notify the user immediately — do NOT proceed until the user consciously
+  decides whether the stored hashtag should be updated.
+- `tools/session-tag set <FILE.md>` — write the current session ID as the hashtag (only after
+  the user confirms an update).
 
 ## Contacts
 - Maintainer: [@makingthematrix](https://github.com/makingthematrix)

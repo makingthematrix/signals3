@@ -211,6 +211,24 @@ Every other command goes straight to git, and git's exit code comes back.
 - `--i-know`, as the first argument, runs the command anyway.
 - Exit code: 2 for a refusal, 1 for no arguments, otherwise git's.
 
+#### session-tag
+
+`tools/session-tag <command> <FILE.md> [SESSION_ID]`
+
+Reads, checks, and writes the vibe session hashtag at the top of a task document. The hashtag is
+the session ID used in `vibe --continue <hashtag>`; it sits in an HTML comment on the first line:
+`<!-- vibe-session: <id> -->`. Implements the session continuity rule from AGENTS.md as one command.
+
+- `show <FILE.md>` - print the stored hashtag. Exit 0 if present, 2 if none.
+- `check <FILE.md> [ID]` - compare the stored hashtag with the current (or given) session ID.
+  Exit 0 on match, 1 on mismatch (prints a reminder to ask the user), 2 when the file has no hashtag.
+- `set <FILE.md> [ID]` - write the current (or given) session ID as the hashtag, replacing an
+  existing one or inserting a new first line. Exit 0 on success.
+- Without `[ID]`, the current session is detected by finding the most recently modified `meta.json`
+  under `~/.vibe/logs/session/unified/` whose `origin_directory` matches the working directory.
+- No sbt is run.
+- Exit code: 0 for match/success, 1 for mismatch, 2 for no hashtag or usage error.
+
 #### self-test
 
 `tools/self-test [--fast] [case...]`
