@@ -404,7 +404,6 @@ class BaseActor[Msg : ClassTag, State : ClassTag](
 				.addOnPauses(data.onPause)
 				.addOnUnpauses(data.onUnpause)
 				.addOnCloses(data.onClose)
-				.withTags(data.tags)
 			val b2 = data.executionContext.fold(b1)(b1.withParallelDispatch)
 			val b3 = if (data.useSerialDispatch) b2.withSerialDispatch() else b2
 			val b4 = {
