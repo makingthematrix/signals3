@@ -12,7 +12,7 @@ import munit.FunSuite
 
 import scala.concurrent.Future
 import scala.concurrent.duration.*
-import scala.util.{Failure, Success}
+import scala.util.Success
 
 /**
  * Unit tests for cross-system actor communication: message routing through

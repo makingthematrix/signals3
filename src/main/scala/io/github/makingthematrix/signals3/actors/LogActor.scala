@@ -1,6 +1,5 @@
 package io.github.makingthematrix.signals3.actors
 
-import LogActor.*
 import ActorId.*
 import io.github.makingthematrix.signals3.Behaviors
 import io.github.makingthematrix.signals3.Behaviors.PF
@@ -9,13 +8,7 @@ import io.github.makingthematrix.signals3.Logger.*
 import scala.concurrent.ExecutionContext
 import scala.util.chaining.scalaUtilChainingOps
 
-/**
-	* The state of the LogActor is of type Boolean. Its only purpose is to hold a flag informing if debug
-	* and trace messages should be logged - both are dropped unless the flag is on, trace being the more
-	* verbose of the two. This functionality might expand in the future but for now this is enough.
-	*/
-final class LogActor private(override val id: ActorId, system: ActorSystem[?])(using ExecutionContext)
-	extends BaseActor[LogMsg, Boolean](id, _state = false, tags = Set(ActorTag.Log), parent = Some(LocalActorRef(system)), system = Some(system))
+type LogActor = BaseActor[LogActor.LogMsg, Unit]
 
 object LogActor {
 	enum LogMsg {
@@ -30,23 +23,42 @@ object LogActor {
 	import LogMsg.*
 	import io.github.makingthematrix.signals3.PBehId.pbeh
 
-	private val logPF: PF[LogMsg, Boolean] = {
-		case (Trace(id, msg, ts), a)            => if (a.state) trace(id.str, msg, ts); None
-		case (Debug(id, msg, ts), a)            => if (a.state) debug(id.str, msg, ts); None
+	private val logPF: PF[LogMsg, Unit] = {
+		case (Trace(id, msg, ts), _)             => trace(id.str, msg, ts); None
+		case (Debug(id, msg, ts), _)             => debug(id.str, msg, ts); None
+		case (Info(id, msg, ts), _)              => info(id.str, msg, ts); None
+		case (Warn(id, msg, ts), _)              => warn(id.str, msg, ts); None
+		case (Error(id, msg, None, ts), _)       => error(id.str, msg, ts); None
+		case (Error(id, msg, Some(err), ts), _)  => error(id.str, msg, err, ts); None
+		case (SetDebugLogging(flag), a) if !flag =>
+			a.unwindBehavior()
+			a.setBehavior("default-logger-no-debug".pbeh)
+			None
+		case _ => None
+	}
+
+	private val logPFNoDebug: PF[LogMsg, Unit] = {
 		case (Info(id, msg, ts), _)             => info(id.str, msg, ts); None
 		case (Warn(id, msg, ts), _)             => warn(id.str, msg, ts); None
 		case (Error(id, msg, None, ts), _)      => error(id.str, msg, ts); None
 		case (Error(id, msg, Some(err), ts), _) => error(id.str, msg, err, ts); None
-		case (SetDebugLogging(flag), a)         => a.state = flag; None
+		case (SetDebugLogging(flag), a) if flag =>
+			a.unwindBehavior()
+			a.setBehavior("default-logger".pbeh)
+			None
+		case _ => None
 	}
-	
-	Behaviors.registerPBeh("default-logger".pbeh -> logPF)
 
-	def apply(id: ActorId, system: ActorSystem[?])(using ExecutionContext): LogActor =
-		new LogActor(id, system).tap { actor =>
-			actor.setBehavior("default-logger".pbeh)
+	def apply(id: ActorId, system: ActorSystem[?])(using ExecutionContext): LogActor = {
+		if (!Behaviors.isRegistered("default-logger".pbeh)) {
+			Behaviors.registerPBeh[LogMsg, Unit]("default-logger".pbeh -> logPF)
+			Behaviors.registerPBeh[LogMsg, Unit]("default-logger-no-debug".pbeh -> logPFNoDebug)
+		}
+		new BaseActor[LogMsg, Unit](id, _state = (), tags = Set(ActorTag.Log), parent = Some(LocalActorRef(system)), system = Some(system)).tap { actor =>
+			actor.setBehavior("default-logger-no-debug".pbeh)
 			actor.initialize()
 		}
+	}
 
 	inline def apply(system: ActorSystem[?])(using ExecutionContext): LogActor =
 		apply(ActorId.prefix("logger-"), system)

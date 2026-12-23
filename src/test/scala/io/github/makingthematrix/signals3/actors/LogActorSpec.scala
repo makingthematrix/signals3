@@ -82,7 +82,7 @@ class LogActorSpec extends FunSuite {
 
 		// 3. one more, regular actor in the same system; when it receives a message, its behavior
 		// 4. sends a custom log message through the actor's log API
-		val actorId = "log-spec sender".act
+		val actorId = "log-spec-sender".act
 		val message = s"a custom log message of the $actorId"
 		val sender = newActor(sys, actorId, { case (msg, actor) =>
 			actor.logInfo(message)
