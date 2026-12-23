@@ -4,7 +4,7 @@ import io.github.makingthematrix.signals3.Behaviors.PF
 import io.github.makingthematrix.signals3.actors.Actor.unhandledMsg
 import io.github.makingthematrix.signals3.actors.ActorPath.Direct
 import io.github.makingthematrix.signals3.actors.SystemMsg.WrappedMsg
-import io.github.makingthematrix.signals3.{BehId, Behaviors, CanBeClosed, CanBeInitialized, CanBePaused, CloseableFuture, DispatchQueue, FailId, PBehId, SourceStream, Stream, TBehId}
+import io.github.makingthematrix.signals3.{BehId, Behaviors, CanBeClosed, CanBeInitialized, CanBePaused, CloseableFuture, DispatchQueue, FailId, Identifiable, PBehId, SourceStream, Stream, TBehId}
 
 import scala.Conversion.into
 import scala.annotation.static
@@ -43,11 +43,11 @@ import scala.util.{Failure, Success}
 	* @tparam Msg The declared regular-message protocol (see Message types above).
 	* @tparam State The type of the internal state
 	*/
-trait Actor[Msg, State] extends CanBeClosed with CanBePaused with CanBeInitialized {
+trait Actor[Msg, State] extends Identifiable[ActorId] with CanBeClosed with CanBePaused with CanBeInitialized {
 	/**
 		* The actor's unique identifier.
 		*/
-	val id: ActorId
+	override val id: ActorId
 
 	/** The input stream for handling incoming messages of type `Msg`.
 		*

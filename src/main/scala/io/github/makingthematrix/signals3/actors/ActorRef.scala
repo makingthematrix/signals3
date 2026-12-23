@@ -1,6 +1,6 @@
 package io.github.makingthematrix.signals3.actors
 
-import io.github.makingthematrix.signals3.CloseableFuture
+import io.github.makingthematrix.signals3.{CloseableFuture, Identifiable}
 import io.github.makingthematrix.signals3.actors.SystemMsg.RegisterAsChild
 
 import scala.Conversion.into
@@ -9,7 +9,7 @@ import scala.reflect.ClassTag
 /** Addresses one actor, locally or through a remote system. After discovery, use `Ref.as[Msg]`
   * once to obtain a reference for repeated typed sends.
   * @tparam Msg the declared protocol, normally a non-generic enum or hierarchy root; see [[Actor]]. */
-trait ActorRef[Msg] {
+trait ActorRef[Msg] extends Identifiable[ActorId] {
 	private[actors] def registrationIdentity: AnyRef = this
 
 	def ask(msg: SystemMsg): CloseableFuture[SystemMsg]

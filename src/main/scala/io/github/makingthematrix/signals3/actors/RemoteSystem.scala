@@ -1,12 +1,12 @@
 package io.github.makingthematrix.signals3.actors
 
-import io.github.makingthematrix.signals3.CloseableFuture
+import io.github.makingthematrix.signals3.{CloseableFuture, Identifiable}
 import io.github.makingthematrix.signals3.actors.ActorPath.Direct
 
 import scala.Conversion.into
 
-trait RemoteSystem[Msg] {
-	val id: ActorId
+trait RemoteSystem[Msg] extends Identifiable[ActorId] {
+	override val id: ActorId
 
 	def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg]
 	def tell(msg: SystemMsg, path: ActorPath): Unit
