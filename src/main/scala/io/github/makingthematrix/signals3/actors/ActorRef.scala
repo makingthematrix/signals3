@@ -38,7 +38,7 @@ private[actors] object AnyActorRef {
 	inline def apply[Msg](actor: Actor[Msg, ?])(using tag: ClassTag[Msg]): AnyActorRef = (LocalActorRef(actor), tag)
 	inline def apply[Msg](ref: ActorRef[Msg])(using tag: ClassTag[Msg]): AnyActorRef = (ref, tag)
 	inline def apply[Msg](reg: RegisterAsChild[Msg]): AnyActorRef = (reg.ref, reg.msgTag)
-
+	
 	extension (entry: AnyActorRef) {
 		inline def id: ActorId = entry.ref.id
 

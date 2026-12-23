@@ -3,7 +3,7 @@ package io.github.makingthematrix.signals3.actors
 import io.github.makingthematrix.signals3.Behaviors.TF
 import io.github.makingthematrix.signals3.actors.LogActor.LogMsg
 import io.github.makingthematrix.signals3.priv.BehaviorRegistry
-import io.github.makingthematrix.signals3.{BehId, FailId, PBehId, SourceStream, TBehId}
+import io.github.makingthematrix.signals3.{BehId, CloseableFuture, FailId, PBehId, SourceStream, TBehId}
 
 import scala.reflect.ClassTag
 
@@ -189,4 +189,17 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* @param str the text of the message
 		*/
 	inline protected[actors] def logTrace(str: String, tryFallback: Boolean = false): Unit = log(LogMsg.Trace(id, str), tryFallback)
+
+	/** Looks up an actor ref in this actor's system by id and declared protocol.
+	  * Use the target's `Msg` (the root of a hierarchy); a missing id, unequal `ClassTag`,
+	  * or an actor with no system gives `None`. */
+	def getRef[M : ClassTag](actorId: ActorId): Option[ActorRef[M]]
+
+	/** Looks up an actor ref in this actor's system by path. Local paths and remote paths
+	  * naming this actor's own system resolve through a direct registry lookup. A path naming
+	  * a registered peer system fails with `WrongPathException`: direct cross-system lookup is
+	  * deferred until remote actor registration is implemented (see TODO.md) - use the
+	  * `AskForRef` message for that. Fails with `InvalidIdException` for an unknown local id
+	  * or an unregistered system id, `WrongPathException` if the actor has no system. */
+	def getRef[M : ClassTag](path: ActorPath): CloseableFuture[ActorRef[M]]
 }

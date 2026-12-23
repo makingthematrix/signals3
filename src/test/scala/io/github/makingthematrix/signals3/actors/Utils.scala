@@ -224,6 +224,20 @@ object Utils {
 		fail(s"Actor '$id' was not registered within ${timeout.toSeconds} seconds")
 	}
 
+	/** Synchronous variant of `awaitRef`: polls the direct `getRef` lookup instead of the
+	  * `AskForRef` message round-trip. Registration is still asynchronous with respect to
+	  * actor creation, so a bounded retry loop is still needed. */
+	def awaitGetRef[Msg: ClassTag](sys: ActorSystem[Msg], id: ActorId)(using timeout: FiniteDuration = 5.seconds): ActorRef[Msg] = {
+		val start = System.currentTimeMillis()
+		while (System.currentTimeMillis() - start < timeout.toMillis) {
+			sys.getRef[Msg](id) match {
+				case Some(ref) => return ref
+				case None      => Thread.sleep(50)
+			}
+		}
+		fail(s"Actor '$id' was not registered within ${timeout.toSeconds} seconds")
+	}
+
 	def awaitInvalid[Msg](sys: ActorSystem[String], id: ActorId): Unit = {
 		val start = System.currentTimeMillis()
 		while (System.currentTimeMillis() - start < 5000) {

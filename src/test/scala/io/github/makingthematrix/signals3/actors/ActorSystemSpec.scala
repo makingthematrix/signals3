@@ -229,6 +229,167 @@ class ActorSystemSpec extends FunSuite {
 	}
 
 	// ============================================================================
+	// 4b. Direct getRef lookup (synchronous, no message round-trip)
+	// ============================================================================
+
+	test("getRef(actorId) returns Some for a registered actor, usable for ? and !") {
+		val sys = newSystem[String]("sys".act)
+		val received = SourceSignal(0)
+		val a = newActor(sys, "a".act, { case (msg, _) => received.mutate(_ + 1); Some(s"A: $msg") })
+		awaitGetRef(sys, "a".act)
+
+		sys.getRef[String]("a".act) match {
+			case Some(ref) =>
+				assert(ref.isLocal)
+				assertEquals(ref.path, ActorPath.Local("a".act))
+				assertEquals(ref.id, "a".act)
+				expectSuccessCF(ref ? "42", "A: 42")
+				ref ! "43"
+				assert(waitFor(received, 2), "bang through getRef ref was not delivered")
+			case None => fail("getRef returned None for a registered actor")
+		}
+		close(a, sys)
+	}
+
+	test("getRef(actorId) returns None for an unregistered id") {
+		val sys = newSystem[String]("sys".act)
+		assertEquals(sys.getRef[String]("nonexistent".act), None)
+		close(sys)
+	}
+
+	test("getRef(actorId) returns None after the actor is closed and deregistered") {
+		val sys = newSystem[String]("sys".act)
+		val a = newActor(sys, "a".act, { case (msg, _) => Some(s"A: $msg") })
+		awaitGetRef(sys, "a".act)
+		assert(sys.getRef[String]("a".act).nonEmpty)
+		close(a)
+		awaitInvalid(sys, "a".act)
+		assertEquals(sys.getRef[String]("a".act), None)
+		close(sys)
+	}
+
+	test("getRef(actorId) returns None when the requested protocol doesn't match the registered one") {
+		val sys = newSystem[String]("sys".act)
+		// Register an actor with a different protocol (Int) in a String system
+		val intActor = create[Int]("int-actor".act) { case (n, _) => Some(n + 1) }
+		awaitCF(sys ? Register(LocalActorRef(intActor)))
+
+		// Correct protocol returns Some
+		assert(sys.getRef[Int]("int-actor".act).nonEmpty)
+		// Wrong protocol returns None (ClassTag equality, not assignability)
+		assertEquals(sys.getRef[String]("int-actor".act), None)
+		assertEquals(sys.getRef[Any]("int-actor".act), None)
+		close(intActor, sys)
+	}
+
+	test("getRef(actorId) returns Some for the system's own id (self-registration)") {
+		val sys = newSystem[String]("sys".act)
+		sys.getRef[String](sys.id) match {
+			case Some(ref) =>
+				assert(ref.isLocal)
+				assertEquals(ref.id, sys.id)
+			case None => fail("getRef returned None for the system's own id")
+		}
+		close(sys)
+	}
+
+	test("getRef(actorId) called from inside a behavior obtains a sibling ref") {
+		val sys = newSystem[String]("sys".act)
+		val received = SourceSignal("")
+		val target = newActor(sys, "target".act, { case (msg, _) => received ! msg; Some(s"T: $msg") })
+		awaitGetRef(sys, "target".act)
+
+		val sender = newActor(sys, "sender".act, { case (msg, actor) =>
+			actor.getRef[String]("target".act) match {
+				case Some(ref) => ref ! msg; Some("sent")
+				case None      => Some("not-found")
+			}
+		})
+		expectSuccessCF(sender ? "hello", "sent")
+		assert(waitFor(received, "hello"), "message from behavior via getRef was not delivered")
+		close(sender, target, sys)
+	}
+
+	test("getRef(actorId) from inside a behavior returns None for an unknown sibling") {
+		val sys = newSystem[String]("sys".act)
+		val sender = newActor(sys, "sender".act, { case (_, actor) =>
+			if (actor.getRef[String]("ghost".act).isEmpty) Some("none") else Some("found")
+		})
+		expectSuccessCF(sender ? "go", "none")
+		close(sender, sys)
+	}
+
+	test("concurrent getRef(actorId) calls during registration are thread-safe") {
+		val sys = newSystem[String]("sys".act)
+		val numThreads = 8
+		val actorsPerThread = 5
+		val actors = TrieMap.empty[ActorId, Actor[String, Int] & Closeable]
+
+		val futures: Seq[Future[Unit]] = (0 until numThreads).map { t =>
+			Future {
+				(0 until actorsPerThread).foreach { i =>
+					val id = s"gr-$t-$i".act
+					val a = newActor(sys, id, { case (msg, _) => Some(s"$id: $msg") })
+					actors.put(id, a)
+				}
+				// concurrent reads while other threads are still registering
+				(0 until actorsPerThread).foreach { i =>
+					val id = s"gr-$t-$i".act
+					// spin until this thread's own actor is visible (it was created above)
+					val start = System.currentTimeMillis()
+					while (sys.getRef[String](id).isEmpty && System.currentTimeMillis() - start < 5000)
+						Thread.sleep(10)
+					assert(sys.getRef[String](id).nonEmpty, s"getRef never saw $id")
+				}
+			}
+		}
+		Await.result(Future.sequence(futures), 30.seconds)
+		close(actors.values.toArray *)
+		close(sys)
+	}
+
+	test("getRef(Local(id)) succeeds for a registered actor") {
+		val sys = newSystem[String]("sys".act)
+		val a = newActor(sys, "a".act, { case (msg, _) => Some(s"A: $msg") })
+		awaitGetRef(sys, "a".act)
+		expectSuccessCF(sys.getRef[String](ActorPath.Local("a".act)), awaitGetRef(sys, "a".act))
+		close(a, sys)
+	}
+
+	test("getRef(Local(missingId)) fails with InvalidIdException") {
+		val sys = newSystem[String]("sys".act)
+		expectFailureCF(sys.getRef[String](ActorPath.Local("missing".act)), InvalidIdException("missing".act))
+		close(sys)
+	}
+
+	test("getRef with a remote path naming the own system resolves locally") {
+		// the emptyOrSame guard must keep own-system remote paths on the local branch,
+		// like tell/ask routing does: the system registers itself in its own systems map,
+		// so without the guard such a path would be treated as a peer path and refused
+		val sys = newSystem[String]("sys".act)
+		val a = newActor(sys, "a".act, { case (msg, _) => Some(s"A: $msg") })
+		awaitGetRef(sys, "a".act)
+
+		// Remote path naming the own system id must resolve locally
+		val ref = resultCF(sys.getRef[String](ActorPath.Remote(sys.id, "a".act)))
+		assert(ref.isLocal, "remote path naming own system should resolve to a local ref")
+		assertEquals(ref.id, "a".act)
+		expectSuccessCF(ref ? "1", "A: 1")
+
+		// Remote path with empty system id must also resolve locally
+		val ref2 = resultCF(sys.getRef[String](ActorPath.Remote(ActorId.Empty, "a".act)))
+		assert(ref2.isLocal)
+		assertEquals(ref2.id, "a".act)
+
+		// Missing actor via own-system remote path fails with InvalidId, not WrongPath
+		expectFailureCF(
+			sys.getRef[String](ActorPath.Remote(sys.id, "missing".act)),
+			InvalidIdException("missing".act)
+		)
+		close(a, sys)
+	}
+
+	// ============================================================================
 	// 5. ActorClosed
 	// ============================================================================
 

@@ -28,10 +28,8 @@ class ConversionRemoteSystem[Msg, Rsp](system: RemoteSystem[Rsp])(using cMsg: Co
 	override val id: ActorId = system.id
 
 	override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = system.ask(msg, path)
-
-	def ask(msg: into[Msg], path: ActorPath): CloseableFuture[Msg] = system.ask(cMsg(msg), path).map(cRsp)
+	override def ask(msg: into[Msg], path: ActorPath): CloseableFuture[Msg] = system.ask(cMsg(msg), path).map(cRsp)
 
 	override def tell(msg: SystemMsg, path: ActorPath): Unit = system.tell(msg, path)
-
-	def tell(msg: into[Msg], path: ActorPath): Unit = system.tell(cMsg(msg), path)
+	override def tell(msg: into[Msg], path: ActorPath): Unit = system.tell(cMsg(msg), path)
 }

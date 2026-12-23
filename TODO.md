@@ -3,13 +3,13 @@
 ## Open
 
 ### To do
-- [ ] PersistenceActor as a special subclass of ActorImpl
-- [ ] When an actor receives a reference of PersistenceActor, it sends its state to the PersistenceActor at Close
+- [ ] Persistence singleton for persist/recover of actors
 - [ ] `HealthCheck` system message, sent from the parent to the child; if the child doesn't respond in time, the message is repeated, and then the child is closed
 - [ ] The `Restart` system message and logic
 - [ ] StatsActor, similar to LogActor, it receives statistics messages such as messages-per-second, messages-per-type-per-second, etc.
       Can be used together with logic that sends back system messages for spawning/closing/restarting.
 - [ ] The ability to register actors from another actor system
+  - [ ] Revisit the issue of getting refs directly through RemoteSystem, not through messages
 - [ ] Make constants configurable through environment variables
 - [ ] Write specs and Scaladoc
     - [ ] Carry the actor message-type guidance from D7 in `DifferentMessageTypes.md` into the actor specifications.

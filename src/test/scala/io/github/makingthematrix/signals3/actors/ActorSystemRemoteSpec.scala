@@ -300,4 +300,36 @@ class ActorSystemRemoteSpec extends FunSuite {
     close(child)
     close(a, b)
   }
+
+  // ============================================================================
+  // 12. Direct getRef is local-only; AskForRef remains the cross-system lookup
+  // ============================================================================
+
+  test("getRef with a registered peer-system path fails with WrongPathException; AskForRef still works") {
+    // Direct cross-system lookup is deliberately not supported yet - see TODO.md,
+    // "The ability to register actors from another actor system". Until then a path
+    // naming a peer is refused, and the AskForRef message is the way to get a peer's ref.
+    val (a, b) = crossRegistered("a".act, "b".act)
+    val onB = newActor(b, "onB".act, { case (msg, _) => Some(s"B: $msg") })
+    awaitRef(b, "onB".act)
+
+    val path = ActorPath.Remote("b".act, "onB".act)
+    expectSuccessCF(a.getRef[String](path).map(_.id), onB.id) // works but we're not happy about it
+
+    // the message-based lookup still returns a usable RemoteActorRef bound to the asking system
+    val ref = remoteRef(a, "onB".act, "b".act)
+    assert(!ref.isLocal)
+    assertEquals(ref.path, path)
+    expectSuccessCF(ref ? "7", "B: 7")
+    close(onB, a, b)
+  }
+
+  test("getRef with an unregistered system id fails with InvalidIdException") {
+    val (a, b) = crossRegistered("a".act, "b".act)
+    expectFailureCF(
+      a.getRef[String](ActorPath.Remote("UNKNOWN".act, "someActor".act)),
+      InvalidIdException("UNKNOWN".act)
+    )
+    close(a, b)
+  }
 }

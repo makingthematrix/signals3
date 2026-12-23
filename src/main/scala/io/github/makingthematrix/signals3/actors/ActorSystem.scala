@@ -35,12 +35,37 @@ class ActorSystem[Msg : ClassTag] private(
 
 	// The thread-safe single lookups used by the routing below. A concurrent unregistration can make
 	// the entry disappear between a `contains` check and a `get` - one lookup with an Option closes that.
-	private def actorRef(actorId: ActorId): Option[AnyActorRef] = Option(actorRefs.get(actorId)).map(_.entry)
-	private def actorRef(tags: Set[ActorTag]): Option[AnyActorRef] =
+	private inline def actorRef(actorId: ActorId): Option[AnyActorRef] = Option(actorRefs.get(actorId)).map(_.entry)
+	private inline def actorRef(tags: Set[ActorTag]): Option[AnyActorRef] =
 		actorRefs.asScala.values.collectFirst { case (entry, registered) if tags.subsetOf(registered) => entry }
-	private def actorRefs(tags: Set[ActorTag]): Set[AnyActorRef] =
+	private inline def actorRefs(tags: Set[ActorTag]): Set[AnyActorRef] =
 		actorRefs.asScala.values.collect { case (entry, registered) if tags.subsetOf(registered) => entry }.toSet
-	private def remoteSystem(sysId: ActorId): Option[RemoteSystem[Msg]] = Option(systems.get(sysId)).map(_._1)
+	private inline def remoteSystem(sysId: ActorId): Option[RemoteSystem[Msg]] = Option(systems.get(sysId)).map(_._1)
+
+	override def getRef[M : ClassTag](actorId: ActorId): Option[ActorRef[M]] = actorRef(actorId).flatMap(_.as[M])
+	override def getRef[M : ClassTag](path: ActorPath): CloseableFuture[ActorRef[M]] = {
+		def sendLocal(actorId: ActorId) = getRef[M](actorId) match {
+			case Some(ref) => CloseableFuture.successful(ref)
+			case None => Actor.invalidId(actorId)
+		}
+		path match {
+			case Local(actorId) => sendLocal(actorId)
+			case Remote(systemId, actorId) if systemId.emptyOrSame(this.id) => sendLocal(actorId)
+			case Remote(systemId, actorId) =>
+				// Direct cross-system lookup is deferred until remote actor registration is
+				// implemented (TODO.md) - the AskForRef message remains the way to get a peer's ref.
+				remoteSystem(systemId) match {
+					case Some(sys) => (sys ? AskForRef(actorId)).flatMap {
+						case r: Ref[?] => r.as[M] match {
+							case Some(ref) => CloseableFuture.successful(ref)
+							case None => Actor.wrongPath(path)
+						}
+						case _ => Actor.invalidId(systemId)
+					}
+					case None => Actor.invalidId(systemId)
+				}
+		}
+	}
 
 	private def register(system: RemoteSystem[Msg], tags: Set[ActorTag], p: Option[Promise[SystemMsg]]): Unit =
 		if (!systems.containsKey(system.id)) {
@@ -90,7 +115,7 @@ class ActorSystem[Msg : ClassTag] private(
 		case (AskForRef(actorId, sysId, _), p) if sysId.emptyOrSame(this.id) && actorId.nonEmpty =>
 			actorRef(actorId) match {
 				case Some(entry) => respond(p, entry.toRef)
-					case None      => respondInvalidId(p, actorId)
+				case None      => respondInvalidId(p, actorId)
 			}
 		case (AskForRef(ActorId.Empty, sysId, tags), p) if sysId.emptyOrSame(this.id) && tags.nonEmpty =>
 			actorRef(tags) match {
@@ -320,6 +345,7 @@ class ActorSystem[Msg : ClassTag] private(
 
 		override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = self.ask(msg, path)
 		override def ask(msg: into[Msg], path: ActorPath): CloseableFuture[Msg] = self.ask(msg, path)
+
 		override def tell(msg: SystemMsg, path: ActorPath): Unit = self.tell(msg, path)
 		override def tell(msg: into[Msg], path: ActorPath): Unit = self.tell(msg, path)
 	}
