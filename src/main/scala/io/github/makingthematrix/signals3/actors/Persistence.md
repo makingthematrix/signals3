@@ -132,29 +132,52 @@ Given an `actorId`, recovery proceeds as follows:
 
 upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dependency. The core project remains dependency-free. Having a popular JSON library in tests helps verify that the `Serializer`/`Persist` contracts are easy for users to implement.
 
+## Additional remarks
+* Keep Scaladoc comments short. There is a point in TODO.md about going through the code and documenting it later.
+* After implementing every big point on the roadmap, use the reviewer sub-agent, set to GLM 5.4 reasoning max.
+* As always, take your time. I'm interested in the quality of the result, not the speed of response.
+
 ---
 
 ## TODO: Implementation roadmap
 
-### Phase 0: Heartbeat strategy registry (new file `HeartBeats.scala` in `actors/`)
+### Phase 0: Heartbeat strategy registry (new file `HeartBeats.scala` in `actors/`) — DONE
 
-- [ ] **0.1** Define `object HeartBeats` following the `Behaviors` registry pattern: a `ConcurrentHashMap[String, HeartBeatStrategy]` with all writes under a `lock` (same as `Behaviors` — the registry is accessed from many threads at once during persist/recover). Methods: `register(id: String, strategy: HeartBeatStrategy): Boolean`, `get(id: String): Option[HeartBeatStrategy]`, `unregister(id: String): Boolean`, and `isRegistered(id: String): Boolean`.
-- [ ] **0.2** Implement the serialization strategy for `Linear` and `Reactive` heartbeats. Serialize them directly as strings (e.g., `"linear:100ms:5s"`) and bypass the registry. Keep the registry only for custom strategies. 
-- [ ] **0.3** Add a helper in `HeartBeats`: `def idOf(strategy: HeartBeatStrategy): String` that returns the registry id for a strategy — for `CustomLinear`/`CustomReactive` it looks up the id by value in the registry; for `Linear`/`Reactive` it returns a serialized form . If the strategy is a custom one not found in the registry, return empty string and log a warning.
-- [ ] **0.4** Add a helper in `HeartBeats`: `def strategyOf(id: String): Option[HeartBeatStrategy]` that reverses `idOf` — looks up the registry for custom ids, or parses the serialized form for `Linear`/`Reactive`.
-- [ ] **0.5** Create a test suite `HeartBeatStrategySpec` and write tests covering this functionality.
+- [x] **0.1** Define `object HeartBeats` following the `Behaviors` registry pattern: a `ConcurrentHashMap[String, HeartBeatStrategy]` with all writes under a `lock` (same as `Behaviors` — the registry is accessed from many threads at once during persist/recover). Methods: `register(id: String, strategy: HeartBeatStrategy): Boolean`, `get(id: String): Option[HeartBeatStrategy]`, `unregister(id: String): Boolean`, and `isRegistered(id: String): Boolean`.
+- [x] **0.2** Implement the serialization strategy for `Linear` and `Reactive` heartbeats. Serialize them directly as strings (e.g., `"linear:100ms:5s"`) and bypass the registry. Keep the registry only for custom strategies. 
+- [x] **0.3** Add a helper in `HeartBeats`: `def idOf(strategy: HeartBeatStrategy): String` that returns the registry id for a strategy — for `CustomLinear`/`CustomReactive` it looks up the id by value in the registry; for `Linear`/`Reactive` it returns a serialized form . If the strategy is a custom one not found in the registry, return empty string and log a warning.
+- [x] **0.4** Add a helper in `HeartBeats`: `def strategyOf(id: String): Option[HeartBeatStrategy]` that reverses `idOf` — looks up the registry for custom ids, or parses the serialized form for `Linear`/`Reactive`.
+- [x] **0.5** Create a test suite `HeartBeatStrategySpec` and write tests covering this functionality.
 
-### Phase 1: Core types (new file `Persistence.scala` in `actors/`)
+**Implementation notes (Phase 0):**
+- Test suite named `HeartBeatsSpec` (not `HeartBeatStrategySpec`) to avoid confusion with the existing `HeartBeatStrategy.scala` enum file.
+- Serialization format uses milliseconds as `Long` values: `"linear:<ms_millis>:<tm_millis>"` and `"reactive:<short_millis>:<long_millis>:<tm_millis>"`. Sub-millisecond precision is lost (documented in scaladoc).
+- **Review-driven change**: `register` now refuses ids starting with `"linear:"` or `"reactive:"` (returns `false` + logs a warning). The original spec documented the collision as a caveat; the reviewer flagged it as a silent data corruption risk (a custom strategy registered under a colliding id would be silently replaced by a parsed `Linear`/`Reactive` on recovery). The refusal makes the conflict loud. 24 tests pass, 0 warnings.
 
-- [ ] **1.1** Define the `Serializer[T]` trait with `serialize(t: T): String` and `deserialize(s: String): T`. Place it in the `io.github.makingthematrix.signals3.actors` package. By implementing it, the user will provide logic for serialization and deserialization 
+**What I did (Phase 0) :**
+- Added HeartBeat.register(strategy) with generated ids, a method to generate an id for a strategy, and changed idOf(strategy) so that now it uses it.
+- Decided that register(id, strategy) makes sense only for custom strategies.
+- Let the AI agent write more tests.
+
+### Phase 1: Core types (new file `Persistence.scala` in `actors/`) — DONE
+
+- [x] **1.1** Define the `Serializer[T]` trait with `serialize(t: T): String` and `deserialize(s: String): T`. Place it in the `io.github.makingthematrix.signals3.actors` package. By implementing it, the user will provide logic for serialization and deserialization 
   of the regular messages and the internal state of the actor.
-- [ ] **1.2** Define the `ActorData` case class exactly as specified in the "Core types" section above. All fields are `String`, `Set[String]`, or `List[String]` — no `Option`, no generics. Use empty string for absent `parent`/`system`/`heartbeatId`.
-  - [ ] **1.2.1** Additionally, `ActorData` should include a version field for future schema evolution. Add `version: Int` as the first field, defaulting to `1`. For now, the field is unused (add the `@unused` annotation and a comment).
-- [ ] **1.3** Define the `Persist` trait with `persist(data: ActorData): Try[Unit]` and `recover(actorId: String): Try[Option[ActorData]]`.
-- [ ] **1.4** Define the singleton `object Persistence` following the `object Logger` pattern (see `Logger.scala:86-103`): a `@volatile private var instance`, a `set(persist: Persist): Unit` method, and a `reset(): Unit` for tests. The initial instance should be a no-op / silent default so the library works without persistence configured.
-- [ ] **1.5** Add `Persistence.persist[Msg, State](actor: Actor[Msg, State])(using Serializer[Msg], Serializer[State]): Try[Unit]`. Later, this method needs to extract all data from the actor through creating an `ActorData` instance (see Phase 2 for the required `BaseActor` changes) and call `instance.persist(actorData)`. For now, leave unimplemented (`= ???`).
-- [ ] **1.6** Add `Persistence.recover[Msg, State](actorId: String)(using Serializer[Msg], Serializer[State], ExecutionContext): Try[Option[Actor[Msg, State]]]`. Later, implement the recovery process described in the "Recovery implementation" section below. Use `ActorBuilder` to reconstruct the actor. For now, leave unimplemented (`= ???`).
-  - [ ] **1.7** Create a test suite `PersistenceSpec`. Create a mock `Persist` instance and test registering/unregistering it in `Persistence`.
+- [x] **1.2** Define the `ActorData` case class exactly as specified in the "Core types" section above. All fields are `String`, `Set[String]`, or `List[String]` — no `Option`, no generics. Use empty string for absent `parent`/`system`/`heartbeatId`.
+  - [x] **1.2.1** Additionally, `ActorData` should include a version field for future schema evolution. Add `version: Int` as the first field, defaulting to `1`. For now, the field is unused (add the `@unused` annotation and a comment).
+- [x] **1.3** Define the `Persist` trait with `persist(data: ActorData): Try[Unit]` and `recover(actorId: String): Try[Option[ActorData]]`.
+- [x] **1.4** Define the singleton `object Persistence` following the `object Logger` pattern (see `Logger.scala:86-103`): a `@volatile private var instance`, a `set(persist: Persist): Unit` method, and a `reset(): Unit` for tests. The initial instance should be a no-op / silent default so the library works without persistence configured.
+- [x] **1.5** Add `Persistence.persist[Msg, State](actor: Actor[Msg, State])(using Serializer[Msg], Serializer[State]): Try[Unit]`. Later, this method needs to extract all data from the actor through creating an `ActorData` instance (see Phase 2 for the required `BaseActor` changes) and call `instance.persist(actorData)`. For now, leave unimplemented (`= ???`).
+- [x] **1.6** Add `Persistence.recover[Msg, State](actorId: String)(using Serializer[Msg], Serializer[State], ExecutionContext): Try[Option[Actor[Msg, State]]]`. Later, implement the recovery process described in the "Recovery implementation" section below. Use `ActorBuilder` to reconstruct the actor. For now, leave unimplemented (`= ???`).
+  - [x] **1.7** Create a test suite `PersistenceSpec`. Create a mock `Persist` instance and test registering/unregistering it in `Persistence`.
+
+**Implementation notes (Phase 1):**
+- `@static` annotation cannot be used on `noOpPersist` — `object Persistence` has no companion class (unlike `object Logger` which has `trait Logger`). Used a plain `private val` instead.
+- `persist` and `recover` are `???` placeholders as the TODO specifies — they throw `NotImplementedError` if called. This is intentional for the incremental implementation; they will be replaced in Phase 2 and Phase 4.
+- **Review-driven change**: removed `Persistence.reset()` from `afterEach` in `PersistenceSpec`. The AGENTS.md Testing Notes prohibit registry-wide resets in `afterEach` (can wipe another parallel suite's state mid-flight). Tests now set up singleton state explicitly within each test body.
+- 8 tests pass, 0 warnings.
+**What I did (Phase 0) :**
+- Made ActorData final case class.
 
 ### Phase 2: Expose internal state for persistence
 
