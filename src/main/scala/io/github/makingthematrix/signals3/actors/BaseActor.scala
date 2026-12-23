@@ -531,15 +531,12 @@ class BaseActor[Msg : ClassTag, State : ClassTag](
 
 	/** Looks up an actor ref in this actor's system by id and declared protocol.
 	  * Returns `None` if the actor has no system, the id is unknown, or the protocol doesn't match. */
-	override def getRef[M : ClassTag](actorId: ActorId): Option[ActorRef[M]] =
-		system.flatMap(_.getRef[M](actorId))
+	override def getRef[M : ClassTag](actorId: ActorId): Option[ActorRef[M]] = system.flatMap(_.getRef[M](actorId))
 
-	/** Looks up an actor ref in this actor's system by path; see [[MutableActor.getRef]].
-	  * Fails with `WrongPathException` if the actor has no system or the path names a peer
-	  * system (direct cross-system lookup is not supported yet - use `AskForRef` for that). */
-	override def getRef[M : ClassTag](path: ActorPath): CloseableFuture[ActorRef[M]] =
-		system match {
-			case Some(sys) => sys.getRef[M](path)
-			case None      => Actor.wrongPath[ActorRef[M]](path)
-		}
+	override def getRef[M: ClassTag](tags: Set[ActorTag]): Option[ActorRef[M]] = system.flatMap(_.getRef[M](tags))
+
+	override def getRefs[M: ClassTag](tags: Set[ActorTag]): Set[ActorRef[M]] = system match {
+		case Some(sys) => sys.getRefs(tags)
+		case None => Set.empty
+	}
 }

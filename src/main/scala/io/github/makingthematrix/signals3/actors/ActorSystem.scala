@@ -40,32 +40,14 @@ class ActorSystem[Msg : ClassTag] private(
 		actorRefs.asScala.values.collectFirst { case (entry, registered) if tags.subsetOf(registered) => entry }
 	private inline def actorRefs(tags: Set[ActorTag]): Set[AnyActorRef] =
 		actorRefs.asScala.values.collect { case (entry, registered) if tags.subsetOf(registered) => entry }.toSet
-	private inline def remoteSystem(sysId: ActorId): Option[RemoteSystem[Msg]] = Option(systems.get(sysId)).map(_._1)
+	private inline def remoteSystem(sysId: ActorId): Option[RemoteSystem[Msg]] = {
+		val tuple = systems.get(sysId)
+		if (tuple == null) None else Some(tuple._1)
+	}
 
 	override def getRef[M : ClassTag](actorId: ActorId): Option[ActorRef[M]] = actorRef(actorId).flatMap(_.as[M])
-	override def getRef[M : ClassTag](path: ActorPath): CloseableFuture[ActorRef[M]] = {
-		def sendLocal(actorId: ActorId) = getRef[M](actorId) match {
-			case Some(ref) => CloseableFuture.successful(ref)
-			case None => Actor.invalidId(actorId)
-		}
-		path match {
-			case Local(actorId) => sendLocal(actorId)
-			case Remote(systemId, actorId) if systemId.emptyOrSame(this.id) => sendLocal(actorId)
-			case Remote(systemId, actorId) =>
-				// Direct cross-system lookup is deferred until remote actor registration is
-				// implemented (TODO.md) - the AskForRef message remains the way to get a peer's ref.
-				remoteSystem(systemId) match {
-					case Some(sys) => (sys ? AskForRef(actorId)).flatMap {
-						case r: Ref[?] => r.as[M] match {
-							case Some(ref) => CloseableFuture.successful(ref)
-							case None => Actor.wrongPath(path)
-						}
-						case _ => Actor.invalidId(systemId)
-					}
-					case None => Actor.invalidId(systemId)
-				}
-		}
-	}
+	override def getRef[M : ClassTag](tags: Set[ActorTag]): Option[ActorRef[M]] = actorRef(tags).flatMap(_.as[M])
+	override def getRefs[M : ClassTag](tags: Set[ActorTag]): Set[ActorRef[M]] = actorRefs(tags).flatMap(_.as[M])
 
 	private def register(system: RemoteSystem[Msg], tags: Set[ActorTag], p: Option[Promise[SystemMsg]]): Unit =
 		if (!systems.containsKey(system.id)) {

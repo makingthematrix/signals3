@@ -348,47 +348,6 @@ class ActorSystemSpec extends FunSuite {
 		close(sys)
 	}
 
-	test("getRef(Local(id)) succeeds for a registered actor") {
-		val sys = newSystem[String]("sys".act)
-		val a = newActor(sys, "a".act, { case (msg, _) => Some(s"A: $msg") })
-		awaitGetRef(sys, "a".act)
-		expectSuccessCF(sys.getRef[String](ActorPath.Local("a".act)), awaitGetRef(sys, "a".act))
-		close(a, sys)
-	}
-
-	test("getRef(Local(missingId)) fails with InvalidIdException") {
-		val sys = newSystem[String]("sys".act)
-		expectFailureCF(sys.getRef[String](ActorPath.Local("missing".act)), InvalidIdException("missing".act))
-		close(sys)
-	}
-
-	test("getRef with a remote path naming the own system resolves locally") {
-		// the emptyOrSame guard must keep own-system remote paths on the local branch,
-		// like tell/ask routing does: the system registers itself in its own systems map,
-		// so without the guard such a path would be treated as a peer path and refused
-		val sys = newSystem[String]("sys".act)
-		val a = newActor(sys, "a".act, { case (msg, _) => Some(s"A: $msg") })
-		awaitGetRef(sys, "a".act)
-
-		// Remote path naming the own system id must resolve locally
-		val ref = resultCF(sys.getRef[String](ActorPath.Remote(sys.id, "a".act)))
-		assert(ref.isLocal, "remote path naming own system should resolve to a local ref")
-		assertEquals(ref.id, "a".act)
-		expectSuccessCF(ref ? "1", "A: 1")
-
-		// Remote path with empty system id must also resolve locally
-		val ref2 = resultCF(sys.getRef[String](ActorPath.Remote(ActorId.Empty, "a".act)))
-		assert(ref2.isLocal)
-		assertEquals(ref2.id, "a".act)
-
-		// Missing actor via own-system remote path fails with InvalidId, not WrongPath
-		expectFailureCF(
-			sys.getRef[String](ActorPath.Remote(sys.id, "missing".act)),
-			InvalidIdException("missing".act)
-		)
-		close(a, sys)
-	}
-
 	// ============================================================================
 	// 5. ActorClosed
 	// ============================================================================
