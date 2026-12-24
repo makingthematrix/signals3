@@ -1,7 +1,8 @@
 package io.github.makingthematrix.signals3.actors
 
-import io.github.makingthematrix.signals3.{IdGenerator, Logger}
-import io.github.makingthematrix.signals3.actors.HeartBeatStrategy.*
+import io.github.makingthematrix.signals3.Logger
+import HeartBeatStrategy.*
+import HeartBeatId.*
 
 import java.util.concurrent.ConcurrentHashMap
 import scala.concurrent.duration.{FiniteDuration, MILLISECONDS}
@@ -15,7 +16,7 @@ object HeartBeats {
 	// The registry of custom heartbeat strategies, keyed by id. A ConcurrentHashMap with all
 	// writes under `lock`, like the Behaviors registries: the reads are lock-free, and the
 	// check-and-insert of `register` is one atomic step under `lock`.
-	private val strategies = new ConcurrentHashMap[String, HeartBeatStrategy]()
+	private val strategies = new ConcurrentHashMap[HeartBeatId, HeartBeatStrategy]()
 	private val lock = new AnyRef
 
 	// The serialized-form prefixes. A string starting with one of these is parsed as a simple
@@ -35,7 +36,7 @@ object HeartBeats {
 		* @return `true` if registered; `false` if the id is already taken (the existing entry
 		*         is kept) or collides with a serialized-form prefix (a warning is logged)
 		*/
-	def register(id: String, strategy: CustomLinear | CustomReactive): Boolean = lock.synchronized {
+	def register(id: HeartBeatId, strategy: CustomLinear | CustomReactive): Boolean = lock.synchronized {
 		if (id.startsWith(LinearPrefix) || id.startsWith(ReactivePrefix)) {
 			Logger.warn("HeartBeats.register",
 				s"Id '$id' collides with a serialized-form prefix; registration refused")
@@ -48,7 +49,7 @@ object HeartBeats {
 		}
 	}
 
-	def register(strategy: HeartBeatStrategy): String = lock.synchronized {
+	def register(strategy: HeartBeatStrategy): HeartBeatId = lock.synchronized {
 		val id = idOf(strategy)
 		if (id.nonEmpty) id else {
 			val id2 = generateId(strategy)
@@ -60,19 +61,19 @@ object HeartBeats {
 	/**
 		* Returns the strategy registered under the given id, if any.
 		*/
-	def get(id: String): Option[HeartBeatStrategy] = Option(strategies.get(id))
+	def get(id: HeartBeatId): Option[HeartBeatStrategy] = Option(strategies.get(id))
 
 	/**
 		* Removes the strategy registered under the given id.
 		*
 		* @return `true` if a strategy was removed; `false` if nothing was registered under this id
-		*/ def unregister(id: String): Boolean = lock.synchronized { strategies.remove(id) != null
+		*/ def unregister(id: HeartBeatId): Boolean = lock.synchronized { strategies.remove(id) != null
 	}
 
 	/**
 		* Returns whether a strategy is registered under the given id.
 		*/
-	def isRegistered(id: String): Boolean = strategies.containsKey(id)
+	def isRegistered(id: HeartBeatId): Boolean = strategies.containsKey(id)
 
 	private def serializeDuration(d: FiniteDuration): String = d.toMillis.toString
 
@@ -89,20 +90,20 @@ object HeartBeats {
 		* @param strategy the strategy to identify
 		* @return the serialized form or registry id; empty string if a custom strategy is not found in the registry
 		*/
-	def idOf(strategy: HeartBeatStrategy): String = strategy match {
+	def idOf(strategy: HeartBeatStrategy): HeartBeatId = strategy match {
 		case _: Linear => generateId(strategy)
 		case _: Reactive => generateId(strategy)
 		case custom @ (CustomLinear(_, _) | CustomReactive(_, _)) =>
 			lock.synchronized {
-				strategies.asScala.find { case (_, v) => v == custom }.map(_._1).getOrElse("")
+				strategies.asScala.find { case (_, v) => v == custom }.map(_._1).getOrElse(HeartBeatId.Empty)
 			}
 	}
 
-	private def generateId(strategy: HeartBeatStrategy): String = strategy match {
-		case Linear(ms, tm)                => s"$LinearPrefix${serializeDuration(ms)}:${serializeDuration(tm)}"
-		case Reactive(shortMs, longMs, tm) => s"$ReactivePrefix${serializeDuration(shortMs)}:${serializeDuration(longMs)}:${serializeDuration(tm)}"
-		case _: CustomLinear               => IdGenerator.generate("custom-linear-")
-		case _: CustomReactive             => IdGenerator.generate("custom-reactive-")
+	private def generateId(strategy: HeartBeatStrategy): HeartBeatId = strategy match {
+		case Linear(ms, tm)                => s"$LinearPrefix${serializeDuration(ms)}:${serializeDuration(tm)}".hb
+		case Reactive(shortMs, longMs, tm) => s"$ReactivePrefix${serializeDuration(shortMs)}:${serializeDuration(longMs)}:${serializeDuration(tm)}".hb
+		case _: CustomLinear               => HeartBeatId("custom-linear-")
+		case _: CustomReactive             => HeartBeatId("custom-reactive-")
 	}
 
 	/**
@@ -115,9 +116,9 @@ object HeartBeats {
 		* @param id the persistence id (serialized form or registry id); empty string gives `None`
 		* @return the resolved strategy, or `None` if the id cannot be resolved
 		*/
-	def strategyOf(id: String): Option[HeartBeatStrategy] =
-		if (id.startsWith(LinearPrefix)) parseLinear(id)
-		else if (id.startsWith(ReactivePrefix)) parseReactive(id)
+	def strategyOf(id: HeartBeatId): Option[HeartBeatStrategy] =
+		if (id.startsWith(LinearPrefix)) parseLinear(id.str)
+		else if (id.startsWith(ReactivePrefix)) parseReactive(id.str)
 		else get(id)
 
 	// Parses "linear:<ms_millis>:<tm_millis>" back into a Linear strategy.

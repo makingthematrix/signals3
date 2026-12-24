@@ -158,6 +158,8 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 **What I did (Phase 0) :**
 - Added HeartBeat.register(strategy) with generated ids, a method to generate an id for a strategy, and changed idOf(strategy) so that now it uses it.
 - Decided that register(id, strategy) makes sense only for custom strategies.
+- Decided to create `opaque type HeartBeatId`
+- Switched from `HeartBeatStrategy` to ids in `ActorBuilder`
 - Let the AI agent write more tests.
 
 ### Phase 1: Core types (new file `Persistence.scala` in `actors/`) — DONE
