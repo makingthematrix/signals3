@@ -37,7 +37,7 @@ case class ActorData(
   onUnpause: Set[String],
   onClose: Set[String],
   onBeat: Set[String],         // TBehId values as strings
-  heartbeatId: String,         // registry id for HeartBeatStrategy
+  heartbeatId: HeartBeatId,   // registry id for HeartBeatStrategy
   children: Set[String],       // ActorId values as strings
   parent: String,              // ActorId as string; empty = no parent
   system: String,              // ActorId as string; empty = no system
@@ -92,16 +92,18 @@ Persistence fires in two ways:
 
 `HeartBeatStrategy` has four cases. `Linear` and `Reactive` hold only `FiniteDuration` values and can be serialized directly. `CustomLinear` and `CustomReactive` hold **functions** (`() => FiniteDuration` and `Boolean => FiniteDuration`) which cannot be serialized.
 
-A registry similar to `Behaviors` maps ids to strategy instances:
+A registry similar to `Behaviors` maps ids to strategy instances. It lives in the `HeartBeatStrategy` companion object, keyed by `HeartBeatId`:
 
 ```scala
-object HeartBeats {
-  def register(id: String, strategy: HeartBeatStrategy): Boolean
-  def get(id: String): Option[HeartBeatStrategy]
+object HeartBeatStrategy {
+  def register(id: HeartBeatId, strategy: CustomLinear | CustomReactive): Boolean
+  def register(strategy: HeartBeatStrategy): HeartBeatId  // generates an id
+  def get(id: HeartBeatId): Option[HeartBeatStrategy]
+  def strategyOf(id: HeartBeatId): Option[HeartBeatStrategy]  // resolves id → strategy
 }
 ```
 
-The user registers custom strategies under an id. `ActorData` persists the id. On recovery, the id is looked up in the registry. `Linear` and `Reactive` strategies may also go through the registry for uniformity, or be serialized directly as durations.
+The user registers custom strategies under an id. `ActorData` persists the id. On recovery, the id is looked up in the registry. `Linear` and `Reactive` strategies bypass the registry — they are serialized directly as durations.
 
 ## Serialization of Msg and State
 
@@ -117,7 +119,7 @@ Given an `actorId`, recovery proceeds as follows:
 2. Deserialize `state` via `Serializer[State]`.
 3. Rebuild the behavior stack from `behaviorStack` ids — each `PBehId` must still be registered in `Behaviors`.
 4. Re-attach lifecycle behaviors from `onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat` id sets.
-5. Look up `heartbeatId` in `HeartBeats` registry.
+5. Look up `heartbeatId` in the `HeartBeatStrategy` registry (or parse the serialized form for `Linear`/`Reactive`).
 6. Reconstruct the `msgs` queue from `messages` (without reply promises).
 7. Children are **not** automatically recovered — they must be recovered separately by their own ids.
 
@@ -142,18 +144,19 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 
 ## TODO: Implementation roadmap
 
-### Phase 0: Heartbeat strategy registry (new file `HeartBeats.scala` in `actors/`) — DONE
+### Phase 0: Heartbeat strategy registry (in `HeartBeatStrategy.scala` companion object) — DONE
 
-- [x] **0.1** Define `object HeartBeats` following the `Behaviors` registry pattern: a `ConcurrentHashMap[String, HeartBeatStrategy]` with all writes under a `lock` (same as `Behaviors` — the registry is accessed from many threads at once during persist/recover). Methods: `register(id: String, strategy: HeartBeatStrategy): Boolean`, `get(id: String): Option[HeartBeatStrategy]`, `unregister(id: String): Boolean`, and `isRegistered(id: String): Boolean`.
+- [x] **0.1** Define the registry in the `HeartBeatStrategy` companion object following the `Behaviors` registry pattern: a `ConcurrentHashMap[HeartBeatId, HeartBeatStrategy]` with all writes under a `lock` (same as `Behaviors` — the registry is accessed from many threads at once during persist/recover). Methods: `register(id: HeartBeatId, strategy: CustomLinear | CustomReactive): Boolean`, `get(id: HeartBeatId): Option[HeartBeatStrategy]`, `unregister(id: HeartBeatId): Boolean`, and `isRegistered(id: HeartBeatId): Boolean`.
 - [x] **0.2** Implement the serialization strategy for `Linear` and `Reactive` heartbeats. Serialize them directly as strings (e.g., `"linear:100ms:5s"`) and bypass the registry. Keep the registry only for custom strategies. 
-- [x] **0.3** Add a helper in `HeartBeats`: `def idOf(strategy: HeartBeatStrategy): String` that returns the registry id for a strategy — for `CustomLinear`/`CustomReactive` it looks up the id by value in the registry; for `Linear`/`Reactive` it returns a serialized form . If the strategy is a custom one not found in the registry, return empty string and log a warning.
-- [x] **0.4** Add a helper in `HeartBeats`: `def strategyOf(id: String): Option[HeartBeatStrategy]` that reverses `idOf` — looks up the registry for custom ids, or parses the serialized form for `Linear`/`Reactive`.
+- [x] **0.3** Add a helper in `HeartBeatStrategy`: `def idOf(strategy: HeartBeatStrategy): HeartBeatId` that returns the registry id for a strategy — for `CustomLinear`/`CustomReactive` it looks up the id by value in the registry; for `Linear`/`Reactive` it returns a serialized form . If the strategy is a custom one not found in the registry, return empty string and log a warning.
+- [x] **0.4** Add a helper in `HeartBeatStrategy`: `def strategyOf(id: HeartBeatId): Option[HeartBeatStrategy]` that reverses `idOf` — looks up the registry for custom ids, or parses the serialized form for `Linear`/`Reactive`.
 - [x] **0.5** Create a test suite `HeartBeatStrategySpec` and write tests covering this functionality.
 
 **Implementation notes (Phase 0):**
-- Test suite named `HeartBeatsSpec` (not `HeartBeatStrategySpec`) to avoid confusion with the existing `HeartBeatStrategy.scala` enum file.
+- Originally implemented as a separate `object HeartBeats` in `HeartBeats.scala` with `String` ids and test suite `HeartBeatsSpec`. Later merged into the `HeartBeatStrategy` companion object, switched to `HeartBeatId` opaque type, and renamed the test to `HeartBeatStrategySpec`.
 - Serialization format uses milliseconds as `Long` values: `"linear:<ms_millis>:<tm_millis>"` and `"reactive:<short_millis>:<long_millis>:<tm_millis>"`. Sub-millisecond precision is lost (documented in scaladoc).
 - **Review-driven change**: `register` now refuses ids starting with `"linear:"` or `"reactive:"` (returns `false` + logs a warning). The original spec documented the collision as a caveat; the reviewer flagged it as a silent data corruption risk (a custom strategy registered under a colliding id would be silently replaced by a parsed `Linear`/`Reactive` on recovery). The refusal makes the conflict loud. 24 tests pass, 0 warnings.
+- **Review-driven fix**: `generateId` for custom strategies must use `HeartBeatId.prefix(...)` (which calls `IdGenerator.generate`), not `HeartBeatId("custom-linear-")` (which wraps a constant string). The constant caused all custom strategies to share one id and silently overwrite each other in the registry.
 
 **What I did (Phase 0) :**
 - Added HeartBeat.register(strategy) with generated ids, a method to generate an id for a strategy, and changed idOf(strategy) so that now it uses it.
@@ -209,9 +212,9 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - [ ] **4.1** In `Persistence.recover`, after fetching `ActorData` from `Persist.recover`, deserialize the `state` field using `Serializer[State]`. Wrap in `Try` — a deserialization failure returns `Failure`.
 - [ ] **4.2** Rebuild the behavior stack: for each id string in `behaviorStack` (in reverse order — the stack was persisted top-first, so reverse to push bottom-first onto the new stack), convert to `PBehId` and verify with `Behaviors.isRegistered(id)`. If any id is missing, log a warning and skip it. Push valid ids onto a new `mutable.Stack[PBehId]`.
 - [ ] **4.3** Re-attach lifecycle behaviors: for each id set (`onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat`), convert strings back to the appropriate id type (`BehId`/`TBehId`) and call the corresponding `actor.onInit(id)`, `actor.onPause(id)`, etc. Skip ids no longer registered in `Behaviors` (log a warning for each).
-- [ ] **4.4** Resolve the heartbeat: call `HeartBeats.strategyOf(heartbeatId)`. If empty string or not found, fall back to `Actor.defBeat` and log a warning. (Empty string means either "no heartbeat persisted" or "custom strategy not registered" — both cases fall back to the default, so the ambiguity is harmless.)
+- [ ] **4.4** ~~Resolve the heartbeat~~ — handled automatically by `ActorBuilder.buildActor`, which resolves `heartbeatId` via `HeartBeatStrategy.strategyOf` and falls back to `Actor.defBeat` with a warning if unresolvable. No separate step needed.
 - [ ] **4.5** Reconstruct the message queue: deserialize each string in `messages` via `Serializer[Msg]`. Add a `private[actors] def enqueueRecovered(msgs: List[Msg]): Unit` method to `BaseActor` that adds `(msg, None)` entries directly to the `msgs` queue (bypassing `msgStream`). This must happen **after** the actor is built but **before** `initialize()` is called, so messages are waiting when the actor starts.
-- [ ] **4.6** Reconstruct the actor using `ActorBuilder[Msg, State](deserializedState)` with `.withId(ActorId(data.id))`, `.withHeartbeat(resolvedHeartbeat)`, and the behavior/lifecycle ids from steps 4.2–4.3. For tags: `ActorTag` is an open trait (users define their own), so only the well-known tags can be mapped back from strings — add a `private[actors] def tagFromName(name: String): Option[ActorTag]` helper in `ActorTag`'s companion that maps `"log"`→`Log`, `"stats"`→`Stats`, `"system"`→`System`, `"child"`→`Child`, and returns `None` for unknown names (log a warning for each unknown tag and skip it). Build with `initialize = false`, then enqueue messages (step 4.5), then call `initialize()`.
+- [ ] **4.6** Reconstruct the actor using `ActorBuilder[Msg, State](deserializedState)` with `.withId(ActorId(data.id))`, `.withHeartbeatId(data.heartbeatId)`, and the behavior/lifecycle ids from steps 4.2–4.3. For tags: `ActorTag` is an open trait (users define their own), so only the well-known tags can be mapped back from strings — add a `private[actors] def tagFromName(name: String): Option[ActorTag]` helper in `ActorTag`'s companion that maps `"log"`→`Log`, `"stats"`→`Stats`, `"system"`→`System`, `"child"`→`Child`, and returns `None` for unknown names (log a warning for each unknown tag and skip it). Build with `initialize = false`, then enqueue messages (step 4.5), then call `initialize()`.
 - [ ] **4.7** Handle `parent` and `system` fields: these are `ActorId` strings. Log them at debug level. The recovered actor cannot automatically re-link to parent/system instances yet - this functionality will be implemented in v2 (not documented yet).
 - [ ] **4.8** Handle `children` field: log the child ids at debug level. Do NOT attempt to recover children automatically (per spec). Document that each child must be recovered separately by its own id. This functionality will be implemented in v2 (not documented yet).
 - [ ] **4.9** Create tests in `PersistenceSpec` that cover `Persistence.recover`. Take notice that `parent`, `system`, and `children` cannot be recovered yet.
@@ -233,15 +236,15 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - [ ] **6.8** Test recovery with missing behavior ids: persist an actor, unregister a behavior from `Behaviors`, then recover — verify the behavior is skipped and a warning is logged.
 - [ ] **6.9** Test recovery with corrupted data: make `Persist.recover` return malformed `ActorData` (e.g., invalid state string) — verify `Failure` is returned.
 - [ ] **6.10** Test recovery when no data exists: `Persist.recover` returns `Success(None)` — verify `Persistence.recover` returns `Success(None)`.
-- [ ] **6.11** Test heartbeat persistence: persist an actor with `Linear` heartbeat, recover, verify the heartbeat is restored. Repeat with a `CustomLinear` strategy registered in `HeartBeats`.
+- [ ] **6.11** Test heartbeat persistence: persist an actor with `Linear` heartbeat, recover, verify the heartbeat is restored. Repeat with a `CustomLinear` strategy registered in `HeartBeatStrategy`.
 - [ ] **6.12** Test that pending ask promises are dropped: enqueue an ask (with a promise), persist, recover — verify the recovered actor's message queue has the message but no promise attached.
 - [ ] **6.13** Test that `sysMsgs` are NOT persisted: send system messages, persist, verify `ActorData` has no trace of them.
-- [ ] **6.14** Test `HeartBeats` registry: register, get, unregister, duplicate id rejection.
+- [ ] **6.14** Test `HeartBeatStrategy` registry: register, get, unregister, duplicate id rejection.
 - [ ] **6.15** Test `Persistence` singleton: `set`, `reset`, default no-op behavior when unset.
 
 ### Phase 7: Documentation updates
 
-- [ ] **7.1** Add Scaladoc to all new public types (`Serializer`, `Persist`, `ActorData`, `Persistence`, `HeartBeats`) following the existing style in the codebase.
+- [ ] **7.1** Add Scaladoc to all new public types (`Serializer`, `Persist`, `ActorData`, `Persistence`, `HeartBeatStrategy`, `HeartBeatId`) following the existing style in the codebase.
 - [ ] **7.2** Update this `Persistence.md` file: mark completed TODO items, add implementation notes for any deviations from the original spec, and record any vulnerabilities or bugs found during implementation.
 - [ ] **7.3** If `ActorData` or the recovery process changes during implementation, run `tools/doc-refs` to verify all `File.scala:NNN` references in markdown files are still accurate.
 
