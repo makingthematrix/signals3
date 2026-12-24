@@ -164,6 +164,19 @@ class HeartBeatStrategySpec extends FunSuite {
 		cleanup(id1)
 	}
 
+	test("register(strategy) assigns distinct ids to distinct custom strategies") {
+		// Regression test: generateId must produce a unique id per strategy, not a constant.
+		// A constant id would silently overwrite the previous entry in the registry.
+		val s1 = CustomLinear(() => 100.millis)
+		val s2 = CustomLinear(() => 200.millis) // different function reference → different strategy
+		val id1 = HeartBeatStrategy.register(s1)
+		val id2 = HeartBeatStrategy.register(s2)
+		assert(id1 != id2, s"distinct strategies must get distinct ids, both got '$id1'")
+		assertEquals(HeartBeatStrategy.get(id1), Some(s1), "first strategy must still be retrievable")
+		assertEquals(HeartBeatStrategy.get(id2), Some(s2), "second strategy must be retrievable")
+		cleanup(id1, id2)
+	}
+
 	test("register(strategy) returns the serialized form for Linear without touching the registry") {
 		val strategy = Linear(100.millis, 5.seconds)
 		val id = HeartBeatStrategy.register(strategy)

@@ -28,6 +28,12 @@ import scala.reflect.ClassTag
   * at build time, so their ids are not visible on the builder - register them in `Behaviors`
   * yourself and use `addOnBeats` if you need them.
   *
+  * The heartbeat is also configured ''by id'': the builder holds a [[HeartBeatId]], not a
+  * [[HeartBeatStrategy]]. `withHeartbeat(strategy)` registers the strategy in [[HeartBeatStrategy]]
+  * (custom strategies go into the registry under a generated id; `Linear`/`Reactive` serialize
+  * directly) and keeps only the returned id. The strategy is resolved from the id at build time —
+  * this is what makes the builder serializable through [[ActorData]] for persistence.
+  *
   * The sugar naming encodes the type of the registered function. The `F`/`Fs` variants
   * (`addOnInitF`/`Fs`, `addOnPauseF`/`Fs`, `addOnUnpauseF`/`Fs`, `addOnCloseF`/`Fs`) register
   * [[Behaviors.Beh]]-like functions of the type `() => Any`, which run on the lifecycle event alone.
@@ -47,7 +53,7 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 	                                                           val id: ActorId,
 	                                                           val state: State,
 	                                                           val pbehId: PBehId = PBehId.Empty,
-	                                                           val heartbeat: HeartBeatStrategy = defBeat,
+	                                                           val heartbeatId: HeartBeatId = defBeat.toId,
 	                                                           val onInitIds: Set[BehId | TBehId] = Set.empty,
 	                                                           val useSerialDispatch: Boolean = false,
 	                                                           val executionContext: Option[ExecutionContext] = None,
@@ -66,7 +72,7 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
   private def copy(id: ActorId = id,
                    state: State = state,
                    pbehId: PBehId = pbehId,
-                   heartbeat: HeartBeatStrategy = heartbeat,
+                   heartbeatId: HeartBeatId = heartbeatId,
                    onInitIds: Set[BehId | TBehId] = onInitIds,
                    useSerialDispatch: Boolean = useSerialDispatch,
                    executionContext: Option[ExecutionContext] = executionContext,
@@ -79,7 +85,7 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
                    onCloseIds: Set[BehId] = onCloseIds,
                    beatFuncs: List[TF[Msg, State]] = beatFuncs
                   ): ActorBuilder[Msg, State] =
-    new ActorBuilder(id, state, pbehId, heartbeat, onInitIds, useSerialDispatch, executionContext,
+    new ActorBuilder(id, state, pbehId, heartbeatId, onInitIds, useSerialDispatch, executionContext,
       tags, onBeatIds, parent, system, onPauseIds, onUnpauseIds, onCloseIds, beatFuncs)
 
   /**
@@ -137,12 +143,33 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
     copy(pbehId = Behaviors.registerPF(pf))
 	
   /**
-   * Sets the heartbeat strategy.
+   * Sets the heartbeat strategy. The strategy is registered in [[HeartBeatStrategy]] (custom
+   * strategies are added to the registry under a generated id; `Linear`/`Reactive` are
+   * serialized directly) and only its [[HeartBeatId]] is kept on the builder — the strategy
+   * itself is resolved from the id at build time, so the builder can be persisted and restored
+   * through [[ActorData]] without holding a strategy reference.
+   *
+   * Note: a custom strategy registered here stays in the global [[HeartBeatStrategy]] registry
+   * — it is never unregistered automatically, so it remains resolvable for the actor's lifetime
+   * and across persistence recovery. The id is readable through `heartbeatId` if manual
+   * cleanup is ever needed. This follows the same precedent as behavior ids in [[Behaviors]].
    *
    * @param newHeartbeat The heartbeat strategy to use
-   * @return A new builder with the updated heartbeat strategy
+   * @return A new builder with the updated heartbeat id
    */
-  inline def withHeartbeat(newHeartbeat: HeartBeatStrategy): ActorBuilder[Msg, State] = copy(heartbeat = newHeartbeat)
+  inline def withHeartbeat(newHeartbeat: HeartBeatStrategy): ActorBuilder[Msg, State] =
+    copy(heartbeatId = HeartBeatStrategy.register(newHeartbeat))
+
+  /**
+   * Sets the heartbeat by id directly, without registering a strategy. Use this when recovering
+   * an actor from [[ActorData]] — the id comes from the persisted snapshot and is resolved to
+   * a strategy at build time. An unresolvable id falls back to [[Actor.defBeat]] with a warning.
+   *
+   * @param newHeartbeatId The heartbeat id to use
+   * @return A new builder with the updated heartbeat id
+   */
+  inline def withHeartbeatId(newHeartbeatId: HeartBeatId): ActorBuilder[Msg, State] =
+    copy(heartbeatId = newHeartbeatId)
 
   inline def withHeartbeatIf(p: => Boolean, newHeartbeat: => HeartBeatStrategy): ActorBuilder[Msg, State] =
     if (p) withHeartbeat(newHeartbeat) else this
@@ -499,7 +526,14 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
   }
 
   private def buildActor(state: State, initialize: Boolean)(using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
-    val actor = new BaseActor[Msg, State](id, state, heartbeat, tags, parent, system)
+    // The builder holds only the heartbeat id; the strategy is resolved here, at build time.
+    // An id that resolves to nothing (empty, unregistered custom, malformed serialized form)
+    // falls back to the default beat with a warning.
+    val resolvedHeartbeat = HeartBeatStrategy.strategyOf(heartbeatId).getOrElse {
+      Logger.warn(id.str, s"Heartbeat id '$heartbeatId' could not be resolved; using the default beat")
+      defBeat
+    }
+    val actor = new BaseActor[Msg, State](id, state, resolvedHeartbeat, tags, parent, system)
     // The builder's ids are unordered sets, so the behaviors configured here have no guaranteed
     // relative run order - the actor also doesn't attach them in any particular order.
 	  val (validInits, invalidInits) = onInitIds.partition(Behaviors.isRegistered)

@@ -39,7 +39,7 @@ trait Serializer[T] {
 	* @param onUnpause ids of the `onUnpause` lifecycle behaviors
 	* @param onClose ids of the `onClose` lifecycle behaviors
 	* @param onBeat ids of the `onBeat` lifecycle behaviors
-	* @param heartbeatId the persistence id of the heartbeat strategy (see [[HeartBeats]]);
+	* @param heartbeatId the persistence id of the heartbeat strategy (see [[HeartBeatStrategy]]);
 	*                    empty if none
 	* @param children ids of the child actors; empty if none. Children are not persisted
 	*                 recursively — each child persists itself.

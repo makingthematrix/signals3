@@ -53,7 +53,7 @@ object HeartBeatStrategy {
 		*/
 	def register(id: HeartBeatId, strategy: CustomLinear | CustomReactive): Boolean = lock.synchronized {
 		if (id.startsWith(LinearPrefix) || id.startsWith(ReactivePrefix)) {
-			Logger.warn("HeartBeats.register",
+			Logger.warn("HeartBeatStrategy.register",
 				s"Id '$id' collides with a serialized-form prefix; registration refused")
 			false
 		}
@@ -117,8 +117,8 @@ object HeartBeatStrategy {
 	private def generateId(strategy: HeartBeatStrategy): HeartBeatId = strategy match {
 		case Linear(ms, tm)                => s"$LinearPrefix${serializeDuration(ms)}:${serializeDuration(tm)}".hb
 		case Reactive(shortMs, longMs, tm) => s"$ReactivePrefix${serializeDuration(shortMs)}:${serializeDuration(longMs)}:${serializeDuration(tm)}".hb
-		case _: CustomLinear               => HeartBeatId("custom-linear-")
-		case _: CustomReactive             => HeartBeatId("custom-reactive-")
+		case _: CustomLinear               => HeartBeatId.prefix("custom-linear-")
+		case _: CustomReactive             => HeartBeatId.prefix("custom-reactive-")
 	}
 
 	/**

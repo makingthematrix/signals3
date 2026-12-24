@@ -134,7 +134,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 
 ## Additional remarks
 * Keep Scaladoc comments short. There is a point in TODO.md about going through the code and documenting it later.
-* After implementing every big point on the roadmap, use the reviewer sub-agent, set to GLM 5.4 reasoning max.
+* After implementing every big point on the roadmap, use the reviewer sub-agent, set to GLM 5.4 reasoning max. If possible, re-use a ready reviewer instead of spawning a new one.
 * As always, take your time. I'm interested in the quality of the result, not the speed of response.
 * Before starting every phase on the TODO list, /compact the session.
 
