@@ -27,13 +27,14 @@ import scala.jdk.CollectionConverters.*
 	* @tparam Msg   The declared regular-message protocol; see Message types in [[Actor]].
 	* @tparam State The type representing the internal state of the actor.
 	*/
-class BaseActor[Msg : ClassTag, State : ClassTag](
+class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
 	override val id: ActorId,
   protected var _state: State,
   protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
   override val tags: Set[ActorTag] = Set.empty,
   override val parent: Option[ActorRef[?]] = None,
-  override val system: Option[ActorSystem[?]] = None
+  override val system: Option[ActorSystem[?]] = None,
+  override val persistOnClose: Boolean = false
 )(using ec: ExecutionContext)
 	extends MutableActor[Msg, State] with Closeable with Pausable with Initializable {
 	import AnyActorRef.*
@@ -502,12 +503,23 @@ class BaseActor[Msg : ClassTag, State : ClassTag](
 		*/
 	override def closeAndCheck(): Boolean = Try(Await.ready(shutdown(), heartbeat.timeout + 5.seconds)).isSuccess
 
+	// Persists a snapshot of this actor via the configured backend. Called from `shutdown()`
+	// when `persistOnClose` is set — after `runOnClose` succeeds but before the message queues
+	// are drained and the lifecycle registries wiped, so the snapshot captures the pre-shutdown
+	// state. A failure is logged and does not prevent the shutdown.
+	private def persistSnapshot(): Unit = 
+		Persistence.persist(this) match {
+			case Success(_) => logDebug(s"Actor $id persisted on close")
+			case Failure(t) => logError(s"Failed to persist actor $id on close: ${t.getMessage}", t, tryFallback = true)
+		}
+	
 	protected def shutdown(): Future[SystemMsg] = {
 		if (closed.getAndSet(true)) Future.failed(CloseFailedException(id))
 		else if (!runOnClose(this)) {
 			closed.set(false)
 			Future.failed(CloseFailedException(id))
 		} else {
+			if (persistOnClose) persistSnapshot()
 			children.values.asScala.foreach(child => child.ref ! SystemMsg.Close)
 			in.close()
 			out.close()
@@ -552,13 +564,12 @@ class BaseActor[Msg : ClassTag, State : ClassTag](
 	// A serializable snapshot of this actor's state, for persistence.
 	// All mutable state is copied first, then serialized — a serializer throwing
 	// is caught by the Try and returned as a Failure.
-	override def toActorData(using Serializer[Msg], Serializer[State]): Try[ActorData] = Try {
-		val serState = summon[Serializer[State]]
-		val serMsg = summon[Serializer[Msg]]
-
+	override def toActorData: Try[ActorData] = Try {
+		val ss = summon[Serializer[State]]
+		val sm = summon[Serializer[Msg]]
 		ActorData(
 			id = id,
-			state = serState.serialize(_state),
+			state = ss.serialize(_state),
 			behaviorStack = behaviorStackIds, // Persisted top-first; deserialization must reverse the list to push bottom-first and recreate the stack in the original order.
 			onInit = onInitIds,
 			onInitFailed = onInitFailIds,
@@ -575,7 +586,7 @@ class BaseActor[Msg : ClassTag, State : ClassTag](
 			parent = parent.map(_.id).getOrElse("".act),
 			system = system.map(_.id).getOrElse("".act),
 			tags = tags.map(_.name),
-			messages = pendingMessages.map(serMsg.serialize)
+			messages = pendingMessages.map(sm.serialize)
 		)
 	}
 }

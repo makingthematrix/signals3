@@ -1,7 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
 import munit.FunSuite
-import scala.util.{Success, Try}
+import scala.util.{Failure, Success, Try}
 import scala.concurrent.ExecutionContext
 import HeartBeatId.*
 import ActorId.*
@@ -27,12 +27,13 @@ class PersistenceSpec extends FunSuite {
 	// --- Test fixtures ---
 
 	/** A minimal in-memory Persist backend for tests. */
-	private class InMemoryPersist extends Persist {
+	private class InMemoryPersist(fail: Boolean = false) extends Persist {
 		private var stored: Map[ActorId, ActorData] = Map.empty
-		override def persist(data: ActorData): Try[Unit] = {
+		override def persist(data: ActorData): Try[Unit] = if (!fail) {
 			stored = stored + (data.id -> data)
 			Success(())
-		}
+		} else Failure(new IllegalStateException("Failure"))
+
 		override def recover(actorId: ActorId): Try[Option[ActorData]] = Success(stored.get(actorId))
 	}
 
@@ -123,12 +124,8 @@ class PersistenceSpec extends FunSuite {
 	// --- Serializer ---
 
 	test("Serializer round-trip with a simple implementation") {
-		given Serializer[Int] with {
-			def serialize(t: Int): String = t.toString
-			def deserialize(s: String): Int = s.toInt
-		}
 		val ser = summon[Serializer[Int]]
-		assertEquals(ser.deserialize(ser.serialize(42)), 42)
+		assertEquals(ser.deserialize(ser.serialize(42)), Some(42))
 		assertEquals(ser.serialize(42), "42")
 	}
 
@@ -139,14 +136,6 @@ class PersistenceSpec extends FunSuite {
 		Persistence.set(backend)
 
 		given ExecutionContext = ExecutionContext.global
-		given Serializer[String] with {
-			def serialize(t: String): String = t
-			def deserialize(s: String): String = s
-		}
-		given Serializer[Int] with {
-			def serialize(t: Int): String = t.toString
-			def deserialize(s: String): Int = s.toInt
-		}
 
 		val behaviorId = Behaviors.registerPF[String, Int] { case (msg, actor) =>
 			actor.state = actor.state + msg.length
@@ -183,14 +172,6 @@ class PersistenceSpec extends FunSuite {
 		Persistence.set(backend)
 
 		given ExecutionContext = ExecutionContext.global
-		given Serializer[String] with {
-			def serialize(t: String): String = t
-			def deserialize(s: String): String = s
-		}
-		given Serializer[Int] with {
-			def serialize(t: Int): String = t.toString
-			def deserialize(s: String): Int = s.toInt
-		}
 
 		val behaviorId = Behaviors.registerPF[String, Int] { case (msg, _) => Some(msg) }
 
@@ -215,22 +196,14 @@ class PersistenceSpec extends FunSuite {
 		Persistence.reset()
 	}
 
-	test("persist(actor) returns Failure when serializer throws") {
-		val backend = InMemoryPersist()
+	test("persist(actor) returns Failure when serialization fails") {
+		val backend = InMemoryPersist(fail = true)
 		Persistence.set(backend)
 
 		given ExecutionContext = ExecutionContext.global
-		given Serializer[String] with {
-			def serialize(t: String): String = t
-			def deserialize(s: String): String = s
-		}
-		given Serializer[Int] with {
-			def serialize(t: Int): String = throw RuntimeException("boom")
-			def deserialize(s: String): Int = s.toInt
-		}
 
 		val actor = ActorBuilder[String, Int](0)
-			.withId(ActorId("persist-fail-test"))
+			.withId("persist-fail-test".act)
 			.build(initialize = false)
 
 		val result = Persistence.persist(actor)
@@ -244,14 +217,6 @@ class PersistenceSpec extends FunSuite {
 		Persistence.set(backend)
 
 		given ExecutionContext = ExecutionContext.global
-		given Serializer[String] with {
-			def serialize(t: String): String = t
-			def deserialize(s: String): String = s
-		}
-		given Serializer[Int] with {
-			def serialize(t: Int): String = t.toString
-			def deserialize(s: String): Int = s.toInt
-		}
 
 		// Register behaviors with unique ids for this test
 		val behId = Behaviors.registerPF[String, Int] { case (msg, _) => Some(s"echo:$msg") }
@@ -326,6 +291,124 @@ class PersistenceSpec extends FunSuite {
 		actor.close()
 		parent.close()
 		sys.close()
+		Persistence.reset()
+	}
+
+	// --- Phase 3: On-close persistence trigger ---
+
+	test("on-close trigger persists actor data when persistOnClose is true") {
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val actor = ActorBuilder[String, Int](42)
+			.withId(ActorId("persist-on-close-test"))
+			.withPersistOnClose()
+			.build(initialize = false)
+
+		assert(actor.persistOnClose, "persistOnClose flag should be true")
+
+		actor.close()
+
+		val recovered = backend.recover("persist-on-close-test".act)
+		assert(recovered.isSuccess, s"recover failed: $recovered")
+		val data = recovered.get.getOrElse(fail("no data persisted on close"))
+		assertEquals(data.id, "persist-on-close-test".act)
+		assertEquals(data.state, "42")
+
+		Persistence.reset()
+	}
+
+	test("on-close trigger does not persist when persistOnClose is false (default)") {
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val actor = ActorBuilder[String, Int](42)
+			.withId(ActorId("no-persist-on-close-test"))
+			.build(initialize = false)
+
+		assert(!actor.persistOnClose, "persistOnClose flag should be false by default")
+
+		actor.close()
+
+		val recovered = backend.recover("no-persist-on-close-test".act)
+		assertEquals(recovered, Success(None))
+
+		Persistence.reset()
+	}
+
+	test("on-close persist failure does not prevent shutdown") {
+		Persistence.set(InMemoryPersist(fail = true))
+
+		given ExecutionContext = ExecutionContext.global
+
+		val actor = ActorBuilder[String, Int](42)
+			.withId(ActorId("persist-fail-on-close-test"))
+			.withPersistOnClose()
+			.build(initialize = false)
+
+		actor.close()
+
+		assert(actor.isClosed, "actor should be closed even when persist fails")
+
+		Persistence.reset()
+	}
+
+	test("on-close trigger with no-op backend succeeds silently") {
+		Persistence.reset() // ensure no-op backend
+
+		given ExecutionContext = ExecutionContext.global
+
+		val actor = ActorBuilder[String, Int](42)
+			.withId(ActorId("persist-noop-backend-test"))
+			.withPersistOnClose()
+			.build(initialize = false)
+
+		actor.close()
+		assert(actor.isClosed, "actor should close cleanly with no-op backend")
+	}
+
+	test("on-close snapshot captures id-based lifecycle ids and pending messages (ordering)") {
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		// Id-based registration (addOnClose(behId) -> registry.addId) survives runOnClose;
+		// one-shot registration (onClose { ... } -> registry.addOneShot) would be removed.
+		val closeId = Behaviors.registerF(() => (), "spec-onclose-ordering-")
+		val pauseId = Behaviors.registerF(() => (), "spec-onpause-ordering-")
+
+		val actor = ActorBuilder[String, Int](42)
+			.withId(ActorId("persist-ordering-test"))
+			.withPersistOnClose()
+			.addOnClose(closeId)
+			.addOnPause(pauseId)
+			.build(initialize = false)
+
+		// Queue messages — they stay pending because the actor is not initialized
+		actor ! "hello"
+		actor ! "world"
+		Thread.sleep(100) // allow the stream to deliver to the queue
+
+		actor.close()
+
+		val data = backend.recover("persist-ordering-test".act).get.getOrElse(
+			fail("no data persisted on close")
+		)
+
+		// Id-based onClose behavior fired during runOnClose but stays in the registry
+		// (only one-shots are removed), so it must appear in the snapshot.
+		assert(data.onClose.contains(closeId),
+			s"onClose should contain $closeId, got ${data.onClose}")
+		assertEquals(data.onPause, Set[BehId | TBehId](pauseId))
+
+		// Messages must be captured before failMsgEntries() drains the queue.
+		assertEquals(data.messages.toSet, Set("hello", "world"))
+
 		Persistence.reset()
 	}
 }

@@ -9,18 +9,59 @@ import scala.util.{Success, Try}
 /**
 	* Converts a value of type `T` to a string and back, for persistence.
 	*
-	* The user provides implementations for their message (`Msg`) and state (`State`) types.
-	* The library uses these to turn actor data into the [[ActorData]] form and back.
+	* Default instances are provided for common types (`Unit`, `Int`, `Double`, `Float`,
+	* `Boolean`, `String`). For other types, the user provides an implementation or uses
+	* [[Serializer.noSerializer]] when persistence is not needed for that type.
 	* Implementations should be deterministic: serializing the same value twice must produce
-	* the same string, and `deserialize(serialize(t))` must equal `t`.
+	* the same string, and `deserialize(serialize(t))` must equal `Some(t)`.
 	*
 	* @tparam T the type to serialize
 	*/
 trait Serializer[T] {
 	/** Serializes a value to its string form. */
 	def serialize(t: T): String
-	/** Deserializes a string back to a value. Throws if the string is malformed. */
-	def deserialize(s: String): T
+	/** Deserializes a string back to a value. `None` if the string is malformed. */
+	def deserialize(s: String): Option[T]
+}
+
+/** Default [[Serializer]] instances for common types and the [[noSerializer]] escape hatch. */
+object Serializer {
+	/** A non-functioning serializer: `serialize` returns `""`, `deserialize` returns `None`.
+	  * Use when a type does not need to be persisted. */
+	def noSerializer[T]: Serializer[T] = new Serializer[T] {
+		override def serialize(t: T): String = ""
+		override def deserialize(s: String): Option[T] = None
+	}
+	
+	given Serializer[Unit] = new Serializer[Unit] {
+		override def serialize(t: Unit): String = ""
+		override def deserialize(s: String): Option[Unit] = Some(())
+	}
+
+	given Serializer[Int] = new Serializer[Int] {
+		override def serialize(t: Int): String = t.toString
+		override def deserialize(s: String): Option[Int] = s.toIntOption
+	}
+
+	given Serializer[Double] = new Serializer[Double] {
+		override def serialize(t: Double): String = t.toString
+		override def deserialize(s: String): Option[Double] = s.toDoubleOption
+	}
+
+	given Serializer[Float] = new Serializer[Float]{
+		override def serialize(t: Float): String = t.toString
+		override def deserialize(s: String): Option[Float] = s.toFloatOption
+	}
+
+	given Serializer[Boolean] = new Serializer[Boolean] {
+		override def serialize(t: Boolean): String = t.toString
+		override def deserialize(s: String): Option[Boolean] = s.toBooleanOption
+	}
+
+	given Serializer[String] = new Serializer[String] {
+		override def serialize(t: String): String = t
+		override def deserialize(s: String): Option[String] = Some(s)
+	}
 }
 
 /**
@@ -126,13 +167,12 @@ object Persistence {
 		* Extracts the actor's data via `toActorData`, then stores it. A failure in
 		* either step is returned as a `Failure`.
 		*/
-	def persist[Msg, State](actor: Actor[Msg, State])(using Serializer[Msg], Serializer[State]): Try[Unit] =
-		actor.toActorData.flatMap(instance.persist)
+	def persist[Msg, State](actor: Actor[Msg, State]): Try[Unit] = actor.toActorData.flatMap(instance.persist)
 
 	/**
 		* Recovers an actor from its persisted snapshot using the current [[Persist]] backend.
 		*
 		* Implemented in Phase 4 — requires the full recovery process.
 		*/
-	def recover[Msg, State](actorId: ActorId)(using Serializer[Msg], Serializer[State], ExecutionContext): Try[Option[Actor[Msg, State]]] = ???
+	def recover[Msg : Serializer, State : Serializer](actorId: ActorId)(using ExecutionContext): Try[Option[Actor[Msg, State]]] = ???
 }

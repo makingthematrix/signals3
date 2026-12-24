@@ -38,7 +38,24 @@ class ConversionActorSpec extends FunSuite {
   }
   import Proto.*
 
-  // A marker type: the conversion appends '#', so the behavior can detect how many times it ran.
+	given Serializer[Proto] = new Serializer[Proto]{
+		override def serialize(t: Proto): String = t match {
+			case Num(n) => s"num:$n"
+			case Text(s) => s"text:$s"
+		}
+
+		override def deserialize(s: String): Option[Proto] = {
+			val arr = s.split(':')
+			arr(0) match {
+				case "num" => arr(1).toIntOption.map(Num(_))
+				case "text" => Option(Text(arr(1)))
+				case _ => None
+			}
+		}
+	}
+
+	
+	// A marker type: the conversion appends '#', so the behavior can detect how many times it ran.
   final case class Tag(s: String)
   // A type whose conversion always fails.
   final case class Poison()
@@ -47,7 +64,15 @@ class ConversionActorSpec extends FunSuite {
   // MsgA -> MsgB doubles, MsgB -> MsgA halves, so a double application of either
   // conversion changes the result of the round trip.
   final case class MsgA(x: Int)
+	given Serializer[MsgA] = new Serializer[MsgA]{
+		override def serialize(t: MsgA): String = t.x.toString
+		override def deserialize(s: String): Option[MsgA] = s.toIntOption.map(MsgA(_))
+	}
   final case class MsgB(y: Int)
+	given Serializer[MsgB] = new Serializer[MsgB] {
+		override def serialize(t: MsgB): String = t.y.toString
+		override def deserialize(s: String): Option[MsgB] = s.toIntOption.map(MsgB(_))
+	}
 
   given Conversion[Int, Proto]    = n => Num(n)
   given Conversion[String, Proto] = s => Text(s)
@@ -75,12 +100,12 @@ class ConversionActorSpec extends FunSuite {
 		Behaviors.reset()
 	}
 
-  private def newActor[Msg: ClassTag](sys: ActorSystem[Msg], id: ActorId, behaviors: (PBehId, PF[Msg, Int])*): Actor[Msg, Int] & Closeable = {
+  private def newActor[Msg: {ClassTag, Serializer}](sys: ActorSystem[Msg], id: ActorId, behaviors: (PBehId, PF[Msg, Int])*): Actor[Msg, Int] & Closeable = {
     behaviors.foreach(pbeh => assert(Behaviors.registerPBeh(pbeh)))
 	  ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviors.map(_._1).last).build()
   }
 
-	private def newActorWithBehavior[Msg : ClassTag](sys: ActorSystem[Msg], id: ActorId, behaviorId: PBehId): Actor[Msg, Int] & Closeable = {
+	private def newActorWithBehavior[Msg : {ClassTag, Serializer}](sys: ActorSystem[Msg], id: ActorId, behaviorId: PBehId): Actor[Msg, Int] & Closeable = {
 		ActorBuilder[Msg, Int](0).withId(id).withSystem(sys).setBehavior(behaviorId).build()
 	}
 
@@ -145,7 +170,7 @@ class ConversionActorSpec extends FunSuite {
       case (p, _)         => got.mutate(_ :+ p); None
     }
     val receiver = createWithBehaviors("bid".pbeh -> bid)
-    val sender = create { case _ =>
+    val sender = create[Proto] { case _ =>
       receiver ! 42
       (receiver ? 7).pipeTo(asked)
       receiver.tell("hello")

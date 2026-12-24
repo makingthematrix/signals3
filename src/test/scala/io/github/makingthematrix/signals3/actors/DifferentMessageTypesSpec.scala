@@ -20,13 +20,48 @@ class DifferentMessageTypesSpec extends FunSuite {
 		case SendTo(id: ActorId)
 		case FindPeer(id: ActorId)
 		case Found, Missing
+
+		override def toString: String = this match {
+			case SendTo(id) => s"sendto:$id"
+			case FindPeer(id) => s"findpeer:$id"
+			case Found => "found"
+			case Missing => "missing"
+		}
 	}
+
+	import ParentMsg.*
+
+	private given Serializer[ParentMsg] = new Serializer[ParentMsg]{
+		override def serialize(t: ParentMsg): String = t.toString
+
+		override def deserialize(s: String): Option[ParentMsg] = {
+			val arr = s.split(':')
+			arr(0) match {
+				case "sendto" => Some(SendTo(arr(1).act))
+				case "findpeer" => Some(FindPeer(arr(1).act))
+				case "found" => Some(Found)
+				case "missing" => Some(Missing)
+				case _ => None
+			}
+		}
+	}
+
 	private sealed trait ChildMsg
 	private case class Note(text: String) extends ChildMsg
+
+	private given Serializer[ChildMsg] = new Serializer[ChildMsg] {
+		override def serialize(t: ChildMsg): String = t.asInstanceOf[Note].text
+		override def deserialize(s: String): Option[ChildMsg] = Some(Note(s))
+	}
 
 	private def refReply(msg: SystemMsg): Ref[?] = msg match {
 		case r: Ref[?] => r
 		case other => fail(s"Expected Ref, got $other")
+	}
+
+	given Serializer[CharSequence] = new Serializer[CharSequence] {
+		override def serialize(t: CharSequence): String = t.toString
+		override def deserialize(s: String): Option[CharSequence] = Some(s.asInstanceOf[CharSequence])
 	}
 
 	test("an erased registry entry preserves the reference and its declared tag in a Ref reply") {
@@ -145,6 +180,7 @@ class DifferentMessageTypesSpec extends FunSuite {
 	}
 
 	test("local routing rejects unequal declared tags even when the actor accepts Any") {
+		given Serializer[Any] = Serializer.noSerializer[Any]
 		val sys = Utils.newSystem[String]("dmt-routing".act)
 		val deliveries = Signal(0)
 		val actor = Utils.create[Any]("dmt-any".act) { case (msg, _) => deliveries.mutate(_ + 1); Some(msg) }

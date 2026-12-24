@@ -16,7 +16,7 @@ import scala.util.{Failure, Success}
   * have different protocols. Use `inform` or `inquire` for a destination with another protocol.
   * @tparam Msg the protocol of the system's ordinary typed routes, not of every registered actor;
   *             see Message types in [[Actor]]. */
-class ActorSystem[Msg : ClassTag] private(
+class ActorSystem[Msg : {ClassTag, Serializer}] private(
   override val id: ActorId,
   override protected val heartbeat: HeartBeatStrategy,
   override val tags: Set[ActorTag]
@@ -334,14 +334,14 @@ class ActorSystem[Msg : ClassTag] private(
 }
 
 object ActorSystem {
-	def apply[Msg : ClassTag](id: ActorId, heartbeat: HeartBeatStrategy, tags: Set[ActorTag])(using ExecutionContext): ActorSystem[Msg] = {
+	def apply[Msg : {ClassTag, Serializer}](id: ActorId, heartbeat: HeartBeatStrategy, tags: Set[ActorTag])(using ExecutionContext): ActorSystem[Msg] = {
 		val newId = if (id.nonEmpty) id else ActorId.prefix("system")
 		new ActorSystem[Msg](newId, heartbeat, tags + ActorTag.System).tap { _.initialize() }
 	}
 
-	inline def apply[Msg : ClassTag](id: ActorId, heartbeat: HeartBeatStrategy)(using ExecutionContext): ActorSystem[Msg] =
+	inline def apply[Msg : {ClassTag, Serializer}](id: ActorId, heartbeat: HeartBeatStrategy)(using ExecutionContext): ActorSystem[Msg] =
 		apply(id, heartbeat, Set.empty)
 
-	inline def apply[Msg : ClassTag](heartbeat: HeartBeatStrategy)(using ExecutionContext): ActorSystem[Msg] =
+	inline def apply[Msg : {ClassTag, Serializer}](heartbeat: HeartBeatStrategy)(using ExecutionContext): ActorSystem[Msg] =
 		apply(ActorId.prefix("system"), heartbeat)
 }

@@ -20,7 +20,17 @@ Persistence is deliberately simpler than the logging architecture — there is n
 ```scala
 trait Serializer[T] {
   def serialize(t: T): String
-  def deserialize(s: String): T
+  def deserialize(s: String): Option[T]  // None if malformed — no exceptions
+}
+
+object Serializer {
+  def noSerializer[T]: Serializer[T]       // serialize → "", deserialize → None
+  given Serializer[Unit]  = ...            // defaults for common types
+  given Serializer[Int]   = ...
+  given Serializer[Double] = ...
+  given Serializer[Float] = ...
+  given Serializer[Boolean] = ...
+  given Serializer[String] = ...
 }
 
 trait Persist {
@@ -58,17 +68,19 @@ Id fields use their opaque types — all `String` at runtime, so JSON serializat
 ```scala
 object Persistence {
   def set(persist: Persist): Unit
-  def persist[Msg, State](actor: Actor[Msg, State])(using Serializer[Msg], Serializer[State]): Try[Unit]
-  def recover[Msg, State](actorId: ActorId)(using Serializer[Msg], Serializer[State]): Try[Option[Actor[Msg, State]]]
+  def persist[Msg, State](actor: Actor[Msg, State]): Try[Unit]
+  def recover[Msg : Serializer, State : Serializer](actorId: ActorId)(using ExecutionContext): Try[Option[Actor[Msg, State]]]
 }
 ```
+
+Serializers are context bounds on `BaseActor`, `ActorBuilder`, and `ActorSystem` — not `using` clauses on individual methods. `Persistence.persist` takes no serializer arguments; they come from the actor's own context bounds via `toActorData`. `Persistence.recover` uses context bounds since it has no actor instance to draw them from.
 
 ## Trigger semantics
 
 Persistence fires in two ways:
 
 1. **On-demand**: `Persistence.persist(actor)` — the user decides when to snapshot.
-2. **On-close**: closing an actor automatically persists its state before shutdown completes. This uses an internal lifecycle hook, not the user-facing `onClose` behavior registry.
+2. **On-close** (opt-in): setting `persistOnClose` on an actor (via `ActorBuilder.withPersistOnClose()`) makes closing it automatically persist a snapshot before shutdown completes. The persist runs after `runOnClose` succeeds but before the message queues are drained and the lifecycle registries wiped. A persist failure is logged and does not prevent the shutdown. This uses an internal hook in `BaseActor.shutdown()`, not the user-facing `onClose` behavior registry.
 
 ## What is persisted
 
@@ -117,7 +129,7 @@ The user registers custom strategies under an id. `ActorData` persists the id. O
 
 ## Serialization of Msg and State
 
-The user provides `Serializer[Msg]` and `Serializer[State]` instances for their types. These convert to/from `String`, keeping `ActorData` free of any generic type parameters. The library provides the `Serializer` trait; the user implements it (e.g., with upickle, circe, or plain string manipulation).
+`Serializer[Msg]` and `Serializer[State]` instances convert to/from `String`, keeping `ActorData` free of any generic type parameters. Default instances are provided for common types (`Unit`, `Int`, `Double`, `Float`, `Boolean`, `String`). For other types, the user provides an implementation (e.g., with upickle, circe, or plain string manipulation) or uses `Serializer.noSerializer[T]` when persistence is not needed for that type. `deserialize` returns `Option[T]` — `None` for malformed input, never throws.
 
 For simplicity, we assume `Msg` and `State` are enums, case classes, or sealed trait hierarchies — simple data structures holding no references to other instances, no functions (that is what Behaviors are for), and no complicated collections.
 
@@ -126,7 +138,7 @@ For simplicity, we assume `Msg` and `State` are enums, case classes, or sealed t
 Given an `actorId`, recovery proceeds as follows:
 
 1. `Persistence.recover(actorId)` calls `Persist.recover(actorId)` to fetch the `ActorData`.
-2. Deserialize `state` via `Serializer[State]`.
+2. Deserialize `state` via `Serializer[State].deserialize` — returns `Option[State]`; `None` means the data is malformed and recovery fails.
 3. Rebuild the behavior stack from `behaviorStack` ids — each `PBehId` must still be registered in `Behaviors`.
 4. Re-attach lifecycle behaviors from `onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat` id sets, and failure behaviors from `onInitFailed`, `onPauseFailed`, `onUnpauseFailed`, `onCloseFailed`, `onBeatFailed` id sets.
 5. Look up `heartbeatId` in the `HeartBeatStrategy` registry (or parse the serialized form for `Linear`/`Reactive`).
@@ -219,8 +231,9 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - **Review finding f1 (accepted)**: The abstract `private[actors] def toActorData` on the public `Actor` trait means `Actor` cannot be extended outside the `actors` package. Added a scaladoc note directing users to `ActorBuilder`/`Actor.apply` instead of subclassing.
 - **Review finding f2 (addressed)**: Added a comprehensive test covering lifecycle ids, fail ids, system, parent, and tags. Multi-entry behavior stack and children coverage deferred to Phase 6 (requires initialized actor for system message processing; `initialize=false` keeps one-shot registries intact for snapshotting).
 - **BaseActor internal behaviors in snapshots**: `BaseActor`'s constructor adds its own `onInit` behavior (starts the beat, registers with system) via `addOneShot`, plus `onInitFailed`/`onPauseFailed`/`onCloseFailed` handlers. When persisting an uninitialized actor, these internal ids appear in the snapshot. This is correct — the snapshot captures everything. Phase 4 recovery must handle this (e.g., skip well-known internal id prefixes when re-attaching).
+- **One-shot lifecycle behaviors are consumables, not persisted** (Phase 3 review finding): `BehaviorRegistry.run()` removes one-shot ids from the registry on success. The sugar syntax (`onClose { ... }`, `onInit { ... }`) registers via `addOneShot`, so these behaviors are already gone when `persistSnapshot()` runs during shutdown — they fired and were consumed. Only id-based registrations (`onClose(behId)`, `ActorBuilder.addOnClose(behId)`) survive into the snapshot. This is consistent with the actor model: a one-shot `onInit` that already fired should not re-fire on recovery. Users who need lifecycle behaviors to survive persistence must use id-based registration. Phase 4 recovery inherits this semantics.
 - `Persistence.persist` implemented as `actor.toActorData.flatMap(instance.persist)` — serializer exceptions are caught by the `Try` in `toActorData` and returned as `Failure`.
-- 12 tests in `PersistenceSpec` (was 8, +4 new), 764 total (was 760), 0 warnings.
+- 17 tests in `PersistenceSpec` (was 8 at Phase 1, +9 across Phases 2-3), 768 total, 0 warnings.
 
 **What I did (Phase 2) :**
 - I realized I forgot about "fail ids" for each lifecycle events. They have to be stored/restored in the same way as their "not failing" counterparts.
@@ -228,22 +241,39 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - Also, sprinkling new methods generously with `inline`.
 - I added utility extension methods for the user to easier stringify `BehId | TBehId` identifiers.
 
-### Phase 3: On-close persistence trigger in `BaseActor`
+### Phase 3: On-close persistence trigger in `BaseActor` - DONE
 
-- [ ] **3.1** In `BaseActor.scala`, add a step inside the `shutdown()` method to call `Persistence.persist(this)` **before** the actor's state is torn down. The persist call must happen after `runOnClose(this)` succeeds but before `resetOnClose()` / `resetOnInit()` etc. wipe the registries — otherwise the snapshot will be empty.
-- [ ] **3.2** The failure semantics: if `Persistence.persist` returns `Failure`,  log the error via `logError` and continue the shutdown (persistence failure should not prevent an actor from closing).
-- [ ] **3.3** Add an immutable flag to `BaseActor` constructor (e.g., `persistOnClose: Boolean = false`) so the on-close trigger is opt-in per actor. Update `ActorBuilder` with a `withPersistOnClose()` method. Expose the flag in `Actor`.
-- [ ] **3.4** Ensure `Persistence.persist` is NOT called when no `Persist` instance is set (the default no-op instance returns `Success(())` immediately, so this is naturally handled — verify this).
-- [ ] **3.5** Add to `PersistenceSpec` tests covering `Persistence.persist`.
+- [x] **3.1** In `BaseActor.scala`, add a step inside the `shutdown()` method to call `Persistence.persist(this)` **before** the actor's state is torn down. The persist call must happen after `runOnClose(this)` succeeds but before `resetOnClose()` / `resetOnInit()` etc. wipe the registries — otherwise the snapshot will be empty.
+- [x] **3.2** The failure semantics: if `Persistence.persist` returns `Failure`,  log the error via `logError` and continue the shutdown (persistence failure should not prevent an actor from closing).
+- [x] **3.3** Add an immutable flag to `BaseActor` constructor (e.g., `persistOnClose: Boolean = false`) so the on-close trigger is opt-in per actor. Update `ActorBuilder` with a `withPersistOnClose()` method. Expose the flag in `Actor`.
+- [x] **3.4** Ensure `Persistence.persist` is NOT called when no `Persist` instance is set (the default no-op instance returns `Success(())` immediately, so this is naturally handled — verify this).
+- [x] **3.5** Add to `PersistenceSpec` tests covering the on-close trigger: opt-in persist, opt-out no-persist, failure-does-not-prevent-close, no-op backend, ordering (id-based lifecycle ids + pending messages in snapshot).
+
+**Implementation notes (Phase 3):**
+- `BaseActor` constructor gained `persistOnClose: Boolean = false`. Serializers are **not** constructor params — they come from the `{ClassTag, Serializer}` context bounds on `BaseActor`, `ActorBuilder`, and `ActorSystem`. This was a post-Phase-3 refactoring: serialization is not optional, and context bounds eliminate the need to thread `Option[Serializer[...]]` through constructors. (`MutableActor` and the `Actor` trait deliberately do **not** carry the `Serializer` bound — they never touch serializers; `toActorData` is abstract on `Actor` and only `BaseActor` implements it.)
+- `ActorBuilder.withPersistOnClose()` simply sets the flag — no `using` clause needed since serializers are context bounds. `withPersistOnCloseIf(p)` for conditional configuration.
+- `persistSnapshot()` is called as the first statement in `shutdown()`'s success branch — after `runOnClose(this)` succeeds, before `failMsgEntries()` drains the message queue and `resetOn*()` wipe the registries. This ensures pending messages and id-based lifecycle ids are captured.
+- On persist failure: `logError(..., tryFallback = true)` and shutdown continues.
+- `Actor` trait exposes `val persistOnClose: Boolean = false`.
+- `Persistence.persist(actor)` takes no `using` clause — the serializers come from the actor's own context bounds via `toActorData`.
+- `Persistence.recover[Msg : Serializer, State : Serializer](actorId)(using ExecutionContext)` uses context bounds for serializers, matching the rest of the codebase.
+- `Serializer.deserialize` returns `Option[T]` (not `T` with exceptions), aligning with the project's no-throw coding standard.
+- Default `Serializer` instances provided for `Unit`, `Int`, `Double`, `Float`, `Boolean`, `String`. `Serializer.noSerializer[T]` for types that don't need persistence. No `Serializer[Any]` default — users with `Any` must explicitly opt in via `noSerializer[Any]` (the `Actor` scaladoc already discourages `Any` protocols).
+- `LogActor` uses `Serializer.noSerializer[LogMsg]` — log messages are internal infrastructure and persisting them is not supported. (An earlier colon-delimited serializer was removed: it silently corrupted messages containing `:` and dropped the `Error` throwable field.)
+- Reviewer findings addressed: (f1) one-shot lifecycle behavior loss documented in design notes above; (f2) ordering test added — id-based onClose id + queued messages verified in the stored snapshot.
+
+**What I did (Phase 3) :**
+- Decided that serialization is not optional. At minimum, the user may use the method `Serializer.noSerializer[T]` to create non-functioning serializers for their `Msg` and `State` types. On the other hand, this requirement allows to pass serializers as context bounds which shortens the code.
+- Created a number of Serializers for primitive types, so that the users won't have to.
 
 ### Phase 4: Recovery implementation
 
-- [ ] **4.1** In `Persistence.recover`, after fetching `ActorData` from `Persist.recover`, deserialize the `state` field using `Serializer[State]`. Wrap in `Try` — a deserialization failure returns `Failure`.
+- [ ] **4.1** In `Persistence.recover`, after fetching `ActorData` from `Persist.recover`, deserialize the `state` field using `Serializer[State].deserialize` which returns `Option[State]`. A `None` result (malformed data) means recovery fails — return `Failure` with an appropriate exception.
 - [ ] **4.2** Rebuild the behavior stack: for each `PBehId` in `behaviorStack` (in reverse order — the stack was persisted top-first, so reverse to push bottom-first onto the new stack), verify with `Behaviors.isRegistered(id)`. If any id is missing, log a warning and skip it. Push valid ids onto a new `mutable.Stack[PBehId]`.
 - [ ] **4.3** Re-attach lifecycle behaviors: for each id set (`onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat`), call the corresponding `actor.onInit(id)`, `actor.onPause(id)`, etc. with the `BehId | TBehId` values directly. Skip ids no longer registered in `Behaviors` (log a warning for each). Also re-attach failure behaviors from `onInitFailed`, `onPauseFailed`, `onUnpauseFailed`, `onCloseFailed`, `onBeatFailed` — call `actor.onInitFailedId(id)`, `actor.onPauseFailedId(id)`, etc. with the `FailId` values directly.
 - [ ] **4.4** ~~Resolve the heartbeat~~ — handled automatically by `ActorBuilder.buildActor`, which resolves `heartbeatId` via `HeartBeatStrategy.strategyOf` and falls back to `Actor.defBeat` with a warning if unresolvable. No separate step needed.
-- [ ] **4.5** Reconstruct the message queue: deserialize each string in `messages` via `Serializer[Msg]`. Add a `private[actors] def enqueueRecovered(msgs: List[Msg]): Unit` method to `BaseActor` that adds `(msg, None)` entries directly to the `msgs` queue (bypassing `msgStream`). This must happen **after** the actor is built but **before** `initialize()` is called, so messages are waiting when the actor starts.
-- [ ] **4.6** Reconstruct the actor using `ActorBuilder[Msg, State](deserializedState)` with `.withId(ActorId(data.id))`, `.withHeartbeatId(data.heartbeatId)`, and the behavior/lifecycle/fail ids from steps 4.2–4.3 (via `.addOnInit(...)`, `.addOnInitFailed(...)`, etc.). For tags: `ActorTag` is an open trait (users define their own), so only the well-known tags can be mapped back from strings — add a `private[actors] def tagFromName(name: String): Option[ActorTag]` helper in `ActorTag`'s companion that maps `"log"`→`Log`, `"stats"`→`Stats`, `"system"`→`System`, `"child"`→`Child`, and returns `None` for unknown names (log a warning for each unknown tag and skip it). Build with `initialize = false`, then enqueue messages (step 4.5), then call `initialize()`.
+- [ ] **4.5** Reconstruct the message queue: deserialize each string in `messages` via `Serializer[Msg].deserialize` (returns `Option[Msg]` — skip `None` results with a warning). Add a `private[actors] def enqueueRecovered(msgs: List[Msg]): Unit` method to `BaseActor` that adds `(msg, None)` entries directly to the `msgs` queue (bypassing `msgStream`). This must happen **after** the actor is built but **before** `initialize()` is called, so messages are waiting when the actor starts.
+- [ ] **4.6** Reconstruct the actor using `ActorBuilder[Msg, State](deserializedState)` with `.withId(data.id)`, `.withHeartbeatId(data.heartbeatId)`, and the behavior/lifecycle/fail ids from steps 4.2–4.3 (via `.addOnInit(...)`, `.addOnInitFailed(...)`, etc.). For tags: `ActorTag` is an open trait (users define their own), so only the well-known tags can be mapped back from strings — add a `private[actors] def tagFromName(name: String): Option[ActorTag]` helper in `ActorTag`'s companion that maps `"log"`→`Log`, `"stats"`→`Stats`, `"system"`→`System`, `"child"`→`Child`, and returns `None` for unknown names (log a warning for each unknown tag and skip it). Build with `initialize = false`, then enqueue messages (step 4.5), then call `initialize()`.
 - [ ] **4.7** Handle `parent` and `system` fields: these are `ActorId` values. Log them at debug level. The recovered actor cannot automatically re-link to parent/system instances yet - this functionality will be implemented in v2 (not documented yet).
 - [ ] **4.8** Handle `children` field: log the child ids at debug level. Do NOT attempt to recover children automatically (per spec). Document that each child must be recovered separately by its own id. This functionality will be implemented in v2 (not documented yet).
 - [ ] **4.9** Create tests in `PersistenceSpec` that cover `Persistence.recover`. Take notice that `parent`, `system`, and `children` cannot be recovered yet.
@@ -261,7 +291,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - [ ] **6.4** Test `Persistence.persist(actor)` on-demand: build an actor with state, a behavior, lifecycle behaviors, tags, and messages in the queue; call `persist`; verify the stored `ActorData` has all fields populated correctly.
 - [ ] **6.5** Test `Persistence.recover(actorId)`: persist an actor, then recover it; verify the recovered actor has the same state, same behavior stack, same tags, and can process messages.
 - [ ] **6.6** Test round-trip: build actor → persist → recover → verify recovered actor behaves identically (send it a message, check the response).
-- [ ] **6.7** Test on-close trigger: build an actor with `persistOnClose = true`, close it, verify `ActorData` was stored.
+- [ ] **6.7** Test on-close trigger: build an actor with `persistOnClose = true`, close it, verify `ActorData` was stored. ~~Covered by Phase 3 tests~~ — already implemented in `PersistenceSpec`.
 - [ ] **6.8** Test recovery with missing behavior ids: persist an actor, unregister a behavior from `Behaviors`, then recover — verify the behavior is skipped and a warning is logged.
 - [ ] **6.9** Test recovery with corrupted data: make `Persist.recover` return malformed `ActorData` (e.g., invalid state string) — verify `Failure` is returned.
 - [ ] **6.10** Test recovery when no data exists: `Persist.recover` returns `Success(None)` — verify `Persistence.recover` returns `Success(None)`.

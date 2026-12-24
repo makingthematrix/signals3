@@ -23,6 +23,10 @@ object LogActor {
 	import LogMsg.*
 	import io.github.makingthematrix.signals3.PBehId.pbeh
 
+	// Log messages are internal infrastructure — persisting them is not supported.
+	// This satisfies the Serializer context bound on BaseActor.
+	given Serializer[LogMsg] = Serializer.noSerializer[LogMsg]
+
 	private val logPF: PF[LogMsg, Unit] = {
 		case (Trace(id, msg, ts), _)             => trace(id.str, msg, ts); None
 		case (Debug(id, msg, ts), _)             => debug(id.str, msg, ts); None
