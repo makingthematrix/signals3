@@ -5,7 +5,7 @@ Persistence enables shutting down and restarting an actor with exactly the same 
 
 **Scope of v1**: single actors only. System-wide snapshot/restore is deferred.
 
-**Planned for v2**: persisting and recovering the whole system. This will likely start from an instance of `ActorSystem` and traverse all actors held by it, persisting each one and then recovering them in the correct order (respecting parent-child relationships).
+**Planned for v2**: persisting and recovering the whole system. This will likely start from an instance of `ActorSystem` and traverse all actors held by it, persisting each one and then recovering them in the correct order (respecting parent-child relationships). Make `Spawn` use `ActorData`.
 
 ## Architecture
 
@@ -136,6 +136,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 * Keep Scaladoc comments short. There is a point in TODO.md about going through the code and documenting it later.
 * After implementing every big point on the roadmap, use the reviewer sub-agent, set to GLM 5.4 reasoning max.
 * As always, take your time. I'm interested in the quality of the result, not the speed of response.
+* Before starting every phase on the TODO list, /compact the session.
 
 ---
 
