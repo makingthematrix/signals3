@@ -10,7 +10,7 @@ object ActorId {
 	given Conversion[ActorId, Identifiable[ActorId]] = (actorId: ActorId) => new Identifiable[ActorId]{
 		override val id: ActorId = actorId
 	}
-	
+
 	inline def apply(): ActorId = IdGenerator.generate()
 	inline def apply(id: String): ActorId = id
 	inline def unapply(id: ActorId): Option[String] = if (id.isEmpty) None else Some(id)

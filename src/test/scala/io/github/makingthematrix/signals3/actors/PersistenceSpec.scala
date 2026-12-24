@@ -2,6 +2,7 @@ package io.github.makingthematrix.signals3.actors
 
 import munit.FunSuite
 import scala.util.{Success, Try}
+import HeartBeatId.*
 
 /**
  * Unit tests for [[Persistence]] (Phase 1): the singleton pattern (`set`, `apply`, `reset`,
@@ -37,7 +38,7 @@ class PersistenceSpec extends FunSuite {
 		onUnpause = Set.empty,
 		onClose = Set("beh-close"),
 		onBeat = Set("tbeh-beat"),
-		heartbeatId = "linear:100:5000",
+		heartbeatId = "linear:100:5000".hb,
 		children = Set("child-1"),
 		parent = "parent-1",
 		system = "sys-1",
@@ -94,7 +95,7 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(data.onUnpause, Set.empty)
 		assertEquals(data.onClose, Set("beh-close"))
 		assertEquals(data.onBeat, Set("tbeh-beat"))
-		assertEquals(data.heartbeatId, "linear:100:5000")
+		assertEquals(data.heartbeatId, "linear:100:5000".hb)
 		assertEquals(data.children, Set("child-1"))
 		assertEquals(data.parent, "parent-1")
 		assertEquals(data.system, "sys-1")
@@ -103,10 +104,10 @@ class PersistenceSpec extends FunSuite {
 	}
 
 	test("ActorData uses empty string for absent parent and system") {
-		val data = sampleActorData().copy(parent = "", system = "", heartbeatId = "")
+		val data = sampleActorData().copy(parent = "", system = "", heartbeatId = HeartBeatId.Empty)
 		assertEquals(data.parent, "")
 		assertEquals(data.system, "")
-		assertEquals(data.heartbeatId, "")
+		assertEquals(data.heartbeatId, HeartBeatId.Empty)
 	}
 
 	// --- Serializer ---

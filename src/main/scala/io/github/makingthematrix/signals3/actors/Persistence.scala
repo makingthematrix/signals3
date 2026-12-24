@@ -59,7 +59,7 @@ final case class ActorData(
 	onUnpause: Set[String],
 	onClose: Set[String],
 	onBeat: Set[String],
-	heartbeatId: String,
+	heartbeatId: HeartBeatId,
 	children: Set[String],
 	parent: String,
 	system: String,
