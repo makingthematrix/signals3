@@ -43,6 +43,10 @@ trait CanBeInitialized {
 	protected def runOnInit[Msg : ClassTag, State : ClassTag](actor: MutableActor[Msg, State]): Boolean = registry.run(actor)
 
 	protected def resetOnInit(): Unit = registry.reset()
+
+	// Snapshot of the Init registry ids, for persistence (ActorData).
+	protected inline def onInitIds: Set[BehId | TBehId] = registry.ids
+	protected inline def onInitFailIds: Set[FailId] = registry.failIds
 	
 	/**
 		* Registers a failure behavior with a function taking the exception; the function is registered

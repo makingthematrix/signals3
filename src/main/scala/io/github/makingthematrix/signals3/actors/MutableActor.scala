@@ -112,8 +112,12 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* several of them), so this method never unregisters anything.
 		*/
 	inline final def resetOnBeat(): Unit = registry.reset()
-	
+
 	inline final def removeOnBeat(id: TBehId): Unit = registry.remove(id)
+
+	// Snapshot of the Beat registry ids, for persistence (ActorData).
+	protected inline def onBeatIds: Set[BehId | TBehId] = registry.ids
+	protected inline def onBeatFailIds: Set[FailId] = registry.failIds
 
 	/**
 		* Sets the partial behavior which handles the incoming messages.

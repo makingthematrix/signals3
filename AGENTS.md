@@ -114,6 +114,7 @@ These are behaviors of the test infrastructure which have cost real debugging ti
 - Avoid modifying the `build.sbt` file unless necessary.
 - Use `sbt` for all build tasks.
 - Some unit tests deal with concurrency and can be flaky. If a unit test that is not directly related to the feature you work on fails, rerun it (but only once).
+- The full test suite is long (750+ tests). When the work touches only the actors package (where most work happens), run only the actors tests — e.g. `tools/testsuite 'io.github.makingthematrix.signals3.actors.*'` — instead of the full suite. Run the full suite only when changes affect code outside `actors/` or before committing.
 
 ### Session continuity rule
 The document describing the current task (e.g., `Persistence.md`) must have the **vibe session

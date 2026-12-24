@@ -539,4 +539,43 @@ class BaseActor[Msg : ClassTag, State : ClassTag](
 		case Some(sys) => sys.getRefs(tags)
 		case None => Set.empty
 	}
+
+	// --- Persistence support (Phase 2) ---
+
+	// The behavior stack ids, top-first (the head is the current behavior).
+	private inline def behaviorStackIds: List[PBehId] = behaviorStack.toList
+
+	// The pending regular messages, without their reply promises.
+	// Weakly consistent snapshot: may miss a message arriving concurrently.
+	private inline def pendingMessages: List[Msg] = msgs.asScala.toList.map(_.msg)
+
+	// A serializable snapshot of this actor's state, for persistence.
+	// All mutable state is copied first, then serialized — a serializer throwing
+	// is caught by the Try and returned as a Failure.
+	override def toActorData(using Serializer[Msg], Serializer[State]): Try[ActorData] = Try {
+		val serState = summon[Serializer[State]]
+		val serMsg = summon[Serializer[Msg]]
+
+		ActorData(
+			id = id,
+			state = serState.serialize(_state),
+			behaviorStack = behaviorStackIds, // Persisted top-first; deserialization must reverse the list to push bottom-first and recreate the stack in the original order.
+			onInit = onInitIds,
+			onInitFailed = onInitFailIds,
+			onPause = onPauseIds,
+			onPauseFailed = onPauseFailIds,
+			onUnpause = onUnpauseIds,
+			onUnpauseFailed = onUnpauseFailIds,
+			onClose = onCloseIds,
+			onCloseFailed = onCloseFailIds,
+			onBeat = onBeatIds,
+			onBeatFailed = onBeatFailIds,
+			heartbeatId = heartbeat.toId,
+			children = children.keySet().asScala.toSet,
+			parent = parent.map(_.id).getOrElse("".act),
+			system = system.map(_.id).getOrElse("".act),
+			tags = tags.map(_.name),
+			messages = pendingMessages.map(serMsg.serialize)
+		)
+	}
 }

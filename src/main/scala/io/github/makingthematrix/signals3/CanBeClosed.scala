@@ -88,4 +88,8 @@ trait CanBeClosed {
   }
 
 	inline final def removeOnClose(id: BehId): Unit = registry.remove(id)
+
+	// Snapshot of the Close registry ids, for persistence (ActorData).
+	protected inline def onCloseIds: Set[BehId | TBehId] = registry.ids
+	protected inline def onCloseFailIds: Set[FailId] = registry.failIds
 }

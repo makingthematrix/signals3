@@ -25,28 +25,33 @@ trait Serializer[T] {
 
 trait Persist {
   def persist(data: ActorData): Try[Unit]
-  def recover(actorId: String): Try[Option[ActorData]]
+  def recover(actorId: ActorId): Try[Option[ActorData]]
 }
 
 case class ActorData(
-  id: String,
+  id: ActorId,
   state: String,              // serialized via Serializer[State]
-  behaviorStack: List[String], // PBehId values as strings
-  onInit: Set[String],         // BehId values as strings
-  onPause: Set[String],
-  onUnpause: Set[String],
-  onClose: Set[String],
-  onBeat: Set[String],         // TBehId values as strings
+  behaviorStack: List[PBehId], // top-first
+  onInit: Set[BehId | TBehId],
+  onInitFailed: Set[FailId],
+  onPause: Set[BehId | TBehId],
+  onPauseFailed: Set[FailId],
+  onUnpause: Set[BehId | TBehId],
+  onUnpauseFailed: Set[FailId],
+  onClose: Set[BehId | TBehId],
+  onCloseFailed: Set[FailId],
+  onBeat: Set[BehId | TBehId],
+  onBeatFailed: Set[FailId],
   heartbeatId: HeartBeatId,   // registry id for HeartBeatStrategy
-  children: Set[String],       // ActorId values as strings
-  parent: String,              // ActorId as string; empty = no parent
-  system: String,              // ActorId as string; empty = no system
+  children: Set[ActorId],
+  parent: ActorId,             // empty = no parent
+  system: ActorId,             // empty = no system
   tags: Set[String],           // ActorTag names
   messages: List[String]       // serialized via Serializer[Msg]
 )
 ```
 
-All fields are primitives, strings, or collections of them — no `Option`, no custom types. Empty string signifies absence (consistent with `ActorId.Empty` elsewhere in the codebase).
+Id fields use their opaque types — all `String` at runtime, so JSON serialization works without custom serializers. Use `.str` on any id to get its string form. `state`, `tags`, and `messages` are plain strings (serialized user data). An empty id (e.g. `ActorId.Empty`) signifies absence.
 
 ### Object Persistence
 
@@ -54,7 +59,7 @@ All fields are primitives, strings, or collections of them — no `Option`, no c
 object Persistence {
   def set(persist: Persist): Unit
   def persist[Msg, State](actor: Actor[Msg, State])(using Serializer[Msg], Serializer[State]): Try[Unit]
-  def recover[Msg, State](actorId: String)(using Serializer[Msg], Serializer[State]): Try[Option[Actor[Msg, State]]]
+  def recover[Msg, State](actorId: ActorId)(using Serializer[Msg], Serializer[State]): Try[Option[Actor[Msg, State]]]
 }
 ```
 
@@ -71,15 +76,20 @@ Persistence fires in two ways:
 |---|---|---|
 | `state` | `_state: State` | Serialized via `Serializer[State]` |
 | `behaviorStack` | `mutable.Stack[PBehId]` | Full stack, not just the top |
-| `onInit` | lifecycle registry | `Set[BehId]` as strings |
-| `onPause` | lifecycle registry | `Set[BehId]` as strings |
-| `onUnpause` | lifecycle registry | `Set[BehId]` as strings |
-| `onClose` | lifecycle registry | `Set[BehId]` as strings |
-| `onBeat` | lifecycle registry | `Set[TBehId]` as strings |
+| `onInit` | lifecycle registry | `Set[BehId \| TBehId]` |
+| `onInitFailed` | lifecycle registry | `Set[FailId]` |
+| `onPause` | lifecycle registry | `Set[BehId \| TBehId]` |
+| `onPauseFailed` | lifecycle registry | `Set[FailId]` |
+| `onUnpause` | lifecycle registry | `Set[BehId \| TBehId]` |
+| `onUnpauseFailed` | lifecycle registry | `Set[FailId]` |
+| `onClose` | lifecycle registry | `Set[BehId \| TBehId]` |
+| `onCloseFailed` | lifecycle registry | `Set[FailId]` |
+| `onBeat` | lifecycle registry | `Set[BehId \| TBehId]` |
+| `onBeatFailed` | lifecycle registry | `Set[FailId]` |
 | `heartbeatId` | `heartbeat: HeartBeatStrategy` | Registry id (see below) |
 | `children` | `ConcurrentHashMap[ActorId, AnyActorRef]` | IDs only, **no recursion** — each child persists itself |
-| `parent` | `Option[ActorRef[?]]` | `String`; empty = none |
-| `system` | `Option[ActorSystem[?]]` | `String`; empty = none |
+| `parent` | `Option[ActorRef[?]]` | `ActorId`; empty = none |
+| `system` | `Option[ActorSystem[?]]` | `ActorId`; empty = none |
 | `tags` | `Set[ActorTag]` | Tag names as strings |
 | `messages` | `ConcurrentLinkedQueue[MsgEntry]` | Messages only — **pending asks (Promises) are dropped** |
 
@@ -118,7 +128,7 @@ Given an `actorId`, recovery proceeds as follows:
 1. `Persistence.recover(actorId)` calls `Persist.recover(actorId)` to fetch the `ActorData`.
 2. Deserialize `state` via `Serializer[State]`.
 3. Rebuild the behavior stack from `behaviorStack` ids — each `PBehId` must still be registered in `Behaviors`.
-4. Re-attach lifecycle behaviors from `onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat` id sets.
+4. Re-attach lifecycle behaviors from `onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat` id sets, and failure behaviors from `onInitFailed`, `onPauseFailed`, `onUnpauseFailed`, `onCloseFailed`, `onBeatFailed` id sets.
 5. Look up `heartbeatId` in the `HeartBeatStrategy` registry (or parse the serialized form for `Linear`/`Reactive`).
 6. Reconstruct the `msgs` queue from `messages` (without reply promises).
 7. Children are **not** automatically recovered — they must be recovered separately by their own ids.
@@ -139,6 +149,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 * After implementing every big point on the roadmap, use the reviewer sub-agent, set to GLM 5.4 reasoning max. If possible, re-use a ready reviewer instead of spawning a new one.
 * As always, take your time. I'm interested in the quality of the result, not the speed of response.
 * Before starting every phase on the TODO list, /compact the session.
+* Running the full suite of tests becomes very long now, with more than 750 tests. If not necessary, run only tests in actors/ as this is where most of the work is being done.
 
 ---
 
@@ -170,12 +181,12 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 
 - [x] **1.1** Define the `Serializer[T]` trait with `serialize(t: T): String` and `deserialize(s: String): T`. Place it in the `io.github.makingthematrix.signals3.actors` package. By implementing it, the user will provide logic for serialization and deserialization 
   of the regular messages and the internal state of the actor.
-- [x] **1.2** Define the `ActorData` case class exactly as specified in the "Core types" section above. All fields are `String`, `Set[String]`, or `List[String]` — no `Option`, no generics. Use empty string for absent `parent`/`system`/`heartbeatId`.
+- [x] **1.2** Define the `ActorData` case class exactly as specified in the "Core types" section above. Id fields use their opaque types; `state`, `tags`, `messages` are `String`. Use empty id for absent `parent`/`system`/`heartbeatId`.
   - [x] **1.2.1** Additionally, `ActorData` should include a version field for future schema evolution. Add `version: Int` as the first field, defaulting to `1`. For now, the field is unused (add the `@unused` annotation and a comment).
-- [x] **1.3** Define the `Persist` trait with `persist(data: ActorData): Try[Unit]` and `recover(actorId: String): Try[Option[ActorData]]`.
-- [x] **1.4** Define the singleton `object Persistence` following the `object Logger` pattern (see `Logger.scala:86-103`): a `@volatile private var instance`, a `set(persist: Persist): Unit` method, and a `reset(): Unit` for tests. The initial instance should be a no-op / silent default so the library works without persistence configured.
+- [x] **1.3** Define the `Persist` trait with `persist(data: ActorData): Try[Unit]` and `recover(actorId: ActorId): Try[Option[ActorData]]`.
+- [x] **1.4** Define the singleton `object Persistence` following the `object Logger` pattern (see `Logger.scala:91`): a `@volatile private var instance`, a `set(persist: Persist): Unit` method, and a `reset(): Unit` for tests. The initial instance should be a no-op / silent default so the library works without persistence configured.
 - [x] **1.5** Add `Persistence.persist[Msg, State](actor: Actor[Msg, State])(using Serializer[Msg], Serializer[State]): Try[Unit]`. Later, this method needs to extract all data from the actor through creating an `ActorData` instance (see Phase 2 for the required `BaseActor` changes) and call `instance.persist(actorData)`. For now, leave unimplemented (`= ???`).
-- [x] **1.6** Add `Persistence.recover[Msg, State](actorId: String)(using Serializer[Msg], Serializer[State], ExecutionContext): Try[Option[Actor[Msg, State]]]`. Later, implement the recovery process described in the "Recovery implementation" section below. Use `ActorBuilder` to reconstruct the actor. For now, leave unimplemented (`= ???`).
+- [x] **1.6** Add `Persistence.recover[Msg, State](actorId: ActorId)(using Serializer[Msg], Serializer[State], ExecutionContext): Try[Option[Actor[Msg, State]]]`. Later, implement the recovery process described in the "Recovery implementation" section below. Use `ActorBuilder` to reconstruct the actor. For now, leave unimplemented (`= ???`).
   - [x] **1.7** Create a test suite `PersistenceSpec`. Create a mock `Persist` instance and test registering/unregistering it in `Persistence`.
 
 **Implementation notes (Phase 1):**
@@ -183,21 +194,39 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - `persist` and `recover` are `???` placeholders as the TODO specifies — they throw `NotImplementedError` if called. This is intentional for the incremental implementation; they will be replaced in Phase 2 and Phase 4.
 - **Review-driven change**: removed `Persistence.reset()` from `afterEach` in `PersistenceSpec`. The AGENTS.md Testing Notes prohibit registry-wide resets in `afterEach` (can wipe another parallel suite's state mid-flight). Tests now set up singleton state explicitly within each test body.
 - 8 tests pass, 0 warnings.
-**What I did (Phase 0) :**
+
+**What I did (Phase 1) :**
 - Made ActorData final case class.
+- ActorData held `String` for ids, instead of their opaque types. I decided to switch to opaque types. This will shift the work a bit in the direction of the user who provides  implementation for `Persist` but only slightly: there is `inline def str: String` method for every id. On the other hand, this will make `ActorData` easier to use within the actor system.
 
-### Phase 2: Expose internal state for persistence
+### Phase 2: Expose internal state for persistence — DONE
 
-- [ ] **2.0** Add a `private[signals3] def ids: Set[BehId | TBehId]` method to `BehaviorRegistry` (in `priv/BehaviorRegistry.scala`) that returns an immutable copy of the `behs` set. Then add `private[actors]` accessors in the owning traits/classes to expose the lifecycle registry IDs:
+- [x] **2.0** Add a `private[signals3] def ids: Set[BehId | TBehId]` method to `BehaviorRegistry` (in `priv/BehaviorRegistry.scala`) that returns an immutable copy of the `behs` set. Then add `private[actors]` accessors in the owning traits/classes to expose the lifecycle registry IDs:
   - `Initializable.scala`: expose the `Init` registry ids as `private[actors] def onInitIds: Set[BehId | TBehId]`
   - `Pausable.scala`: expose the `Pause` and `Unpause` registry ids as `private[actors] def onPauseIds` and `private[actors] def onUnpauseIds`
   - `CanBeClosed.scala`: expose the `Close` registry ids as `private[actors] def onCloseIds`
   - `MutableActor.scala`: expose the `Beat` registry ids as `private[actors] def onBeatIds`
   - `BaseActor.scala`: expose `behaviorStack` as `private[actors] def behaviorStackIds: List[PBehId]` (top-first) and the `msgs` queue as `private[actors] def pendingMessages: List[Msg]` (messages only, no promises).
-- [ ] **2.1** In `BaseActor.scala`, create a method `private[actors] def toActorData(using Serializer[Msg], Serializer[State]): Try[ActorData]`. In its implementation, first make snapshot immutable copies of the message queue (`pendingMessages`), internal state, partial behavior ids (`behaviorStackIds`), children ids, all lifecycle behavior ids (`onInitIds`, `onPauseIds`, `onUnpauseIds`, `onCloseIds`, `onBeatIds`), heartbeat strategy id, tags, parent id, and system id. Then, use the two provided serializers to serialize all the messages and the internal state, and put all the collected data in an `ActorData` instance.
-  - [ ] **2.1.1** Serialize `behaviorStack` as is (top-first) and add a comment to the code that it should be deserialized in the reverse order to recreate the stack in the original order.
-- [ ] **2.2** Expose `toActorData` in `Actor` so that it can be used in `Persistence.persist`.
-- [ ] **2.3** Implement `Persistence.persist` as a method that first calls `toActorData` with provided serializers, and then calls `instance.persist(actorData)` for a provided `Persist` implementation.
+- [x] **2.1** In `BaseActor.scala`, create a method `private[actors] def toActorData(using Serializer[Msg], Serializer[State]): Try[ActorData]`. In its implementation, first make snapshot immutable copies of the message queue (`pendingMessages`), internal state, partial behavior ids (`behaviorStackIds`), children ids, all lifecycle behavior ids (`onInitIds`, `onPauseIds`, `onUnpauseIds`, `onCloseIds`, `onBeatIds`), heartbeat strategy id, tags, parent id, and system id. Then, use the two provided serializers to serialize all the messages and the internal state, and put all the collected data in an `ActorData` instance.
+  - [x] **2.1.1** Serialize `behaviorStack` as is (top-first) and add a comment to the code that it should be deserialized in the reverse order to recreate the stack in the original order.
+- [x] **2.2** Expose `toActorData` in `Actor` so that it can be used in `Persistence.persist`.
+- [x] **2.3** Implement `Persistence.persist` as a method that first calls `toActorData` with provided serializers, and then calls `instance.persist(actorData)` for a provided `Persist` implementation.
+
+**Implementation notes (Phase 2):**
+- **Visibility deviation**: The TODO specified `private[actors]` for the accessors in `Initializable.scala`, `Pausable.scala`, and `CanBeClosed.scala`, but those files are in package `io.github.makingthematrix.signals3` (not `signals3.actors`), so `private[actors]` would not compile — `actors` is not an enclosing package. Used `private[signals3]` instead, which gives the same effective visibility from the `actors` subpackage. `MutableActor.scala` and `BaseActor.scala` (both in `actors`) use `private[actors]` as specified.
+- **Opaque types in `ActorData`** (post-review refactoring): `ActorData` id fields use their opaque types (`ActorId`, `PBehId`, `BehId | TBehId`, `FailId`) instead of `String`. This eliminated all `.asInstanceOf[String]` / `.map(_.str)` conversions from `toActorData` — types flow through unchanged. `Persist` implementors use `.str` to get string forms when serializing.
+- **Fail ids added post-review**: Each lifecycle registry has a `fails` set (`Set[FailId]`) alongside the `behs` set. Added `failIds` accessor to `BehaviorRegistry`, `onInitFailIds`/`onPauseFailIds`/`onUnpauseFailIds`/`onCloseFailIds`/`onBeatFailIds` accessors to the lifecycle traits, corresponding `onInitFailed`/`onPauseFailed`/`onUnpauseFailed`/`onCloseFailed`/`onBeatFailed` fields to `ActorData`, and `addOn*Failed`/`addOn*FailedF`/`addOn*FailedIds` methods to `ActorBuilder`. The `buildActor` method attaches fail ids via `onInitFailedId`/`onPauseFailedId`/etc., same partition-and-validate pattern as behavior ids.
+- **Review finding f1 (accepted)**: The abstract `private[actors] def toActorData` on the public `Actor` trait means `Actor` cannot be extended outside the `actors` package. Added a scaladoc note directing users to `ActorBuilder`/`Actor.apply` instead of subclassing.
+- **Review finding f2 (addressed)**: Added a comprehensive test covering lifecycle ids, fail ids, system, parent, and tags. Multi-entry behavior stack and children coverage deferred to Phase 6 (requires initialized actor for system message processing; `initialize=false` keeps one-shot registries intact for snapshotting).
+- **BaseActor internal behaviors in snapshots**: `BaseActor`'s constructor adds its own `onInit` behavior (starts the beat, registers with system) via `addOneShot`, plus `onInitFailed`/`onPauseFailed`/`onCloseFailed` handlers. When persisting an uninitialized actor, these internal ids appear in the snapshot. This is correct — the snapshot captures everything. Phase 4 recovery must handle this (e.g., skip well-known internal id prefixes when re-attaching).
+- `Persistence.persist` implemented as `actor.toActorData.flatMap(instance.persist)` — serializer exceptions are caught by the `Try` in `toActorData` and returned as `Failure`.
+- 12 tests in `PersistenceSpec` (was 8, +4 new), 764 total (was 760), 0 warnings.
+
+**What I did (Phase 2) :**
+- I realized I forgot about "fail ids" for each lifecycle events. They have to be stored/restored in the same way as their "not failing" counterparts.
+- AI made the new methods `private[signals3]`. Since they are used only by `BaseActor.toActorData`, it's enough if they are `protected`. On the other hand, `toActorData` can be safely turned to public.
+- Also, sprinkling new methods generously with `inline`.
+- I added utility extension methods for the user to easier stringify `BehId | TBehId` identifiers.
 
 ### Phase 3: On-close persistence trigger in `BaseActor`
 
@@ -210,12 +239,12 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 ### Phase 4: Recovery implementation
 
 - [ ] **4.1** In `Persistence.recover`, after fetching `ActorData` from `Persist.recover`, deserialize the `state` field using `Serializer[State]`. Wrap in `Try` — a deserialization failure returns `Failure`.
-- [ ] **4.2** Rebuild the behavior stack: for each id string in `behaviorStack` (in reverse order — the stack was persisted top-first, so reverse to push bottom-first onto the new stack), convert to `PBehId` and verify with `Behaviors.isRegistered(id)`. If any id is missing, log a warning and skip it. Push valid ids onto a new `mutable.Stack[PBehId]`.
-- [ ] **4.3** Re-attach lifecycle behaviors: for each id set (`onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat`), convert strings back to the appropriate id type (`BehId`/`TBehId`) and call the corresponding `actor.onInit(id)`, `actor.onPause(id)`, etc. Skip ids no longer registered in `Behaviors` (log a warning for each).
+- [ ] **4.2** Rebuild the behavior stack: for each `PBehId` in `behaviorStack` (in reverse order — the stack was persisted top-first, so reverse to push bottom-first onto the new stack), verify with `Behaviors.isRegistered(id)`. If any id is missing, log a warning and skip it. Push valid ids onto a new `mutable.Stack[PBehId]`.
+- [ ] **4.3** Re-attach lifecycle behaviors: for each id set (`onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat`), call the corresponding `actor.onInit(id)`, `actor.onPause(id)`, etc. with the `BehId | TBehId` values directly. Skip ids no longer registered in `Behaviors` (log a warning for each). Also re-attach failure behaviors from `onInitFailed`, `onPauseFailed`, `onUnpauseFailed`, `onCloseFailed`, `onBeatFailed` — call `actor.onInitFailedId(id)`, `actor.onPauseFailedId(id)`, etc. with the `FailId` values directly.
 - [ ] **4.4** ~~Resolve the heartbeat~~ — handled automatically by `ActorBuilder.buildActor`, which resolves `heartbeatId` via `HeartBeatStrategy.strategyOf` and falls back to `Actor.defBeat` with a warning if unresolvable. No separate step needed.
 - [ ] **4.5** Reconstruct the message queue: deserialize each string in `messages` via `Serializer[Msg]`. Add a `private[actors] def enqueueRecovered(msgs: List[Msg]): Unit` method to `BaseActor` that adds `(msg, None)` entries directly to the `msgs` queue (bypassing `msgStream`). This must happen **after** the actor is built but **before** `initialize()` is called, so messages are waiting when the actor starts.
-- [ ] **4.6** Reconstruct the actor using `ActorBuilder[Msg, State](deserializedState)` with `.withId(ActorId(data.id))`, `.withHeartbeatId(data.heartbeatId)`, and the behavior/lifecycle ids from steps 4.2–4.3. For tags: `ActorTag` is an open trait (users define their own), so only the well-known tags can be mapped back from strings — add a `private[actors] def tagFromName(name: String): Option[ActorTag]` helper in `ActorTag`'s companion that maps `"log"`→`Log`, `"stats"`→`Stats`, `"system"`→`System`, `"child"`→`Child`, and returns `None` for unknown names (log a warning for each unknown tag and skip it). Build with `initialize = false`, then enqueue messages (step 4.5), then call `initialize()`.
-- [ ] **4.7** Handle `parent` and `system` fields: these are `ActorId` strings. Log them at debug level. The recovered actor cannot automatically re-link to parent/system instances yet - this functionality will be implemented in v2 (not documented yet).
+- [ ] **4.6** Reconstruct the actor using `ActorBuilder[Msg, State](deserializedState)` with `.withId(ActorId(data.id))`, `.withHeartbeatId(data.heartbeatId)`, and the behavior/lifecycle/fail ids from steps 4.2–4.3 (via `.addOnInit(...)`, `.addOnInitFailed(...)`, etc.). For tags: `ActorTag` is an open trait (users define their own), so only the well-known tags can be mapped back from strings — add a `private[actors] def tagFromName(name: String): Option[ActorTag]` helper in `ActorTag`'s companion that maps `"log"`→`Log`, `"stats"`→`Stats`, `"system"`→`System`, `"child"`→`Child`, and returns `None` for unknown names (log a warning for each unknown tag and skip it). Build with `initialize = false`, then enqueue messages (step 4.5), then call `initialize()`.
+- [ ] **4.7** Handle `parent` and `system` fields: these are `ActorId` values. Log them at debug level. The recovered actor cannot automatically re-link to parent/system instances yet - this functionality will be implemented in v2 (not documented yet).
 - [ ] **4.8** Handle `children` field: log the child ids at debug level. Do NOT attempt to recover children automatically (per spec). Document that each child must be recovered separately by its own id. This functionality will be implemented in v2 (not documented yet).
 - [ ] **4.9** Create tests in `PersistenceSpec` that cover `Persistence.recover`. Take notice that `parent`, `system`, and `children` cannot be recovered yet.
 
@@ -227,7 +256,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 
 - [ ] **6.0** Some of those tests should already be implemented at the end of the previous steps. Only implement those that cover functionality not yet covered by existing ones.
 - [ ] **6.1** Define test fixtures: a simple `Msg` enum (e.g., `case class Increment(n: Int)`, `case object GetCount`), a simple `State` case class (e.g., `case class Counter(count: Int)`), and their `Serializer` implementations using upickle.
-- [ ] **6.2** Implement an in-memory `Persist` for tests: a `ConcurrentHashMap[String, ActorData]` backing `persist` and `recover`. Also implement a failure-injecting variant that returns `Failure` on demand.
+- [ ] **6.2** Implement an in-memory `Persist` for tests: a `ConcurrentHashMap[ActorId, ActorData]` backing `persist` and `recover`. Also implement a failure-injecting variant that returns `Failure` on demand.
 - [ ] **6.3** Test `Serializer` round-trip: serialize then deserialize returns the original value.
 - [ ] **6.4** Test `Persistence.persist(actor)` on-demand: build an actor with state, a behavior, lifecycle behaviors, tags, and messages in the queue; call `persist`; verify the stored `ActorData` has all fields populated correctly.
 - [ ] **6.5** Test `Persistence.recover(actorId)`: persist an actor, then recover it; verify the recovered actor has the same state, same behavior stack, same tags, and can process messages.

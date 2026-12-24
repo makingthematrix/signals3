@@ -12,7 +12,7 @@ import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.DurationLong
 import scala.reflect.ClassTag
 import scala.util.chaining.*
-import scala.util.{Failure, Success}
+import scala.util.{Failure, Success, Try}
 
 /**
 	* A lightweight actor that can be used to process messages asynchronously.
@@ -171,6 +171,10 @@ trait Actor[Msg, State] extends Identifiable[ActorId] with CanBeClosed with CanB
 	def system: Option[ActorSystem[?]]
 	
 	val tags: Set[ActorTag] = Set.empty
+
+	/** Returns a serializable snapshot of this actor's state, for persistence.
+	  * Implemented by [[BaseActor]]; used by [[Persistence.persist]]. */
+	def toActorData(using Serializer[Msg], Serializer[State]): Try[ActorData]
 }
 
 object Actor {

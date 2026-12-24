@@ -13,9 +13,9 @@ object BehId {
 	inline def apply(id: String): BehId = id
 	inline def unapply(id: BehId): Option[String] = if (id.isEmpty) None else Some(id)
 	inline def prefix(p: String): BehId = IdGenerator.generate(p)
-	
-	extension (id: BehId) {
-		inline def emptyOrSame(otherId: BehId): Boolean = id.isEmpty || id == otherId
+
+	extension (id: BehId | TBehId) {
+		inline def emptyOrSame(otherId: BehId | TBehId): Boolean = id.isEmpty || id == otherId
 		inline def isEmpty: Boolean = id.isEmpty
 		inline def nonEmpty: Boolean = !isEmpty
 		inline def str: String = id

@@ -1,6 +1,7 @@
 package io.github.makingthematrix.signals3.actors
 
-import io.github.makingthematrix.signals3.actors.Actor
+import io.github.makingthematrix.signals3.{BehId, FailId, PBehId, TBehId}
+
 import scala.annotation.unused
 import scala.concurrent.ExecutionContext
 import scala.util.{Success, Try}
@@ -9,7 +10,7 @@ import scala.util.{Success, Try}
 	* Converts a value of type `T` to a string and back, for persistence.
 	*
 	* The user provides implementations for their message (`Msg`) and state (`State`) types.
-	* The library uses these to turn actor data into the string-only [[ActorData]] form and back.
+	* The library uses these to turn actor data into the [[ActorData]] form and back.
 	* Implementations should be deterministic: serializing the same value twice must produce
 	* the same string, and `deserialize(serialize(t))` must equal `t`.
 	*
@@ -25,20 +26,26 @@ trait Serializer[T] {
 /**
 	* A serializable snapshot of an actor's state, used by [[Persist]] to store and recover actors.
 	*
-	* All fields are strings or collections of strings — no `Option`, no generics, no custom types.
-	* Empty string signifies the absence of a value (consistent with `ActorId.Empty` elsewhere
-	* in the codebase). This keeps the snapshot serializable by any JSON library without
-	* custom serializers for the framework types.
+	* Id fields use their opaque types (`ActorId`, `PBehId`, `BehId | TBehId`, `FailId`,
+	* `HeartBeatId`) — all `String` at runtime, so JSON serialization works without custom
+	* serializers. Use `.str` on any id to get its string form. `state`, `tags`, and `messages`
+	* are plain strings (serialized user data). An empty id (e.g. `ActorId.Empty`) signifies
+	* the absence of a value.
 	*
 	* @param version schema version for future evolution; currently always `1` and unused
 	* @param id the actor's id
 	* @param state the internal state, serialized via `Serializer[State]`
-	* @param behaviorStack the behavior stack ids (top-first), as `PBehId` strings
+	* @param behaviorStack the behavior stack ids (top-first)
 	* @param onInit ids of the `onInit` lifecycle behaviors
+	* @param onInitFailed ids of the `onInitFailed` failure behaviors
 	* @param onPause ids of the `onPause` lifecycle behaviors
+	* @param onPauseFailed ids of the `onPauseFailed` failure behaviors
 	* @param onUnpause ids of the `onUnpause` lifecycle behaviors
+	* @param onUnpauseFailed ids of the `onUnpauseFailed` failure behaviors
 	* @param onClose ids of the `onClose` lifecycle behaviors
+	* @param onCloseFailed ids of the `onCloseFailed` failure behaviors
 	* @param onBeat ids of the `onBeat` lifecycle behaviors
+	* @param onBeatFailed ids of the `onBeatFailed` failure behaviors
 	* @param heartbeatId the persistence id of the heartbeat strategy (see [[HeartBeatStrategy]]);
 	*                    empty if none
 	* @param children ids of the child actors; empty if none. Children are not persisted
@@ -51,18 +58,23 @@ trait Serializer[T] {
 	*/
 final case class ActorData(
 	@unused version: Int = 1,
-	id: String,
+	id: ActorId,
 	state: String,
-	behaviorStack: List[String],
-	onInit: Set[String],
-	onPause: Set[String],
-	onUnpause: Set[String],
-	onClose: Set[String],
-	onBeat: Set[String],
+	behaviorStack: List[PBehId],
+	onInit: Set[BehId | TBehId],
+	onInitFailed: Set[FailId],
+	onPause: Set[BehId | TBehId],
+	onPauseFailed: Set[FailId],
+	onUnpause: Set[BehId | TBehId],
+	onUnpauseFailed: Set[FailId],
+	onClose: Set[BehId | TBehId],
+	onCloseFailed: Set[FailId],
+	onBeat: Set[BehId | TBehId],
+	onBeatFailed: Set[FailId],
 	heartbeatId: HeartBeatId,
-	children: Set[String],
-	parent: String,
-	system: String,
+	children: Set[ActorId],
+	parent: ActorId,
+	system: ActorId,
 	tags: Set[String],
 	messages: List[String]
 )
@@ -80,7 +92,7 @@ trait Persist {
 	/** Stores a snapshot of an actor. */
 	def persist(data: ActorData): Try[Unit]
 	/** Loads the snapshot for the given actor id, or `None` if none exists. */
-	def recover(actorId: String): Try[Option[ActorData]]
+	def recover(actorId: ActorId): Try[Option[ActorData]]
 }
 
 /**
@@ -95,7 +107,7 @@ object Persistence {
 	/** The default no-op backend: `persist` succeeds immediately, `recover` finds nothing. */
 	private val noOpPersist: Persist = new Persist {
 		def persist(data: ActorData): Try[Unit] = Success(())
-		def recover(actorId: String): Try[Option[ActorData]] = Success(None)
+		def recover(actorId: ActorId): Try[Option[ActorData]] = Success(None)
 	}
 
 	@volatile private var instance: Persist = noOpPersist
@@ -111,15 +123,16 @@ object Persistence {
 
 	/**
 		* Persists a snapshot of the given actor using the current [[Persist]] backend.
-		*
-		* Implemented in Phase 2 — requires `toActorData` on `BaseActor`.
+		* Extracts the actor's data via `toActorData`, then stores it. A failure in
+		* either step is returned as a `Failure`.
 		*/
-	def persist[Msg, State](actor: Actor[Msg, State])(using Serializer[Msg], Serializer[State]): Try[Unit] = ???
+	def persist[Msg, State](actor: Actor[Msg, State])(using Serializer[Msg], Serializer[State]): Try[Unit] =
+		actor.toActorData.flatMap(instance.persist)
 
 	/**
 		* Recovers an actor from its persisted snapshot using the current [[Persist]] backend.
 		*
 		* Implemented in Phase 4 — requires the full recovery process.
 		*/
-	def recover[Msg, State](actorId: String)(using Serializer[Msg], Serializer[State], ExecutionContext): Try[Option[Actor[Msg, State]]] = ???
+	def recover[Msg, State](actorId: ActorId)(using Serializer[Msg], Serializer[State], ExecutionContext): Try[Option[Actor[Msg, State]]] = ???
 }

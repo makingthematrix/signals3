@@ -55,15 +55,20 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 	                                                           val pbehId: PBehId = PBehId.Empty,
 	                                                           val heartbeatId: HeartBeatId = defBeat.toId,
 	                                                           val onInitIds: Set[BehId | TBehId] = Set.empty,
+	                                                           val onInitFailIds: Set[FailId] = Set.empty,
 	                                                           val useSerialDispatch: Boolean = false,
 	                                                           val executionContext: Option[ExecutionContext] = None,
 	                                                           val tags: Set[ActorTag] = Set.empty,
 	                                                           val onBeatIds: Set[TBehId] = Set.empty,
+	                                                           val onBeatFailIds: Set[FailId] = Set.empty,
 	                                                           val parent: Option[ActorRef[?]] = None,
 	                                                           val system: Option[ActorSystem[?]] = None,
 	                                                           val onPauseIds: Set[BehId] = Set.empty,
+	                                                           val onPauseFailIds: Set[FailId] = Set.empty,
 	                                                           val onUnpauseIds: Set[BehId] = Set.empty,
+	                                                           val onUnpauseFailIds: Set[FailId] = Set.empty,
 	                                                           val onCloseIds: Set[BehId] = Set.empty,
+	                                                           val onCloseFailIds: Set[FailId] = Set.empty,
 	                                                           val beatFuncs: List[TF[Msg, State]] = Nil
                                      ) {
 
@@ -74,19 +79,25 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
                    pbehId: PBehId = pbehId,
                    heartbeatId: HeartBeatId = heartbeatId,
                    onInitIds: Set[BehId | TBehId] = onInitIds,
+                   onInitFailIds: Set[FailId] = onInitFailIds,
                    useSerialDispatch: Boolean = useSerialDispatch,
                    executionContext: Option[ExecutionContext] = executionContext,
                    tags: Set[ActorTag] = tags,
                    onBeatIds: Set[TBehId] = onBeatIds,
+                   onBeatFailIds: Set[FailId] = onBeatFailIds,
                    parent: Option[ActorRef[?]] = parent,
                    system: Option[ActorSystem[?]] = system,
                    onPauseIds: Set[BehId] = onPauseIds,
+                   onPauseFailIds: Set[FailId] = onPauseFailIds,
                    onUnpauseIds: Set[BehId] = onUnpauseIds,
+                   onUnpauseFailIds: Set[FailId] = onUnpauseFailIds,
                    onCloseIds: Set[BehId] = onCloseIds,
+                   onCloseFailIds: Set[FailId] = onCloseFailIds,
                    beatFuncs: List[TF[Msg, State]] = beatFuncs
                   ): ActorBuilder[Msg, State] =
-    new ActorBuilder(id, state, pbehId, heartbeatId, onInitIds, useSerialDispatch, executionContext,
-      tags, onBeatIds, parent, system, onPauseIds, onUnpauseIds, onCloseIds, beatFuncs)
+    new ActorBuilder(id, state, pbehId, heartbeatId, onInitIds, onInitFailIds, useSerialDispatch, executionContext,
+      tags, onBeatIds, onBeatFailIds, parent, system, onPauseIds, onPauseFailIds, onUnpauseIds, onUnpauseFailIds,
+      onCloseIds, onCloseFailIds, beatFuncs)
 
   /**
     * Sets the id of the actor.
@@ -240,6 +251,20 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 
   inline def withNoInit(p: => Boolean): ActorBuilder[Msg, State] = if (p) withNoInit() else this
 
+  // --- Init failure behaviors ---
+
+  inline def addOnInitFailedIds(newIds: Iterable[FailId]): ActorBuilder[Msg, State] =
+    copy(onInitFailIds = onInitFailIds ++ newIds)
+
+  inline def addOnInitFailed(id: FailId): ActorBuilder[Msg, State] = addOnInitFailedIds(List(id))
+
+  /** Registers an init failure function in [[Behaviors]] under a generated id and adds that id
+    * to the init fail ids (readable through `onInitFailIds`). */
+  inline def addOnInitFailedF(f: Throwable => Any): ActorBuilder[Msg, State] =
+    addOnInitFailed(Behaviors.registerFailCase(f, "onInitFailed"))
+
+  inline def withNoInitFailed(): ActorBuilder[Msg, State] = copy(onInitFailIds = Set.empty)
+
   /**
    * Sets the ids of the pause behaviors - functions registered in [[Behaviors]]
    * which will run every time the actor is paused.
@@ -285,6 +310,18 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 
   inline def withNoPause(p: => Boolean): ActorBuilder[Msg, State] =
     if (p) withNoPause() else this
+
+  // --- Pause failure behaviors ---
+
+  inline def addOnPauseFailedIds(newIds: Iterable[FailId]): ActorBuilder[Msg, State] =
+    copy(onPauseFailIds = onPauseFailIds ++ newIds)
+
+  inline def addOnPauseFailed(id: FailId): ActorBuilder[Msg, State] = addOnPauseFailedIds(List(id))
+
+  inline def addOnPauseFailedF(f: Throwable => Any): ActorBuilder[Msg, State] =
+    addOnPauseFailed(Behaviors.registerFailCase(f, "onPauseFailed"))
+
+  inline def withNoPauseFailed(): ActorBuilder[Msg, State] = copy(onPauseFailIds = Set.empty)
 
   /**
    * Sets the ids of the unpause behaviors - functions registered in [[Behaviors]]
@@ -332,6 +369,18 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
   inline def withNoUnpause(p: => Boolean): ActorBuilder[Msg, State] =
     if (p) withNoUnpause() else this
 
+  // --- Unpause failure behaviors ---
+
+  inline def addOnUnpauseFailedIds(newIds: Iterable[FailId]): ActorBuilder[Msg, State] =
+    copy(onUnpauseFailIds = onUnpauseFailIds ++ newIds)
+
+  inline def addOnUnpauseFailed(id: FailId): ActorBuilder[Msg, State] = addOnUnpauseFailedIds(List(id))
+
+  inline def addOnUnpauseFailedF(f: Throwable => Any): ActorBuilder[Msg, State] =
+    addOnUnpauseFailed(Behaviors.registerFailCase(f, "onUnpauseFailed"))
+
+  inline def withNoUnpauseFailed(): ActorBuilder[Msg, State] = copy(onUnpauseFailIds = Set.empty)
+
   /**
    * Sets the ids of the close behaviors - functions registered in [[Behaviors]]
    * which will run when the actor is closed.
@@ -377,6 +426,18 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 
   inline def withNoClose(p: => Boolean): ActorBuilder[Msg, State] =
     if (p) withNoClose() else this
+
+  // --- Close failure behaviors ---
+
+  inline def addOnCloseFailedIds(newIds: Iterable[FailId]): ActorBuilder[Msg, State] =
+    copy(onCloseFailIds = onCloseFailIds ++ newIds)
+
+  inline def addOnCloseFailed(id: FailId): ActorBuilder[Msg, State] = addOnCloseFailedIds(List(id))
+
+  inline def addOnCloseFailedF(f: Throwable => Any): ActorBuilder[Msg, State] =
+    addOnCloseFailed(Behaviors.registerFailCase(f, "onCloseFailed"))
+
+  inline def withNoCloseFailed(): ActorBuilder[Msg, State] = copy(onCloseFailIds = Set.empty)
 
   /**
    * Configures the actor to use a serial dispatch queue.
@@ -489,6 +550,18 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 
   inline def withNoBeatIf(p: => Boolean): ActorBuilder[Msg, State] = if (p) withNoBeat() else this
 
+  // --- Beat failure behaviors ---
+
+  inline def addOnBeatFailedIds(newIds: Iterable[FailId]): ActorBuilder[Msg, State] =
+    copy(onBeatFailIds = onBeatFailIds ++ newIds)
+
+  inline def addOnBeatFailed(id: FailId): ActorBuilder[Msg, State] = addOnBeatFailedIds(List(id))
+
+  inline def addOnBeatFailedF(f: Throwable => Any): ActorBuilder[Msg, State] =
+    addOnBeatFailed(Behaviors.registerFailCase(f, "onBeatFailed"))
+
+  inline def withNoBeatFailed(): ActorBuilder[Msg, State] = copy(onBeatFailIds = Set.empty)
+
   inline def withParent[P](parent: Actor[P, ?]): ActorBuilder[Msg, State] =
     withParent(LocalActorRef(parent))
 
@@ -542,6 +615,12 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 	  }
     validInits.foreach(actor.onInit)
 
+	  val (validInitFails, invalidInitFails) = onInitFailIds.partition(Behaviors.isRegistered)
+	  if (invalidInitFails.nonEmpty) {
+		  Logger.error(id.str, s"Invalid onInit fail ids found when building the actor: $invalidInitFails")
+	  }
+	  validInitFails.foreach(actor.onInitFailedId)
+
 	  if (!pbehId.isEmpty) {
 		  if (Behaviors.isRegistered(pbehId)) actor.setBehavior(pbehId)
 		  else {
@@ -557,11 +636,23 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 	  // the beat TFs are adapted with the built actor now - the functions close over it
 	  beatFuncs.foreach(actor.onBeat)
 
+	  val (validBeatFails, invalidBeatFails) = onBeatFailIds.partition(Behaviors.isRegistered)
+	  if (invalidBeatFails.nonEmpty) {
+		  Logger.error(id.str, s"Invalid onBeat fail ids found when building the actor: $invalidBeatFails")
+	  }
+	  validBeatFails.foreach(actor.onBeatFailedId)
+
     val (validPauses, invalidPauses) = onPauseIds.partition(Behaviors.isRegistered)
 	  if (invalidPauses.nonEmpty) {
 		  Logger.error(id.str, s"Invalid onPause ids found when building the actor: $invalidPauses")
 	  }
 	  validPauses.foreach(actor.onPause)
+
+	  val (validPauseFails, invalidPauseFails) = onPauseFailIds.partition(Behaviors.isRegistered)
+	  if (invalidPauseFails.nonEmpty) {
+		  Logger.error(id.str, s"Invalid onPause fail ids found when building the actor: $invalidPauseFails")
+	  }
+	  validPauseFails.foreach(actor.onPauseFailedId)
 
 	  val (validUnpauses, invalidUnpauses) = onUnpauseIds.partition(Behaviors.isRegistered)
 	  if (invalidUnpauses.nonEmpty) {
@@ -569,11 +660,23 @@ final class ActorBuilder[Msg : ClassTag, State : ClassTag] (
 	  }
 	  validUnpauses.foreach(actor.onUnpause)
 
+	  val (validUnpauseFails, invalidUnpauseFails) = onUnpauseFailIds.partition(Behaviors.isRegistered)
+	  if (invalidUnpauseFails.nonEmpty) {
+		  Logger.error(id.str, s"Invalid onUnpause fail ids found when building the actor: $invalidUnpauseFails")
+	  }
+	  validUnpauseFails.foreach(actor.onUnpauseFailedId)
+
 	  val (validCloses, invalidCloses) = onCloseIds.partition(Behaviors.isRegistered)
 	  if (invalidCloses.nonEmpty) {
 		  Logger.error(id.str, s"Invalid onClose ids found when building the actor: $invalidCloses")
 	  }
 	  validCloses.foreach(actor.onClose)
+
+	  val (validCloseFails, invalidCloseFails) = onCloseFailIds.partition(Behaviors.isRegistered)
+	  if (invalidCloseFails.nonEmpty) {
+		  Logger.error(id.str, s"Invalid onClose fail ids found when building the actor: $invalidCloseFails")
+	  }
+	  validCloseFails.foreach(actor.onCloseFailedId)
 
 	  if (initialize) actor.initialize()
     actor

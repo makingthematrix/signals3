@@ -54,6 +54,15 @@ private[signals3] final class BehaviorRegistry(name: String) {
 	// There is no run order of the behaviors.
 	private val behs = ConcurrentHashMap.newKeySet[BehId | TBehId]()
 	private val fails = ConcurrentHashMap.newKeySet[FailId]()
+
+	// An immutable snapshot of the behavior ids currently attached to this registry.
+	// Weakly consistent: may miss an id added concurrently - acceptable for a persistence snapshot.
+	// Used by the persistence feature (ActorData) to capture the lifecycle behavior ids.
+	inline def ids: Set[BehId | TBehId] = behs.asScala.toSet
+
+	// An immutable snapshot of the failure behavior ids currently attached to this registry.
+	// Same consistency guarantees as `ids`.
+	inline def failIds: Set[FailId] = fails.asScala.toSet
 	// The ids registered by `addOneShot`/`addFailOneShot`. They are the only ids unregistered from
 	// Behaviors automatically - after a successful run of the event. Everything else stays there
 	// until the user unregisters it manually.
