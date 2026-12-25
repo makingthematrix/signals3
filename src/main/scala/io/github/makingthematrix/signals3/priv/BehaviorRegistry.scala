@@ -55,14 +55,20 @@ private[signals3] final class BehaviorRegistry(name: String) {
 	private val behs = ConcurrentHashMap.newKeySet[BehId | TBehId]()
 	private val fails = ConcurrentHashMap.newKeySet[FailId]()
 
-	// An immutable snapshot of the behavior ids currently attached to this registry.
+	// An immutable snapshot of the behavior ids currently attached to this registry,
+	// EXCLUDING one-shot ids. One-shot behaviors are consumables bound to the original
+	// actor instance — their closures capture `this`. Persisting them would re-attach
+	// the original actor's closures to a recovered actor (a cross-actor bug).
+	// Only id-based registrations (addId) survive persistence.
 	// Weakly consistent: may miss an id added concurrently - acceptable for a persistence snapshot.
 	// Used by the persistence feature (ActorData) to capture the lifecycle behavior ids.
-	inline def ids: Set[BehId | TBehId] = behs.asScala.toSet
+	inline def ids: Set[BehId | TBehId] = behs.asScala.toSet.filterNot(oneshots.contains)
 
-	// An immutable snapshot of the failure behavior ids currently attached to this registry.
+	// An immutable snapshot of the failure behavior ids currently attached to this registry,
+	// EXCLUDING one-shot ids. Same rationale as `ids` — one-shot fail handlers are bound
+	// to the original actor instance.
 	// Same consistency guarantees as `ids`.
-	inline def failIds: Set[FailId] = fails.asScala.toSet
+	inline def failIds: Set[FailId] = fails.asScala.toSet.filterNot(oneshots.contains)
 	// The ids registered by `addOneShot`/`addFailOneShot`. They are the only ids unregistered from
 	// Behaviors automatically - after a successful run of the event. Everything else stays there
 	// until the user unregisters it manually.

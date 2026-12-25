@@ -42,7 +42,8 @@ lazy val root = (project in file("."))
   .settings(
     name := "signals3",
     libraryDependencies ++= Seq(
-      "org.scalameta" %% "munit" % "1.3.6" % Test
+      "org.scalameta" %% "munit" % "1.3.6" % Test,
+      "com.lihaoyi" %% "upickle" % "4.4.3" % Test
     ),
     scalacOptions ++= standardOptions ++ scala3Options
   )

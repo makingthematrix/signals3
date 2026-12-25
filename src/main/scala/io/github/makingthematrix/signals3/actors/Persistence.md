@@ -91,16 +91,16 @@ Persistence fires in two ways:
 |---|---|---|
 | `state` | `_state: State` | Serialized via `Serializer[State]` |
 | `behaviorStack` | `mutable.Stack[PBehId]` | Full stack, not just the top |
-| `onInit` | lifecycle registry | `Set[BehId \| TBehId]` |
-| `onInitFailed` | lifecycle registry | `Set[FailId]` |
-| `onPause` | lifecycle registry | `Set[BehId \| TBehId]` |
-| `onPauseFailed` | lifecycle registry | `Set[FailId]` |
-| `onUnpause` | lifecycle registry | `Set[BehId \| TBehId]` |
-| `onUnpauseFailed` | lifecycle registry | `Set[FailId]` |
-| `onClose` | lifecycle registry | `Set[BehId \| TBehId]` |
-| `onCloseFailed` | lifecycle registry | `Set[FailId]` |
-| `onBeat` | lifecycle registry | `Set[BehId \| TBehId]` |
-| `onBeatFailed` | lifecycle registry | `Set[FailId]` |
+| `onInit` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (one-shots excluded) |
+| `onInitFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (one-shots excluded) |
+| `onPause` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (one-shots excluded) |
+| `onPauseFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (one-shots excluded) |
+| `onUnpause` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (one-shots excluded) |
+| `onUnpauseFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (one-shots excluded) |
+| `onClose` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (one-shots excluded) |
+| `onCloseFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (one-shots excluded) |
+| `onBeat` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (one-shots excluded) |
+| `onBeatFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (one-shots excluded) |
 | `heartbeatId` | `heartbeat: HeartBeatStrategy` | Registry id (see below) |
 | `children` | `ConcurrentHashMap[ActorId, AnyActorRef]` | IDs only, **no recursion** — each child persists itself |
 | `parent` | `Option[ActorRef[?]]` | `ActorId`; empty = none |
@@ -112,6 +112,7 @@ Persistence fires in two ways:
 - The `sysMsgs` queue — system messages are transient control messages. We may revisit this decision in a later version, once we know better how the persistence feature works in practice.
 - Pending ask `Promise` handles — they cannot be serialized; pending asks are dropped on persist.
 - Child actor data — children are persisted separately, not recursively.
+- **One-shot lifecycle behavior ids** — one-shots are consumables bound to the original actor instance (their closures capture the actor reference). Only id-based registrations (`addId`/`addFailId`) survive persistence. Use id-based registration if you need lifecycle behaviors to survive recovery.
 
 ## Heartbeat strategy registry
 
@@ -233,10 +234,11 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - **Fail ids added post-review**: Each lifecycle registry has a `fails` set (`Set[FailId]`) alongside the `behs` set. Added `failIds` accessor to `BehaviorRegistry`, `onInitFailIds`/`onPauseFailIds`/`onUnpauseFailIds`/`onCloseFailIds`/`onBeatFailIds` accessors to the lifecycle traits, corresponding `onInitFailed`/`onPauseFailed`/`onUnpauseFailed`/`onCloseFailed`/`onBeatFailed` fields to `ActorData`, and `addOn*Failed`/`addOn*FailedF`/`addOn*FailedIds` methods to `ActorBuilder`. The `buildActor` method attaches fail ids via `onInitFailedId`/`onPauseFailedId`/etc., same partition-and-validate pattern as behavior ids.
 - **Review finding f1 (accepted)**: The abstract `private[actors] def toActorData` on the public `Actor` trait means `Actor` cannot be extended outside the `actors` package. Added a scaladoc note directing users to `ActorBuilder`/`Actor.apply` instead of subclassing.
 - **Review finding f2 (addressed)**: Added a comprehensive test covering lifecycle ids, fail ids, system, parent, and tags. Multi-entry behavior stack and children coverage deferred to Phase 6 (requires initialized actor for system message processing; `initialize=false` keeps one-shot registries intact for snapshotting).
-- **BaseActor internal behaviors in snapshots**: `BaseActor`'s constructor adds its own `onInit` behavior (starts the beat, registers with system) via `addOneShot`, plus `onInitFailed`/`onPauseFailed`/`onCloseFailed` handlers. When persisting an uninitialized actor, these internal ids appear in the snapshot. This is correct — the snapshot captures everything. Phase 4 recovery must handle this (e.g., skip well-known internal id prefixes when re-attaching).
+- **One-shot ids are excluded from persistence snapshots** (Phase 6 reviewer finding f1, fixed): `BaseActor`'s constructor adds internal `onInit`/`onInitFailed`/`onCloseFailed` handlers via `addOneShot`/`addFailOneShot`. These closures capture the original actor instance — persisting them would re-attach the original's closures to a recovered actor (a cross-actor bug: the original's `onInit` would register the *original* with the system, the original's `onInitFailed` would close the *original*). `BehaviorRegistry.ids`/`failIds` now filter out one-shot ids via `filterNot(oneshots.contains)`. Only id-based registrations (`addId`/`addFailId`) survive persistence.
+- **Known limitation — regular sugar registrations**: The sugar methods `onPause`, `onUnpause`, `onBeat`, `onPauseFailed`, `onUnpauseFailed`, `onBeatFailed` use `add`/`addFail` (regular, not one-shot). Their closures also capture the original actor instance, but they are NOT filtered from snapshots (only one-shots are). BaseActor's internal `onPauseFailed` handler is therefore persisted and re-attached to recovered actors — a milder cross-actor issue (logs with the wrong actor context, but doesn't close the wrong actor). **Only id-based registrations are fully persistence-safe.**
 - **One-shot lifecycle behaviors are consumables, not persisted** (Phase 3 review finding): `BehaviorRegistry.run()` removes one-shot ids from the registry on success. The sugar syntax (`onClose { ... }`, `onInit { ... }`) registers via `addOneShot`, so these behaviors are already gone when `persistSnapshot()` runs during shutdown — they fired and were consumed. Only id-based registrations (`onClose(behId)`, `ActorBuilder.addOnClose(behId)`) survive into the snapshot. This is consistent with the actor model: a one-shot `onInit` that already fired should not re-fire on recovery. Users who need lifecycle behaviors to survive persistence must use id-based registration. Phase 4 recovery inherits this semantics.
 - `Persistence.persist` implemented as `actor.toActorData.flatMap(instance.persist)` — serializer exceptions are caught by the `Try` in `toActorData` and returned as `Failure`.
-- 27 tests in `PersistenceSpec` (was 8 at Phase 1, +19 across Phases 2-4), 0 warnings.
+- 37 tests in `PersistenceSpec` (was 8 at Phase 1, +29 across Phases 2-6), 0 warnings.
 
 **What I did (Phase 2) :**
 - I realized I forgot about "fail ids" for each lifecycle events. They have to be stored/restored in the same way as their "not failing" counterparts.
@@ -298,32 +300,55 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - Simplified `Persistence.recoverFromData` and `Persistence.recover`
 - Changed implementation of `BaseActor.enqueueRecovered` (now it's just `enqueue` as it might find other uses).
 
-### Phase 5: Build configuration
+### Phase 5: Build configuration — DONE
 
-- [ ] **5.1** In `build.sbt`, add upickle as a **test-only** dependency to the `root` project: `"com.lihaoyi" %% "upickle" % "4.1.0" % Test` (verify the latest version at implementation time). Do NOT add it to the main `libraryDependencies`.
+- [x] **5.1** In `build.sbt`, add upickle as a **test-only** dependency to the `root` project: `"com.lihaoyi" %% "upickle" % "4.1.0" % Test` (verify the latest version at implementation time). Do NOT add it to the main `libraryDependencies`.
 
-### Phase 6: Tests (new file `PersistenceSpec.scala` in `src/test/scala/.../actors/`)
+**Implementation notes (Phase 5):**
+- Added `"com.lihaoyi" %% "upickle" % "4.4.3" % Test` to the `root` project's `libraryDependencies` (latest version at implementation time, was 4.1.0 in the TODO). Test-only scope — not added to the main dependencies. Verified: `tools/check --clean` 0/0, `PersistenceSpec` 27/27.
 
-- [ ] **6.0** Some of those tests should already be implemented at the end of the previous steps. Only implement those that cover functionality not yet covered by existing ones.
-- [ ] **6.1** Define test fixtures: a simple `Msg` enum (e.g., `case class Increment(n: Int)`, `case object GetCount`), a simple `State` case class (e.g., `case class Counter(count: Int)`), and their `Serializer` implementations using upickle.
-- [ ] **6.2** Implement an in-memory `Persist` for tests: a `ConcurrentHashMap[ActorId, ActorData]` backing `persist` and `recover`. Also implement a failure-injecting variant that returns `Failure` on demand.
-- [ ] **6.3** Test `Serializer` round-trip: serialize then deserialize returns the original value.
-- [ ] **6.4** Test `Persistence.persist(actor)` on-demand: build an actor with state, a behavior, lifecycle behaviors, tags, and messages in the queue; call `persist`; verify the stored `ActorData` has all fields populated correctly.
-- [ ] **6.5** Test `Persistence.recover(actorId)`: persist an actor, then recover it; verify the recovered actor has the same state, same behavior stack, same tags, and can process messages.
-- [ ] **6.6** Test round-trip: build actor → persist → recover → verify recovered actor behaves identically (send it a message, check the response).
-- [ ] **6.7** Test on-close trigger: build an actor with `persistOnClose = true`, close it, verify `ActorData` was stored. ~~Covered by Phase 3 tests~~ — already implemented in `PersistenceSpec`.
-- [ ] **6.8** Test recovery with missing behavior ids: persist an actor, unregister a behavior from `Behaviors`, then recover — verify the behavior is skipped and a warning is logged.
-- [ ] **6.9** Test recovery with corrupted data: make `Persist.recover` return malformed `ActorData` (e.g., invalid state string) — verify `Failure` is returned.
-- [ ] **6.10** Test recovery when no data exists: `Persist.recover` returns `Success(None)` — verify `Persistence.recover` returns `Success(None)`.
-- [ ] **6.11** Test heartbeat persistence: persist an actor with `Linear` heartbeat, recover, verify the heartbeat is restored. Repeat with a `CustomLinear` strategy registered in `HeartBeatStrategy`.
-- [ ] **6.12** Test that pending ask promises are dropped: enqueue an ask (with a promise), persist, recover — verify the recovered actor's message queue has the message but no promise attached.
-- [ ] **6.13** Test that `sysMsgs` are NOT persisted: send system messages, persist, verify `ActorData` has no trace of them.
-- [ ] **6.14** Test `HeartBeatStrategy` registry: register, get, unregister, duplicate id rejection.
-- [ ] **6.15** Test `Persistence` singleton: `set`, `reset`, default no-op behavior when unset.
+### Phase 6: Tests — DONE
 
-### Phase 7: Documentation updates
+- [x] **6.0** Some of those tests should already be implemented at the end of the previous steps. Only implement those that cover functionality not yet covered by existing ones.
+- [x] **6.1** Define test fixtures: a simple `Msg` enum (e.g., `case class Increment(n: Int)`, `case object GetCount`), a simple `State` case class (e.g., `case class Counter(count: Int)`), and their `Serializer` implementations using upickle.
+- [x] **6.2** Implement an in-memory `Persist` for tests: a `ConcurrentHashMap[ActorId, ActorData]` backing `persist` and `recover`. Also implement a failure-injecting variant that returns `Failure` on demand.
+- [x] **6.3** Test `Serializer` round-trip: serialize then deserialize returns the original value.
+- [x] **6.4** Test `Persistence.persist(actor)` on-demand: build an actor with state, a behavior, lifecycle behaviors, tags, and messages in the queue; call `persist`; verify the stored `ActorData` has all fields populated correctly.
+- [x] **6.5** Test `Persistence.recover(actorId)`: persist an actor, then recover it; verify the recovered actor has the same state, same behavior stack, same tags, and can process messages.
+- [x] **6.6** Test round-trip: build actor → persist → recover → verify recovered actor behaves identically (send it a message, check the response).
+- [x] **6.7** Test on-close trigger: build an actor with `persistOnClose = true`, close it, verify `ActorData` was stored. ~~Covered by Phase 3 tests~~ — already implemented in `PersistenceSpec`.
+- [x] **6.8** Test recovery with missing behavior ids: persist an actor, unregister a behavior from `Behaviors`, then recover — verify the behavior is skipped and a warning is logged.
+- [x] **6.9** Test recovery with corrupted data: make `Persist.recover` return malformed `ActorData` (e.g., invalid state string) — verify `Failure` is returned.
+- [x] **6.10** Test recovery when no data exists: `Persist.recover` returns `Failure(InvalidIdException)` — verify `Persistence.recover` returns `Failure`. (API changed post-Phase 4: `Success(None)` → `Failure(InvalidIdException)`.)
+- [x] **6.11** Test heartbeat persistence: persist an actor with `Linear` heartbeat, recover, verify the heartbeat is restored. Repeat with a `CustomLinear` strategy registered in `HeartBeatStrategy`.
+- [x] **6.12** Test that pending ask promises are dropped: enqueue an ask (with a promise), persist, recover — verify the recovered actor's message queue has the message but no promise attached.
+- [x] **6.13** Test that `sysMsgs` are NOT persisted: send system messages, persist, verify `ActorData` has no trace of them.
+- [x] **6.14** Test `HeartBeatStrategy` registry: register, get, unregister, duplicate id rejection.
+- [x] **6.15** Test `Persistence` singleton: `set`, `reset`, default no-op behavior when unset.
 
-- [ ] **7.1** Add Scaladoc to all new public types (`Serializer`, `Persist`, `ActorData`, `Persistence`, `HeartBeatStrategy`, `HeartBeatId`) following the existing style in the codebase.
-- [ ] **7.2** Update this `Persistence.md` file: mark completed TODO items, add implementation notes for any deviations from the original spec, and record any vulnerabilities or bugs found during implementation.
-- [ ] **7.3** If `ActorData` or the recovery process changes during implementation, run `tools/doc-refs` to verify all `File.scala:NNN` references in markdown files are still accurate.
+**Implementation notes (Phase 6):**
+- 37 tests in `PersistenceSpec` (was 27 at Phase 5, +10 in Phase 6). All 16 items covered plus 5 reviewer findings (f1-f5).
+- **Reviewer findings f1-f5 addressed**: (f1) one-shot ids now filtered from persistence snapshots via `BehaviorRegistry.ids`/`failIds` — fixes a latent cross-actor bug where recovered actors would re-attach the original's internal closures; (f2) end-to-end test (persistOnClose → initialize → process → close → recover → assert processed state); (f3) unresolvable heartbeatId → defBeat fallback test; (f4) per-message deserialization skip test; (f5) v1 boundary test (parent/system/children NOT re-linked).
+- **6.1**: Added upickle-based fixtures — `CounterMsg` enum (`Increment`/`GetCount`/`Reset`) and `CounterState` case class, both `derives ReadWriter`. Serializers use `write`/`Try(read(_)).toOption`.
+- **6.2**: `InMemoryPersist` now backed by `ConcurrentHashMap[ActorId, ActorData]`. Failure injection via `fail: Boolean` constructor flag (no separate variant class needed).
+- **6.11**: Added `CustomLinear` heartbeat recovery test — verifies the registry id is persisted and restored.
+- **6.12**: Ask promise dropping test — verifies `ActorData.messages` is `List[String]` (promises structurally excluded), and the recovered actor processes the message with no promise attached.
+- **6.13**: sysMsgs exclusion test — sends `Pause`/`Unpause` system messages alongside a regular message, verifies only the regular message appears in `ActorData.messages`.
+- **6.14**: Covered by `HeartBeatStrategySpec` (31 tests) — not duplicated in `PersistenceSpec`.
+- Items 6.3-6.10, 6.15 were already covered by tests written during Phases 2-4.
+
+**What I did (Phase 6) :**
+- Found a bug where `onPauseFailed` event ids accumulated every persistence-recovery: The old event id was recovered but also a new event was recreated under a new id. Fixed.
+- Added a test covering the whole path, together with actual persistence to a file.
+
+### Phase 7: Documentation updates — DONE
+
+- [x] **7.1** Add Scaladoc to all new public types (`Serializer`, `Persist`, `ActorData`, `Persistence`, `HeartBeatStrategy`, `HeartBeatId`) following the existing style in the codebase.
+- [x] **7.2** Update this `Persistence.md` file: mark completed TODO items, add implementation notes for any deviations from the original spec, and record any vulnerabilities or bugs found during implementation.
+- [x] **7.3** If `ActorData` or the recovery process changes during implementation, run `tools/doc-refs` to verify all `File.scala:NNN` references in markdown files are still accurate.
+
+**Implementation notes (Phase 7):**
+- **7.1**: Added Scaladoc to `HeartBeatId` (opaque type + companion object + key methods) — previously had none. Added Scaladoc to `HeartBeatStrategy.register(strategy)` and `HeartBeatStrategy.toId`. Fixed stale Scaladoc in `Persistence.recover` (was documenting the old `Success(None)` API) and `noOpPersist`. All other types (`Serializer`, `Persist`, `ActorData`, `Persistence`) already had adequate Scaladoc from earlier phases.
+- **7.2**: All phase checkboxes marked DONE. Implementation notes present for every phase. Deviations documented: opaque types in `ActorData`, serializer context bounds (not optional params), `Persist.recover` breaking change (`Option` removed), one-shot id filtering (f1 bug fix), deterministic fail id for `onPauseFailed` (accumulation fix), `onBeat` intentionally `TBehId`-only, known limitation with regular sugar registrations.
+- **7.3**: `tools/doc-refs Persistence.md` passes. The full-repo `tools/doc-refs` reports 23 stale refs in `LogActor.md` — all pre-existing (references to `ActorImpl.scala`, renamed to `BaseActor.scala` before the persistence work began). Not in Phase 7 scope.
 

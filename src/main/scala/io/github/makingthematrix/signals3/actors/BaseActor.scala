@@ -8,6 +8,7 @@ import io.github.makingthematrix.signals3.Behaviors.*
 import io.github.makingthematrix.signals3.actors.LogActor.LogMsg
 import io.github.makingthematrix.signals3.actors.LogActor.LogMsg.*
 import io.github.makingthematrix.signals3.actors.SystemMsg.{Done, Ref, WrappedMsg}
+import io.github.makingthematrix.signals3.FailId.*
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -457,8 +458,17 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
 		close()
 	}
 
-	onPauseFailed { t => logError(s"Failed to pause actor $id: ${t.getMessage}", t, tryFallback = true) }
 	onCloseFailed { t =>  logError(s"Failed to close actor $id: ${t.getMessage}", t, tryFallback = true) }
+	
+	/*
+	`onInitFailed` and `onCloseFailed` are so-called "one shots". They are not persisted and are expected to be recreated,
+	 if necessary. On contrary,`onPauseFailed` can be called many times and should survive persistence-recovery. For that,
+	 it needs to be registered in `Behaviors` under a stable `FailId`.
+	 */
+	Behaviors.registerFail(
+		s"fail-onpause-for-$id".fail -> { t => logError(s"Failed to pause actor $id: ${t.getMessage}", t, tryFallback = true) },
+	)
+	onPauseFailedId(s"fail-onpause-for-$id".fail)
 
 	override def initialize(): Boolean = if (!initialized.getAndSet(true)) {
 		if (runOnInit(this)) { logDebug(s"The actor $id initialized"); true } else {
@@ -598,3 +608,4 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
 		)
 	}
 }
+

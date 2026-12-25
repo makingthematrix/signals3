@@ -146,7 +146,8 @@ trait Persist {
 	* inside `BaseActor.shutdown()` (Phase 3).
 	*/
 object Persistence {
-	/** The default no-op backend: `persist` succeeds immediately, `recover` finds nothing. */
+	/** The default no-op backend: `persist` succeeds immediately, `recover` fails with
+	  * [[Actor.InvalidIdException]] (no data is ever stored). */
 	private val noOpPersist: Persist = new Persist {
 		def persist(data: ActorData): Try[Unit] = Success(())
 		def recover(actorId: ActorId): Try[ActorData] = Failure(Actor.InvalidIdException(actorId))
@@ -174,8 +175,8 @@ object Persistence {
 		* Recovers an actor from its persisted snapshot using the current [[Persist]] backend.
 		*
 		* The recovery process:
-		* 1. Fetches [[ActorData]] from the backend. `None` → `Success(None)`.
-		* 2. Deserializes the state. Malformed data → `Failure`.
+		* 1. Fetches [[ActorData]] from the backend. Not found → `Failure(InvalidIdException)`.
+		* 2. Deserializes the state. Malformed data → `Failure(DeserializationException)`.
 		* 3. Rebuilds the actor via [[ActorBuilder]] with id, heartbeat, tags, and lifecycle behaviors.
 		* 4. Rebuilds the behavior stack (persisted top-first, pushed bottom-first).
 		* 5. Enqueues deserialized pending messages.
@@ -183,6 +184,7 @@ object Persistence {
 		*
 		* Parent, system, and children are logged but not re-linked — that is a v2 feature.
 		* Unregistered behavior ids and unknown tags are skipped with a warning.
+		* One-shot lifecycle ids are excluded from snapshots (they capture the original actor).
 		*/
 	def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}]
 						 (actorId: ActorId)(using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable] =

@@ -20,6 +20,8 @@ enum HeartBeatStrategy(val timeout: FiniteDuration) {
 	case CustomLinear(interval: () => FiniteDuration, tm: FiniteDuration = 5.second)                  extends HeartBeatStrategy(tm)
 	case CustomReactive(interval: (hasMsg: Boolean) => FiniteDuration, tm: FiniteDuration = 5.second) extends HeartBeatStrategy(tm)
 	
+	/** The persistence id of this strategy — the serialized form for `Linear`/`Reactive`,
+	  * the registry id for custom strategies. See [[HeartBeatStrategy.idOf]]. */
 	def toId: HeartBeatId = HeartBeatStrategy.idOf(this)
 }
 
@@ -64,6 +66,15 @@ object HeartBeatStrategy {
 		}
 	}
 
+	/** Registers a strategy and returns its persistence id.
+	  *
+	  * For `Linear`/`Reactive`, the serialized form is returned and the registry is not
+	  * touched. For custom strategies, a new registry id is generated and the strategy
+	  * is stored under it.
+	  *
+	  * @param strategy the strategy to register
+	  * @return the persistence id — serialized form or generated registry id
+	  */
 	def register(strategy: HeartBeatStrategy): HeartBeatId = lock.synchronized {
 		val id = idOf(strategy)
 		if (id.nonEmpty) id else {
