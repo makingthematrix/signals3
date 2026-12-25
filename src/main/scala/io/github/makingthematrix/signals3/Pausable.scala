@@ -43,7 +43,7 @@ trait CanBePaused {
 		* @param id The id of a [[Behaviors]] behavior.
 		* @return `true` if the id was added; `false` if there is no behavior registered under it.
 		*/
-	inline final def onPause(id: BehId): Boolean = pauseRegistry.addId(id)
+	inline final def onPause(id: BehId | TBehId): Boolean = pauseRegistry.addId(id)
 	
 	/**
 		* Registers a failure behavior with a function taking the exception; the function is registered
@@ -86,7 +86,7 @@ trait CanBePaused {
 		* @param id The id of a [[Behaviors]] behavior.
 		* @return `true` if the id was added; `false` if there is no behavior registered under it.
 		*/
-	inline final def onUnpause(id: BehId): Boolean = unpauseRegistry.addId(id)
+	inline final def onUnpause(id: BehId | TBehId): Boolean = unpauseRegistry.addId(id)
 	
 	/**
 		* Registers a failure behavior with a function taking the exception; the function is registered
@@ -113,8 +113,8 @@ trait CanBePaused {
 		onUnpauseFailed(_ => signal.set())
 	}
 	
-	inline final def removeOnPause(id: BehId): Unit = pauseRegistry.remove(id)
-	inline final def removeOnUnpause(id: BehId): Unit = unpauseRegistry.remove(id)
+	inline final def removeOnPause(id: BehId | TBehId): Unit = pauseRegistry.remove(id)
+	inline final def removeOnUnpause(id: BehId | TBehId): Unit = unpauseRegistry.remove(id)
 	inline final def remove(id: BehId): Unit = { pauseRegistry.remove(id); unpauseRegistry.remove(id) }
 
 	// Snapshots of the Pause/Unpause registry ids, for persistence (ActorData).

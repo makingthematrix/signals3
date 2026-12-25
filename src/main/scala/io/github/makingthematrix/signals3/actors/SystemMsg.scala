@@ -55,15 +55,15 @@ enum SystemMsg {
 	case SetBehavior(pbehId: PBehId)
 	case UnwindBehavior
 	case AddOnBeat(tbehId: TBehId)
-	case AddOnInit(behId: BehId)
-	case AddOnPause(behId: BehId)
-	case AddOnUnpause(behId: BehId)
-	case AddOnClose(behId: BehId)
+	case AddOnInit(behId: BehId | TBehId)
+	case AddOnPause(behId: BehId | TBehId)
+	case AddOnUnpause(behId: BehId | TBehId)
+	case AddOnClose(behId: BehId | TBehId)
 	case RemoveOnBeat(tbehId: TBehId)
-	case RemoveOnInit(behId: BehId)
-	case RemoveOnPause(behId: BehId)
-	case RemoveOnUnpause(behId: BehId)
-	case RemoveOnClose(behId: BehId)
+	case RemoveOnInit(behId: BehId | TBehId)
+	case RemoveOnPause(behId: BehId | TBehId)
+	case RemoveOnUnpause(behId: BehId | TBehId)
+	case RemoveOnClose(behId: BehId | TBehId)
 	case ResetOnBeat
 	case ResetOnInit
 	case ResetOnPause

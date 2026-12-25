@@ -61,7 +61,7 @@ trait CanBeClosed {
    * @param id The id of a [[Behaviors]] behavior.
    * @return `true` if the id was added; `false` if there is no behavior registered under it.
    */
-  inline final def onClose(id: BehId): Boolean = registry.addId(id)
+  inline final def onClose(id: BehId | TBehId): Boolean = registry.addId(id)
 
   /**
    * Registers a failure behavior with a function taking the exception; the function is registered
@@ -87,7 +87,7 @@ trait CanBeClosed {
     }
   }
 
-	inline final def removeOnClose(id: BehId): Unit = registry.remove(id)
+	inline final def removeOnClose(id: BehId | TBehId): Unit = registry.remove(id)
 
 	// Snapshot of the Close registry ids, for persistence (ActorData).
 	protected inline def onCloseIds: Set[BehId | TBehId] = registry.ids

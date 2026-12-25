@@ -222,13 +222,13 @@ object Actor {
 	/**
 		* A special type of failure indicating that the actor ID is invalid
 		*/
-	final case class InvalidIdException(id: ActorId | BehId | TBehId | PBehId | FailId) extends IllegalArgumentException(s"Invalid id: $id")
+	final case class InvalidIdException(id: ActorId | BehId | TBehId | PBehId | FailId | HeartBeatId) extends IllegalArgumentException(s"Invalid id: $id")
 	
 	/**
 		* A special type of response, indicating that an invalid actor ID was provided.
 		* @return a failed `CloseableFuture` with an `InvalidIdException`.
 		*/
-	inline def invalidId[Msg](id: ActorId | BehId | TBehId | PBehId | FailId)(using ExecutionContext): CloseableFuture[Msg] =
+	inline def invalidId[Msg](id: ActorId | BehId | TBehId | PBehId | FailId | HeartBeatId)(using ExecutionContext): CloseableFuture[Msg] =
 		CloseableFuture.failed(InvalidIdException(id))
 
 	/**

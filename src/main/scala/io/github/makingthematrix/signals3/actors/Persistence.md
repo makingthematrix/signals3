@@ -5,7 +5,7 @@ Persistence enables shutting down and restarting an actor with exactly the same 
 
 **Scope of v1**: single actors only. System-wide snapshot/restore is deferred.
 
-**Planned for v2**: persisting and recovering the whole system. This will likely start from an instance of `ActorSystem` and traverse all actors held by it, persisting each one and then recovering them in the correct order (respecting parent-child relationships). Make `Spawn` use `ActorData`.
+**Planned for v2**: persisting and recovering the whole system. This will likely start from an instance of `ActorSystem` and traverse all actors held by it, persisting each one and then recovering them in the correct order (respecting parent-child relationships). Make `Spawn` use `ActorData`. Write a serializer for SystemMsg and add them to ActorData. Add class tags to ActorData and implement logic for re-creating actors with Msg and State types known from these class tags, not before. Similarly, add a field denoting the concrete subclass of Actor - which enables logic for creating actors as subclasses of BaseActor (necessary for ActorSystem).
 
 ## Architecture
 
@@ -35,7 +35,7 @@ object Serializer {
 
 trait Persist {
   def persist(data: ActorData): Try[Unit]
-  def recover(actorId: ActorId): Try[Option[ActorData]]
+  def recover(actorId: ActorId): Try[ActorData]  // Failure(InvalidIdException) if not found
 }
 
 case class ActorData(
@@ -69,11 +69,14 @@ Id fields use their opaque types — all `String` at runtime, so JSON serializat
 object Persistence {
   def set(persist: Persist): Unit
   def persist[Msg, State](actor: Actor[Msg, State]): Try[Unit]
-  def recover[Msg : Serializer, State : Serializer](actorId: ActorId)(using ExecutionContext): Try[Option[Actor[Msg, State]]]
+  def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}]
+             (actorId: ActorId)(using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable]
 }
 ```
 
 Serializers are context bounds on `BaseActor`, `ActorBuilder`, and `ActorSystem` — not `using` clauses on individual methods. `Persistence.persist` takes no serializer arguments; they come from the actor's own context bounds via `toActorData`. `Persistence.recover` uses context bounds since it has no actor instance to draw them from.
+
+**Breaking change (post-Phase 4)**: `Persist.recover` changed from `Try[Option[ActorData]]` to `Try[ActorData]`, and `Persistence.recover` from `Try[Option[Actor[...]]]` to `Try[Actor[...]]`. "Not found" is now `Failure(InvalidIdException(actorId))` instead of `Success(None)`. Existing `Persist` implementations must be updated.
 
 ## Trigger semantics
 
@@ -203,7 +206,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 
 **Implementation notes (Phase 1):**
 - `@static` annotation cannot be used on `noOpPersist` — `object Persistence` has no companion class (unlike `object Logger` which has `trait Logger`). Used a plain `private val` instead.
-- `persist` and `recover` are `???` placeholders as the TODO specifies — they throw `NotImplementedError` if called. This is intentional for the incremental implementation; they will be replaced in Phase 2 and Phase 4.
+- `persist` and `recover` started as `???` placeholders (Phase 1). `persist` was implemented in Phase 2, `recover` in Phase 4.
 - **Review-driven change**: removed `Persistence.reset()` from `afterEach` in `PersistenceSpec`. The AGENTS.md Testing Notes prohibit registry-wide resets in `afterEach` (can wipe another parallel suite's state mid-flight). Tests now set up singleton state explicitly within each test body.
 - 8 tests pass, 0 warnings.
 
@@ -233,7 +236,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - **BaseActor internal behaviors in snapshots**: `BaseActor`'s constructor adds its own `onInit` behavior (starts the beat, registers with system) via `addOneShot`, plus `onInitFailed`/`onPauseFailed`/`onCloseFailed` handlers. When persisting an uninitialized actor, these internal ids appear in the snapshot. This is correct — the snapshot captures everything. Phase 4 recovery must handle this (e.g., skip well-known internal id prefixes when re-attaching).
 - **One-shot lifecycle behaviors are consumables, not persisted** (Phase 3 review finding): `BehaviorRegistry.run()` removes one-shot ids from the registry on success. The sugar syntax (`onClose { ... }`, `onInit { ... }`) registers via `addOneShot`, so these behaviors are already gone when `persistSnapshot()` runs during shutdown — they fired and were consumed. Only id-based registrations (`onClose(behId)`, `ActorBuilder.addOnClose(behId)`) survive into the snapshot. This is consistent with the actor model: a one-shot `onInit` that already fired should not re-fire on recovery. Users who need lifecycle behaviors to survive persistence must use id-based registration. Phase 4 recovery inherits this semantics.
 - `Persistence.persist` implemented as `actor.toActorData.flatMap(instance.persist)` — serializer exceptions are caught by the `Try` in `toActorData` and returned as `Failure`.
-- 17 tests in `PersistenceSpec` (was 8 at Phase 1, +9 across Phases 2-3), 768 total, 0 warnings.
+- 27 tests in `PersistenceSpec` (was 8 at Phase 1, +19 across Phases 2-4), 0 warnings.
 
 **What I did (Phase 2) :**
 - I realized I forgot about "fail ids" for each lifecycle events. They have to be stored/restored in the same way as their "not failing" counterparts.
@@ -266,17 +269,34 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - Decided that serialization is not optional. At minimum, the user may use the method `Serializer.noSerializer[T]` to create non-functioning serializers for their `Msg` and `State` types. On the other hand, this requirement allows to pass serializers as context bounds which shortens the code.
 - Created a number of Serializers for primitive types, so that the users won't have to.
 
-### Phase 4: Recovery implementation
+### Phase 4: Recovery implementation — DONE
 
-- [ ] **4.1** In `Persistence.recover`, after fetching `ActorData` from `Persist.recover`, deserialize the `state` field using `Serializer[State].deserialize` which returns `Option[State]`. A `None` result (malformed data) means recovery fails — return `Failure` with an appropriate exception.
-- [ ] **4.2** Rebuild the behavior stack: for each `PBehId` in `behaviorStack` (in reverse order — the stack was persisted top-first, so reverse to push bottom-first onto the new stack), verify with `Behaviors.isRegistered(id)`. If any id is missing, log a warning and skip it. Push valid ids onto a new `mutable.Stack[PBehId]`.
-- [ ] **4.3** Re-attach lifecycle behaviors: for each id set (`onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat`), call the corresponding `actor.onInit(id)`, `actor.onPause(id)`, etc. with the `BehId | TBehId` values directly. Skip ids no longer registered in `Behaviors` (log a warning for each). Also re-attach failure behaviors from `onInitFailed`, `onPauseFailed`, `onUnpauseFailed`, `onCloseFailed`, `onBeatFailed` — call `actor.onInitFailedId(id)`, `actor.onPauseFailedId(id)`, etc. with the `FailId` values directly.
-- [ ] **4.4** ~~Resolve the heartbeat~~ — handled automatically by `ActorBuilder.buildActor`, which resolves `heartbeatId` via `HeartBeatStrategy.strategyOf` and falls back to `Actor.defBeat` with a warning if unresolvable. No separate step needed.
-- [ ] **4.5** Reconstruct the message queue: deserialize each string in `messages` via `Serializer[Msg].deserialize` (returns `Option[Msg]` — skip `None` results with a warning). Add a `private[actors] def enqueueRecovered(msgs: List[Msg]): Unit` method to `BaseActor` that adds `(msg, None)` entries directly to the `msgs` queue (bypassing `msgStream`). This must happen **after** the actor is built but **before** `initialize()` is called, so messages are waiting when the actor starts.
-- [ ] **4.6** Reconstruct the actor using `ActorBuilder[Msg, State](deserializedState)` with `.withId(data.id)`, `.withHeartbeatId(data.heartbeatId)`, and the behavior/lifecycle/fail ids from steps 4.2–4.3 (via `.addOnInit(...)`, `.addOnInitFailed(...)`, etc.). For tags: `ActorTag` is an open trait (users define their own), so only the well-known tags can be mapped back from strings — add a `private[actors] def tagFromName(name: String): Option[ActorTag]` helper in `ActorTag`'s companion that maps `"log"`→`Log`, `"stats"`→`Stats`, `"system"`→`System`, `"child"`→`Child`, and returns `None` for unknown names (log a warning for each unknown tag and skip it). Build with `initialize = false`, then enqueue messages (step 4.5), then call `initialize()`.
-- [ ] **4.7** Handle `parent` and `system` fields: these are `ActorId` values. Log them at debug level. The recovered actor cannot automatically re-link to parent/system instances yet - this functionality will be implemented in v2 (not documented yet).
-- [ ] **4.8** Handle `children` field: log the child ids at debug level. Do NOT attempt to recover children automatically (per spec). Document that each child must be recovered separately by its own id. This functionality will be implemented in v2 (not documented yet).
-- [ ] **4.9** Create tests in `PersistenceSpec` that cover `Persistence.recover`. Take notice that `parent`, `system`, and `children` cannot be recovered yet.
+- [x] **4.1** In `Persistence.recover`, after fetching `ActorData` from `Persist.recover`, deserialize the `state` field using `Serializer[State].deserialize` which returns `Option[State]`. A `None` result (malformed data) means recovery fails — return `Failure` with an appropriate exception.
+- [x] **4.2** Rebuild the behavior stack: for each `PBehId` in `behaviorStack` (in reverse order — the stack was persisted top-first, so reverse to push bottom-first onto the new stack), verify with `Behaviors.isRegistered(id)`. If any id is missing, log a warning and skip it. Push valid ids onto a new `mutable.Stack[PBehId]`.
+- [x] **4.3** Re-attach lifecycle behaviors: for each id set (`onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat`), call the corresponding `actor.onInit(id)`, `actor.onPause(id)`, etc. with the `BehId | TBehId` values directly. Skip ids no longer registered in `Behaviors` (log a warning for each). Also re-attach failure behaviors from `onInitFailed`, `onPauseFailed`, `onUnpauseFailed`, `onCloseFailed`, `onBeatFailed` — call `actor.onInitFailedId(id)`, `actor.onPauseFailedId(id)`, etc. with the `FailId` values directly.
+- [x] **4.4** ~~Resolve the heartbeat~~ — handled automatically by `ActorBuilder.buildActor`, which resolves `heartbeatId` via `HeartBeatStrategy.strategyOf` and falls back to `Actor.defBeat` with a warning if unresolvable. No separate step needed.
+- [x] **4.5** Reconstruct the message queue: deserialize each string in `messages` via `Serializer[Msg].deserialize` (returns `Option[Msg]` — skip `None` results with a warning). Add a `private[actors] def enqueueRecovered(msgs: List[Msg]): Unit` method to `BaseActor` that adds `(msg, None)` entries directly to the `msgs` queue (bypassing `msgStream`). This must happen **after** the actor is built but **before** `initialize()` is called, so messages are waiting when the actor starts.
+- [x] **4.6** Reconstruct the actor using `ActorBuilder[Msg, State](deserializedState)` with `.withId(data.id)`, `.withHeartbeatId(data.heartbeatId)`, and the behavior/lifecycle/fail ids from steps 4.2–4.3 (via `.addOnInit(...)`, `.addOnInitFailed(...)`, etc.). For tags: `ActorTag` is an open trait (users define their own), so only the well-known tags can be mapped back from strings — add a `private[actors] def tagFromName(name: String): Option[ActorTag]` helper in `ActorTag`'s companion that maps `"log"`→`Log`, `"stats"`→`Stats`, `"system"`→`System`, `"child"`→`Child`, and returns `None` for unknown names (log a warning for each unknown tag and skip it). Build with `initialize = false`, then enqueue messages (step 4.5), then call `initialize()`.
+- [x] **4.7** Handle `parent` and `system` fields: these are `ActorId` values. Log them at debug level. The recovered actor cannot automatically re-link to parent/system instances yet - this functionality will be implemented in v2 (not documented yet).
+- [x] **4.8** Handle `children` field: log the child ids at debug level. Do NOT attempt to recover children automatically (per spec). Document that each child must be recovered separately by its own id. This functionality will be implemented in v2 (not documented yet).
+- [x] **4.9** Create tests in `PersistenceSpec` that cover `Persistence.recover`. Take notice that `parent`, `system`, and `children` cannot be recovered yet.
+
+**Implementation notes (Phase 4):**
+- `Persistence.recover` signature: `def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](actorId: ActorId)(using ExecutionContext): Try[Option[Actor[Msg, State] & Closeable & Pausable]]`. The `ClassTag` bound is needed because `ActorBuilder` requires it. The return type includes `Closeable & Pausable` (matching `ActorBuilder.build()`) so callers can close the recovered actor.
+- `DeserializationException(actorId, field)` — returned as `Failure` when state deserialization returns `None`.
+- Type widening (post-Phase 4 refactoring): `ActorBuilder` field/method types, lifecycle trait methods (`onPause`/`onUnpause`/`onClose`/`onInit`/`removeOn*`), `SystemMsg` cases (`AddOn*`/`RemoveOn*`), and `BaseActor` private handlers now uniformly accept `BehId | TBehId` for init/pause/unpause/close — matching `ActorData`'s field types. No casts needed for these. `onBeat`/`addOnBeats`/`AddOnBeat`/`RemoveOnBeat` deliberately accept only `TBehId` (see `MutableActor.onBeat` Scaladoc for rationale) — the `asInstanceOf[TBehId]` cast in `recoverFromData` for `data.onBeat` remains, safe because only `TBehId` values can be registered via the id-based attach path.
+- Behavior stack rebuild: `data.behaviorStack` is persisted top-first. Recovery iterates `.reverse` (bottom-first) calling `baseActor.setBehavior(id)` for each registered id, so the original top ends up on top. Unregistered ids are skipped with a `Logger.warn`.
+- `BaseActor.enqueue(msgs)` — `private[actors]`, adds `(msg, None)` entries directly to the `msgs` queue, bypassing `msgStream`. Called after build, before `initialize()`.
+- `ActorTag.tagFromName(name)` — `private[actors]` in the companion. Maps `"log"`/`"stats"`/`"system"`/`"child"` to the well-known tags; returns `None` for unknown (user-defined) tags, which are skipped with a warning.
+- Parent, system, and children are logged at debug level but not re-linked — v2 feature.
+- 10 new tests in `PersistenceSpec` (27 total): no-data, deserialization-failure, basic-recovery, behavior-stack, skip-unregistered-behavior, pending-messages, unknown-tags, round-trip, backend-failure, multi-entry-stack-order, heartbeat-lifecycle-restoration.
+- Review findings addressed: (f1) multi-entry behavior stack ordering test added; (f2) heartbeat + lifecycle re-attachment test added; (f3) `initialize()` return value now checked — warning logged on failure.
+
+**What I did (Phase 4) :**
+- Added notes to the plan for v2: "Write a serializer for SystemMsg and add them to ActorData. Add class tags to ActorData and implement logic for re-creating actors with Msg and State types known from these class tags, not before. Similarly, add a field denoting the concrete subclass of Actor - which enables logic for creating actors as subclasses of BaseActor (necessary for ActorSystem)."
+- Implemented the "future improvement" suggested by AI: "widen the `ActorBuilder` field/method types and lifecycle trait methods to uniformly accept `BehId | TBehId`, eliminating the need for casts."
+- Simplified `Persistence.recoverFromData` and `Persistence.recover`
+- Changed implementation of `BaseActor.enqueueRecovered` (now it's just `enqueue` as it might find other uses).
 
 ### Phase 5: Build configuration
 

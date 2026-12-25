@@ -82,6 +82,14 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		* Attaches an already registered beat behavior by its id. The behavior can be shared with
 		* other actors - unregistering it stays in the hands of whoever registered it.
 		*
+		* This method deliberately accepts only [[TBehId]] (total/actor-taking behaviors), not
+		* [[BehId]] (plain `() => Any` functions). Plain functions are registered through the
+		* [[onBeat(f: () => Any)]] sugar which generates the id at registration time — there is
+		* no use case for re-attaching a plain function by id, since it carries no actor reference
+		* and cannot be meaningfully shared. Actor-taking functions, on the other hand, are the
+		* primary shared beat behavior and are re-attached by id here and during persistence
+		* recovery.
+		*
 		* @param id The id of a [[Behaviors]] total behavior.
 		* @return `true` if the id was added; `false` if there is no total behavior registered under it.
 		*/

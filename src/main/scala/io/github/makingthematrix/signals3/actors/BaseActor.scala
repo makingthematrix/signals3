@@ -347,25 +347,25 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
 		else respondInvalidId(p, tbehId)
 	}
 
-	private def addOnInit(behId: BehId, p: Option[Promise[SystemMsg]]): Unit = {
+	private def addOnInit(behId: BehId | TBehId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (isInitialized) respondActorIsInit(p)
 		else if (onInit(behId)) respondDone(p)
 		else respondInvalidId(p, behId)
 	}
 
-	private def addOnPause(behId: BehId, p: Option[Promise[SystemMsg]]): Unit = {
+	private def addOnPause(behId: BehId | TBehId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (isClosed) respondActorIsClosed(p)
 		else if (onPause(behId)) respondDone(p)
 		else respondInvalidId(p, behId)
 	}
 
-	private def addOnUnpause(behId: BehId, p: Option[Promise[SystemMsg]]): Unit = {
+	private def addOnUnpause(behId: BehId | TBehId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (isClosed) respondActorIsClosed(p)
 		else if (onUnpause(behId)) respondDone(p)
 		else respondInvalidId(p, behId)
 	}
 
-	private def addOnClose(behId: BehId, p: Option[Promise[SystemMsg]]): Unit = {
+	private def addOnClose(behId: BehId | TBehId, p: Option[Promise[SystemMsg]]): Unit = {
 		if (isClosed) respondActorIsClosed(p)
 		else if (onClose(behId)) respondDone(p)
 		else respondInvalidId(p, behId)
@@ -560,6 +560,14 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
 	// The pending regular messages, without their reply promises.
 	// Weakly consistent snapshot: may miss a message arriving concurrently.
 	private inline def pendingMessages: List[Msg] = msgs.asScala.toList.map(_.msg)
+
+	// Adds new messages directly to the queue, bypassing msgStream.
+	// Usually called by Persistence.recover after the actor is built but before initialize(),
+	// so messages are waiting when the actor starts. No reply promises attached.
+	private[actors] def enqueue(newMsgs: Iterable[Msg]): Unit = {
+		import scala.jdk.CollectionConverters.IterableHasAsJava
+		msgs.addAll(newMsgs.map(_ -> None).asJavaCollection)
+	}
 
 	// A serializable snapshot of this actor's state, for persistence.
 	// All mutable state is copied first, then serialized — a serializer throwing

@@ -1,10 +1,11 @@
 package io.github.makingthematrix.signals3.actors
 
-import io.github.makingthematrix.signals3.{BehId, FailId, PBehId, TBehId}
+import io.github.makingthematrix.signals3.{BehId, Behaviors, Closeable, FailId, Logger, Pausable, PBehId, TBehId}
 
 import scala.annotation.unused
 import scala.concurrent.ExecutionContext
-import scala.util.{Success, Try}
+import scala.reflect.ClassTag
+import scala.util.{Failure, Success, Try}
 
 /**
 	* Converts a value of type `T` to a string and back, for persistence.
@@ -133,7 +134,7 @@ trait Persist {
 	/** Stores a snapshot of an actor. */
 	def persist(data: ActorData): Try[Unit]
 	/** Loads the snapshot for the given actor id, or `None` if none exists. */
-	def recover(actorId: ActorId): Try[Option[ActorData]]
+	def recover(actorId: ActorId): Try[ActorData]
 }
 
 /**
@@ -148,7 +149,7 @@ object Persistence {
 	/** The default no-op backend: `persist` succeeds immediately, `recover` finds nothing. */
 	private val noOpPersist: Persist = new Persist {
 		def persist(data: ActorData): Try[Unit] = Success(())
-		def recover(actorId: ActorId): Try[Option[ActorData]] = Success(None)
+		def recover(actorId: ActorId): Try[ActorData] = Failure(Actor.InvalidIdException(actorId))
 	}
 
 	@volatile private var instance: Persist = noOpPersist
@@ -172,7 +173,92 @@ object Persistence {
 	/**
 		* Recovers an actor from its persisted snapshot using the current [[Persist]] backend.
 		*
-		* Implemented in Phase 4 — requires the full recovery process.
+		* The recovery process:
+		* 1. Fetches [[ActorData]] from the backend. `None` → `Success(None)`.
+		* 2. Deserializes the state. Malformed data → `Failure`.
+		* 3. Rebuilds the actor via [[ActorBuilder]] with id, heartbeat, tags, and lifecycle behaviors.
+		* 4. Rebuilds the behavior stack (persisted top-first, pushed bottom-first).
+		* 5. Enqueues deserialized pending messages.
+		* 6. Initializes the actor.
+		*
+		* Parent, system, and children are logged but not re-linked — that is a v2 feature.
+		* Unregistered behavior ids and unknown tags are skipped with a warning.
 		*/
-	def recover[Msg : Serializer, State : Serializer](actorId: ActorId)(using ExecutionContext): Try[Option[Actor[Msg, State]]] = ???
+	def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}]
+						 (actorId: ActorId)(using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable] =
+		instance.recover(actorId).flatMap { recoverFromData }
+
+	/** The failure returned when persisted data cannot be deserialized. */
+	final case class DeserializationException(actorId: ActorId, field: String)
+		extends IllegalStateException(s"Cannot deserialize $field for actor $actorId")
+
+	private def recoverFromData[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}]
+	                           (data: ActorData)(using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable] = {
+		val sm = summon[Serializer[Msg]]
+		val ss = summon[Serializer[State]]
+
+		ss.deserialize(data.state) match {
+			case None => Failure(DeserializationException(data.id, "state"))
+			case Some(state) => Try {
+				// Resolve tags — unknown (user-defined) tags are skipped with a warning.
+				val tags = data.tags.flatMap(ActorTag.tagFromName)
+				val unknownTags = data.tags -- tags.map(_.name)
+				if (unknownTags.nonEmpty)
+					Logger.warn(data.id.str, s"Unknown tags skipped during recovery: $unknownTags")
+
+				// Build the actor with lifecycle behaviors. The builder filters
+				// unregistered ids and logs them. onPause/onUnpause/onClose accept
+				// BehId | TBehId directly. onBeat accepts only TBehId by design
+				// (see MutableActor.onBeat Scaladoc) — the cast is safe because
+				// only TBehId values can be registered for beat behaviors via
+				// the id-based attach path, and all ids are String at runtime.
+				val actor = ActorBuilder[Msg, State](state)
+					.withId(data.id)
+					.withHeartbeatId(data.heartbeatId)
+					.withTags(tags)
+					.addOnInits(data.onInit)
+					.addOnInitFailedIds(data.onInitFailed)
+					.addOnPauses(data.onPause)
+					.addOnPauseFailedIds(data.onPauseFailed)
+					.addOnUnpauses(data.onUnpause)
+					.addOnUnpauseFailedIds(data.onUnpauseFailed)
+					.addOnCloses(data.onClose)
+					.addOnCloseFailedIds(data.onCloseFailed)
+					.addOnBeats(data.onBeat.map(_.asInstanceOf[TBehId]))
+					.addOnBeatFailedIds(data.onBeatFailed)
+					.build(initialize = false)
+
+				val baseActor = actor.asInstanceOf[BaseActor[Msg, State]]
+
+				// Rebuild the behavior stack. Persisted top-first; push bottom-first
+				// so the original top ends up on top. Skip unregistered ids.
+				data.behaviorStack.reverse.foreach { pbehId =>
+					if (Behaviors.isRegistered(pbehId)) baseActor.setBehavior(pbehId)
+					else Logger.warn(data.id.str, s"Behavior $pbehId not registered, skipped during recovery")
+				}
+
+				// Enqueue recovered messages — skip malformed ones with a warning.
+				val msgs = data.messages.flatMap { s =>
+					sm.deserialize(s) match {
+						case Some(m) => Some(m)
+						case None =>
+							Logger.warn(data.id.str, s"Failed to deserialize message, skipped: $s")
+							None
+					}
+				}
+				baseActor.enqueue(msgs)
+
+				// Parent, system, and children are not re-linked in v1 — log at debug level.
+				if (data.parent.nonEmpty)
+					Logger.debug(data.id.str, s"Parent ${data.parent.str} not re-linked (v2 feature)")
+				if (data.system.nonEmpty)
+					Logger.debug(data.id.str, s"System ${data.system.str} not re-linked (v2 feature)")
+				if (data.children.nonEmpty)
+					Logger.debug(data.id.str, s"Children ${data.children.map(_.str)} not recovered (v2 feature)")
+				if (!baseActor.initialize())
+					Logger.warn(data.id.str, s"Recovery: initialize() returned false — onInit behaviors may have failed")
+				actor
+			}
+		}
+	}
 }

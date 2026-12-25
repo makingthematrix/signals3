@@ -63,11 +63,11 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
 	                                                           val onBeatFailIds: Set[FailId] = Set.empty,
 	                                                           val parent: Option[ActorRef[?]] = None,
 	                                                           val system: Option[ActorSystem[?]] = None,
-	                                                           val onPauseIds: Set[BehId] = Set.empty,
+	                                                           val onPauseIds: Set[BehId | TBehId] = Set.empty,
 	                                                           val onPauseFailIds: Set[FailId] = Set.empty,
-	                                                           val onUnpauseIds: Set[BehId] = Set.empty,
+	                                                           val onUnpauseIds: Set[BehId | TBehId] = Set.empty,
 	                                                           val onUnpauseFailIds: Set[FailId] = Set.empty,
-	                                                           val onCloseIds: Set[BehId] = Set.empty,
+	                                                           val onCloseIds: Set[BehId | TBehId] = Set.empty,
 	                                                           val onCloseFailIds: Set[FailId] = Set.empty,
 	                                                           val beatFuncs: List[TF[Msg, State]] = Nil,
 	                                                           val persistOnClose: Boolean = false) {
@@ -87,11 +87,11 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
                    onBeatFailIds: Set[FailId] = onBeatFailIds,
                    parent: Option[ActorRef[?]] = parent,
                    system: Option[ActorSystem[?]] = system,
-                   onPauseIds: Set[BehId] = onPauseIds,
+                   onPauseIds: Set[BehId | TBehId] = onPauseIds,
                    onPauseFailIds: Set[FailId] = onPauseFailIds,
-                   onUnpauseIds: Set[BehId] = onUnpauseIds,
+                   onUnpauseIds: Set[BehId | TBehId] = onUnpauseIds,
                    onUnpauseFailIds: Set[FailId] = onUnpauseFailIds,
-                   onCloseIds: Set[BehId] = onCloseIds,
+                   onCloseIds: Set[BehId | TBehId] = onCloseIds,
                    onCloseFailIds: Set[FailId] = onCloseFailIds,
                    beatFuncs: List[TF[Msg, State]] = beatFuncs,
                    persistOnClose: Boolean = persistOnClose
@@ -245,8 +245,8 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
     addOnInits(if (p) newInitIds else orElse)
 
   inline def addOnInit(behId: BehId | TBehId): ActorBuilder[Msg, State] = addOnInits(List(behId))
-  inline def addOnInitIf(p: => Boolean, behId: BehId): ActorBuilder[Msg, State] = addOnInitsIf(p, List(behId))
-  inline def addOnInitIf(p: => Boolean, behId: BehId, orElse: => BehId): ActorBuilder[Msg, State] = addOnInitsIf(p, List(behId), List(orElse))
+  inline def addOnInitIf(p: => Boolean, behId: BehId | TBehId): ActorBuilder[Msg, State] = addOnInitsIf(p, List(behId))
+  inline def addOnInitIf(p: => Boolean, behId: BehId | TBehId, orElse: => BehId | TBehId): ActorBuilder[Msg, State] = addOnInitsIf(p, List(behId), List(orElse))
 
   inline def withNoInit(): ActorBuilder[Msg, State] = copy(onInitIds = Set.empty)
 
@@ -273,18 +273,18 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
    * @param newPauseIds The ids of the behaviors to call on pause
    * @return A new builder with the pause behaviors
    */
-  inline def addOnPauses(newPauseIds: Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnPauses(newPauseIds: Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     copy(onPauseIds = onPauseIds ++ newPauseIds)
 
-  inline def addOnPausesIf(p: => Boolean, newPauseIds: Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnPausesIf(p: => Boolean, newPauseIds: Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     if (p) addOnPauses(newPauseIds) else this
 
-  inline def addOnPausesIf(p: => Boolean, newPauseIds: Iterable[BehId], orElse: => Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnPausesIf(p: => Boolean, newPauseIds: Iterable[BehId | TBehId], orElse: => Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     addOnPauses(if (p) newPauseIds else orElse)
 
-  inline def addOnPause(pauseId: BehId): ActorBuilder[Msg, State] = addOnPauses(List(pauseId))
-  inline def addOnPauseIf(p: => Boolean, pauseId: BehId): ActorBuilder[Msg, State] = addOnPausesIf(p, List(pauseId))
-  inline def addOnPauseIf(p: => Boolean, pauseId: BehId, orElse: => BehId): ActorBuilder[Msg, State] =
+  inline def addOnPause(pauseId: BehId | TBehId): ActorBuilder[Msg, State] = addOnPauses(List(pauseId))
+  inline def addOnPauseIf(p: => Boolean, pauseId: BehId | TBehId): ActorBuilder[Msg, State] = addOnPausesIf(p, List(pauseId))
+  inline def addOnPauseIf(p: => Boolean, pauseId: BehId | TBehId, orElse: => BehId | TBehId): ActorBuilder[Msg, State] =
     addOnPausesIf(p, List(pauseId), List(orElse))
 
   /**
@@ -331,18 +331,18 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
    * @param newUnpauseIds The ids of the behaviors to call on unpause
    * @return A new builder with the unpause behaviors
    */
-  inline def addOnUnpauses(newUnpauseIds: Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnUnpauses(newUnpauseIds: Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     copy(onUnpauseIds = onUnpauseIds ++ newUnpauseIds)
 
-  inline def addOnUnpausesIf(p: => Boolean, newUnpauseIds: Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnUnpausesIf(p: => Boolean, newUnpauseIds: Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     if (p) addOnUnpauses(newUnpauseIds) else this
 
-  inline def addOnUnpausesIf(p: => Boolean, newUnpauseIds: Iterable[BehId], orElse: => Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnUnpausesIf(p: => Boolean, newUnpauseIds: Iterable[BehId | TBehId], orElse: => Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     addOnUnpauses(if (p) newUnpauseIds else orElse)
 
-  inline def addOnUnpause(unpauseId: BehId): ActorBuilder[Msg, State] = addOnUnpauses(List(unpauseId))
-  inline def addOnUnpauseIf(p: => Boolean, unpauseId: BehId): ActorBuilder[Msg, State] = addOnUnpausesIf(p, List(unpauseId))
-  inline def addOnUnpauseIf(p: => Boolean, unpauseId: BehId, orElse: => BehId): ActorBuilder[Msg, State] =
+  inline def addOnUnpause(unpauseId: BehId | TBehId): ActorBuilder[Msg, State] = addOnUnpauses(List(unpauseId))
+  inline def addOnUnpauseIf(p: => Boolean, unpauseId: BehId | TBehId): ActorBuilder[Msg, State] = addOnUnpausesIf(p, List(unpauseId))
+  inline def addOnUnpauseIf(p: => Boolean, unpauseId: BehId | TBehId, orElse: => BehId | TBehId): ActorBuilder[Msg, State] =
     addOnUnpausesIf(p, List(unpauseId), List(orElse))
 
   /**
@@ -389,18 +389,18 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
    * @param newCloseIds The ids of the behaviors to call on close
    * @return A new builder with the close behaviors
    */
-  inline def addOnCloses(newCloseIds: Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnCloses(newCloseIds: Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     copy(onCloseIds = onCloseIds ++ newCloseIds)
 
-  inline def addOnClosesIf(p: => Boolean, newCloseIds: Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnClosesIf(p: => Boolean, newCloseIds: Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     if (p) addOnCloses(newCloseIds) else this
 
-  inline def addOnClosesIf(p: => Boolean, newCloseIds: Iterable[BehId], orElse: => Iterable[BehId]): ActorBuilder[Msg, State] =
+  inline def addOnClosesIf(p: => Boolean, newCloseIds: Iterable[BehId | TBehId], orElse: => Iterable[BehId | TBehId]): ActorBuilder[Msg, State] =
     addOnCloses(if (p) newCloseIds else orElse)
 
-  inline def addOnClose(closeId: BehId): ActorBuilder[Msg, State] = addOnCloses(List(closeId))
-  inline def addOnCloseIf(p: => Boolean, closeId: BehId): ActorBuilder[Msg, State] = addOnClosesIf(p, List(closeId))
-  inline def addOnCloseIf(p: => Boolean, closeId: BehId, orElse: => BehId): ActorBuilder[Msg, State] =
+  inline def addOnClose(closeId: BehId | TBehId): ActorBuilder[Msg, State] = addOnCloses(List(closeId))
+  inline def addOnCloseIf(p: => Boolean, closeId: BehId | TBehId): ActorBuilder[Msg, State] = addOnClosesIf(p, List(closeId))
+  inline def addOnCloseIf(p: => Boolean, closeId: BehId | TBehId, orElse: => BehId | TBehId): ActorBuilder[Msg, State] =
     addOnClosesIf(p, List(closeId), List(orElse))
 
   /**
@@ -503,6 +503,12 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
   /**
    * Sets the ids of the beat behaviors - total functions registered in [[Behaviors]]
    * which will run at every heartbeat of the actor.
+   *
+   * Only [[TBehId]] (actor-taking total functions) is accepted, matching
+   * [[MutableActor.onBeat(id: TBehId)]]. Plain `() => Any` functions ([[BehId]])
+   * are registered through `addOnBeatTF` or the actor's `onBeat(f)` sugar, which
+   * generate the id at registration time — see the Scaladoc on
+   * [[MutableActor.onBeat(id: TBehId)]] for the rationale.
    *
    * @param newBeatIds The ids of the behaviors to call at every heartbeat
    * @return A new builder with the beat behaviors

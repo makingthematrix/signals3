@@ -73,7 +73,7 @@ trait CanBeInitialized {
 		}
 	}
 
-	inline final def removeOnInit(id: BehId): Unit = registry.remove(id)
+	inline final def removeOnInit(id: BehId | TBehId): Unit = registry.remove(id)
 }
 
 trait Initializable extends CanBeInitialized {
