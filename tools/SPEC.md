@@ -170,6 +170,26 @@ the manual line-by-line drift review into one command. No sbt is run.
   not checked - an example is not a live reference.
 - Exit code: 0 if every reference is valid, 1 if one is stale or the usage was wrong.
 
+#### test-scope
+
+`tools/test-scope [--seq] [--all] [<file>...]`
+
+Maps the changed files to the test suites which cover them, so a test run can be scoped to what the
+change can break instead of running the full suite. Without file arguments it asks git for the changed
+files (`git diff --name-only HEAD`); with arguments it uses those. No sbt is run.
+
+- The mapping is name-based: a main source `Foo.scala` is covered by `FooSpec.scala` in the same
+  package when that spec exists, and by the whole package (`pkg.*`) when it does not. A package
+  pattern subsumes the individual specs of the same package - if any changed file in a package lacks
+  a direct spec, the package pattern covers them all.
+- A changed test file `FooSpec.scala` runs its own spec. A changed non-spec test file (a helper such
+  as `Utils.scala`) falls back to its package pattern.
+- A change outside the source trees (`build.sbt`, `tools/`, a `.md` file) cannot be scoped to a suite;
+  it is listed separately and the printed command becomes `tools/testsuite --all`.
+- `--seq` adds `--seq` to the printed `testsuite` command. `--all` also prints the full-suite command
+  as an alternative when the scoped command would suffice.
+- Exit code: 0 always (the tool advises, it does not run tests), 1 for a bad option.
+
 #### mk-smoke
 
 `tools/mk-smoke <Name> [main|actors|priv|stress]`

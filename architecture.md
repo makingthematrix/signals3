@@ -17,9 +17,9 @@ This file is the map: what is where, and how the everyday loop around the tools 
 - `src/main/scala/io/github/makingthematrix/signals3/` - the core of the event streaming library:
   streams (`Stream`, `SourceStream`), signals (`Signal`, `SourceSignal`, and their combinators),
   generators, closeable futures, threading and event contexts, and the pluggable `Logger`.
-- `.../actors/` - the actor model built on top of the streams: `Actor`/`ActorImpl`, `ActorSystem`,
-  behaviors, and `LogActor` - the system-level sink for log messages. The logging pipeline is
-  documented in `actors/LogActor.md`.
+- `.../actors/` - the actor model built on top of the streams: `Actor`/`BaseActor`, `ActorSystem`,
+  behaviors, persistence (`Persistence.scala`), and `LogActor` - the system-level sink for log
+  messages. The logging pipeline is documented in `actors/LogActor.md`.
 - `.../priv/` - the internal machinery (stream and signal subscriptions, the behavior registry).
 - `.../ui/` - dispatching to a UI thread (Android, JavaFX).
 - `src/test/scala/...` - the munit suites. They run in parallel threads of one JVM and share the
@@ -30,6 +30,7 @@ The feature documents, for a deeper read than this map:
 | Document | Subject |
 |---|---|
 | `actors/LogActor.md` | The logging pipeline: the `log*` API, routing, fallbacks, timestamps |
+| `actors/Persistence.md` | Actor persistence: planned shutdown/restart with full state recovery |
 | `DifferentMessageTypes.md` | Actors with mixed message types, `ClassTag` matching, hierarchies |
 | `BehaviorsRegistry.md` | The `Behaviors` registry and its ids |
 | `BehaviorsRefactoring.md` | The refactor from in-actor functions to registered behaviors |
@@ -50,14 +51,16 @@ The everyday loop:
 
 1. **Compile** - `tools/check --clean` (the `--clean` matters: only a clean compile reports
    every warning).
-2. **Test** - `tools/testsuite '<Suite>' ...` for the suites related to the change; `--all` for the
+2. **Scope the tests** - `tools/test-scope`: maps the changed files to the suites which cover
+   them, and prints the `tools/testsuite` command to run. *New* - see below.
+3. **Test** - `tools/testsuite '<Suite>' ...` for the suites related to the change; `--all` for the
    whole suite; `--test '*pattern*'` to isolate a single test.
-3. **Prove the change** - `tools/ab <git-ref> '<Suites>'`: the same suites on the current tree
-   and on a reference. *New* - see below.
-4. **Check the docs** - `tools/doc-refs`: the `File.scala:NNN` references in the markdown files
-   still point at what they claim. *New* - see below.
-5. **If the build-loop tools changed** - `tools/self-test`, their regression suite.
-6. **If spec-graph or the specs changed** - `scala-cli test tools/spec-graph-src` and
+4. **Prove the change** - `tools/ab <git-ref> '<Suites>'`: the same suites on the current tree
+   and on a reference.
+5. **Check the docs** - `tools/doc-refs`: the `File.scala:NNN` references in the markdown files
+   still point at what they claim.
+6. **If the build-loop tools changed** - `tools/self-test`, their regression suite.
+7. **If spec-graph or the specs changed** - `scala-cli test tools/spec-graph-src` and
    `tools/spec-graph validate`.
 
 ### `tools/testsuite` - modified: failures now show their values
@@ -131,6 +134,36 @@ arguments it checks every `.md` file of the repository; with arguments, only the
 The check is a detector, not a proof: it catches the common drift - a shift, a rename, a deleted
 line - not every conceivable one.
 
+### `tools/test-scope` - new: scope the test run to what changed
+
+`tools/test-scope [--seq] [--all] [<file>...]`
+
+Maps the changed files to the test suites which cover them, so a test run can be scoped to what
+the change can break instead of running the full suite. Without file arguments it asks git for
+the changed files; with arguments it uses those. It prints the `tools/testsuite` command to run:
+
+```
+Changed files (2):
+  src/main/scala/.../actors/Persistence.scala
+  src/main/scala/.../actors/BaseActor.scala
+
+Test scopes:
+  io.github.makingthematrix.signals3.actors.*
+
+Run:
+  tools/testsuite 'io.github.makingthematrix.signals3.actors.*'
+```
+
+The mapping is name-based: a main source `Foo.scala` is covered by `FooSpec.scala` in the same
+package when that spec exists, and by the whole package (`pkg.*`) when it does not. A package
+pattern subsumes the individual specs of the same package - if any changed file in a package lacks
+a direct spec, the package pattern covers them all. A changed test file runs its own spec; a
+changed test helper (such as `Utils.scala`) falls back to its package pattern. A change outside
+the source trees (`build.sbt`, `tools/`) cannot be scoped and the printed command becomes
+`tools/testsuite --all`.
+
+No sbt is run - the tool only advises. Exit code: 0 always, 1 for a bad option.
+
 ### `tools/spec-graph` - query and maintain the spec graph
 
 `tools/spec-graph [--root DIR] <search|grep|get|graph|create|update|delete|validate> [...]`
@@ -148,6 +181,7 @@ contract, provenance, and deliberate deviations from the TypeScript original are
 | `tools/probe` | How a snippet compiles inside the library, without touching the sources |
 | `tools/mk-smoke <Name>` / `tools/smoke <Name>` | Create and run a temporary main object - for when the test suite cannot run |
 | `tools/git-guard` | A safety gate in front of the git commands which can discard work |
+| `tools/session-tag <show\|check\|set> <FILE.md> [ID]` | Read, check, or write the vibe session hashtag at the top of a task document |
 | `tools/self-test` | The regression suite of the build-loop helpers - run it after any change in `tools/` |
 
 The environment variables (`SCRIPTS_SBT_TIMEOUT`, `SCRIPTS_REPO_ROOT`, `SCRIPTS_HOME`), the shared

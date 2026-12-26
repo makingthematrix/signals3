@@ -310,6 +310,123 @@ object InternalCases {
 			ctx.same(SessionTag.run(Nil, t.env), 2, "the exit code of no arguments")
 			ctx.same(SessionTag.run(List("bad-command", "Task.md"), t.env), 2, "the exit code of an unknown command")
 			ctx.same(SessionTag.run(List("show", "no-such-file.md"), t.env), 2, "the exit code of a missing file")
+		},
+		internal("test-scope-direct-spec") { ctx =>
+			val t = io(ctx)
+			// a main source with a matching spec -> the spec itself
+			Files.writeString(t.root.resolve("src/main/scala/io/github/makingthematrix/signals3/Signal.scala"), "package x\n", UTF_8)
+			val testDir = t.root.resolve("src/test/scala/io/github/makingthematrix/signals3")
+			Files.createDirectories(testDir)
+			Files.writeString(testDir.resolve("SignalSpec.scala"), "package x\n", UTF_8)
+
+			ctx.same(TestScope.run(List("src/main/scala/io/github/makingthematrix/signals3/Signal.scala"), t.env), 0, "exit code")
+			ctx.check(t.out.contains("io.github.makingthematrix.signals3.SignalSpec"), s"the direct spec is named: ${t.out}")
+			ctx.check(!t.out.contains("signals3.*"), s"no package fallback when a direct spec exists: ${t.out}")
+			ctx.check(t.out.contains("tools/testsuite 'io.github.makingthematrix.signals3.SignalSpec'"), s"the run command: ${t.out}")
+		},
+		internal("test-scope-package-fallback") { ctx =>
+			val t = io(ctx)
+			// a main source without a matching spec -> the package pattern
+			Files.writeString(t.root.resolve("src/main/scala/io/github/makingthematrix/signals3/actors/BaseActor.scala"), "package x\n", UTF_8)
+			// no BaseActorSpec.scala exists
+
+			ctx.same(TestScope.run(List("src/main/scala/io/github/makingthematrix/signals3/actors/BaseActor.scala"), t.env), 0, "exit code")
+			ctx.check(t.out.contains("io.github.makingthematrix.signals3.actors.*"), s"the package pattern: ${t.out}")
+		},
+		internal("test-scope-package-subsumes-spec") { ctx =>
+			val t = io(ctx)
+			// one file has a direct spec, another does not -> the package pattern subsumes both
+			Files.writeString(t.root.resolve("src/main/scala/io/github/makingthematrix/signals3/actors/Persistence.scala"), "package x\n", UTF_8)
+			Files.writeString(t.root.resolve("src/main/scala/io/github/makingthematrix/signals3/actors/BaseActor.scala"), "package x\n", UTF_8)
+			val testDir = t.root.resolve("src/test/scala/io/github/makingthematrix/signals3/actors")
+			Files.createDirectories(testDir)
+			Files.writeString(testDir.resolve("PersistenceSpec.scala"), "package x\n", UTF_8)
+
+			ctx.same(TestScope.run(List(
+				"src/main/scala/io/github/makingthematrix/signals3/actors/Persistence.scala",
+				"src/main/scala/io/github/makingthematrix/signals3/actors/BaseActor.scala"
+			), t.env), 0, "exit code")
+			ctx.check(t.out.contains("io.github.makingthematrix.signals3.actors.*"), s"the package pattern subsumes: ${t.out}")
+			ctx.check(!t.out.contains("PersistenceSpec"), s"the subsumed spec is not listed separately: ${t.out}")
+		},
+		internal("test-scope-test-file") { ctx =>
+			val t = io(ctx)
+			// a changed spec file runs itself
+			val testDir = t.root.resolve("src/test/scala/io/github/makingthematrix/signals3/actors")
+			Files.createDirectories(testDir)
+			Files.writeString(testDir.resolve("ActorSpec.scala"), "package x\n", UTF_8)
+
+			ctx.same(TestScope.run(List("src/test/scala/io/github/makingthematrix/signals3/actors/ActorSpec.scala"), t.env), 0, "exit code")
+			ctx.check(t.out.contains("io.github.makingthematrix.signals3.actors.ActorSpec"), s"the spec itself: ${t.out}")
+			ctx.check(!t.out.contains("actors.*"), s"no package pattern for a spec file: ${t.out}")
+		},
+		internal("test-scope-test-helper") { ctx =>
+			val t = io(ctx)
+			// a non-spec test file (a helper) -> its package's specs
+			val testDir = t.root.resolve("src/test/scala/io/github/makingthematrix/signals3/actors")
+			Files.createDirectories(testDir)
+			Files.writeString(testDir.resolve("Utils.scala"), "package x\n", UTF_8)
+
+			ctx.same(TestScope.run(List("src/test/scala/io/github/makingthematrix/signals3/actors/Utils.scala"), t.env), 0, "exit code")
+			ctx.check(t.out.contains("io.github.makingthematrix.signals3.actors.*"), s"the package pattern for a helper: ${t.out}")
+		},
+		internal("test-scope-unscoped") { ctx =>
+			val t = io(ctx)
+			// a file outside the source trees -> the full suite
+			ctx.same(TestScope.run(List("build.sbt"), t.env), 0, "exit code")
+			ctx.check(t.out.contains("Cannot be scoped"), s"the unscoped warning: ${t.out}")
+			ctx.check(t.out.contains("tools/testsuite --all"), s"the full suite command: ${t.out}")
+		},
+		internal("test-scope-mixed-unscoped") { ctx =>
+			val t = io(ctx)
+			// a scoped file and an unscoped one -> the full suite wins
+			Files.writeString(t.root.resolve("src/main/scala/io/github/makingthematrix/signals3/Signal.scala"), "package x\n", UTF_8)
+			val testDir = t.root.resolve("src/test/scala/io/github/makingthematrix/signals3")
+			Files.createDirectories(testDir)
+			Files.writeString(testDir.resolve("SignalSpec.scala"), "package x\n", UTF_8)
+
+			ctx.same(TestScope.run(List(
+				"src/main/scala/io/github/makingthematrix/signals3/Signal.scala",
+				"build.sbt"
+			), t.env), 0, "exit code")
+			ctx.check(t.out.contains("tools/testsuite --all"), s"the full suite wins: ${t.out}")
+		},
+		internal("test-scope-seq-flag") { ctx =>
+			val t = io(ctx)
+			Files.writeString(t.root.resolve("src/main/scala/io/github/makingthematrix/signals3/Signal.scala"), "package x\n", UTF_8)
+			val testDir = t.root.resolve("src/test/scala/io/github/makingthematrix/signals3")
+			Files.createDirectories(testDir)
+			Files.writeString(testDir.resolve("SignalSpec.scala"), "package x\n", UTF_8)
+
+			ctx.same(TestScope.run(List("--seq", "src/main/scala/io/github/makingthematrix/signals3/Signal.scala"), t.env), 0, "exit code")
+			ctx.check(t.out.contains("--seq"), s"--seq is passed through: ${t.out}")
+		},
+		internal("test-scope-all-flag") { ctx =>
+			val t = io(ctx)
+			Files.writeString(t.root.resolve("src/main/scala/io/github/makingthematrix/signals3/Signal.scala"), "package x\n", UTF_8)
+			val testDir = t.root.resolve("src/test/scala/io/github/makingthematrix/signals3")
+			Files.createDirectories(testDir)
+			Files.writeString(testDir.resolve("SignalSpec.scala"), "package x\n", UTF_8)
+
+			ctx.same(TestScope.run(List("--all", "src/main/scala/io/github/makingthematrix/signals3/Signal.scala"), t.env), 0, "exit code")
+			ctx.check(t.out.contains("or the full suite"), s"--all prints the alternative: ${t.out}")
+			ctx.check(t.out.contains("tools/testsuite --all"), s"the full suite command is printed: ${t.out}")
+		},
+		internal("test-scope-no-files") { ctx =>
+			val t = io(ctx)
+			// no git repo in the sandbox, so git diff fails -> no changed files
+			ctx.same(TestScope.run(Nil, t.env), 0, "exit code")
+			ctx.check(t.out.contains("No changed files") || t.err.contains("git diff failed"), s"handles empty git diff: out=${t.out} err=${t.err}")
+		},
+		internal("test-scope-help") { ctx =>
+			val t = io(ctx)
+			ctx.same(TestScope.run(List("--help"), t.env), 0, "the exit code of --help")
+			ctx.check(t.out.contains("Usage: tools/test-scope"), "--help prints the usage")
+		},
+		internal("test-scope-bad-option") { ctx =>
+			val t = io(ctx)
+			ctx.same(TestScope.run(List("--bogus"), t.env), 1, "the exit code of a bad option")
+			ctx.check(t.err.contains("Unknown option"), "the error is reported")
 		}
 	)
 }

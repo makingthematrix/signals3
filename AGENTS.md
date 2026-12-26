@@ -38,6 +38,9 @@ or changing them. They need [Scala CLI](https://scala-cli.virtuslab.org).
 - `tools/doc-refs [--loose] [<FILE.md>...]` - verify the `File.scala:NNN` references in the
   repository's markdown files against the sources. Run it after code edits which touch files a doc
   points into.
+- `tools/test-scope [--seq] [--all] [<file>...]` - map the changed files to the test suites which
+  cover them, and print the `tools/testsuite` command to run. Use it to scope a test run to what a
+  change can break instead of running the full suite.
 - `tools/mk-smoke <Name>` and `tools/smoke <Name>` - create and run a temporary main object.
 - `tools/git-guard <git args...>` - a gate in front of the git commands which can discard work.
 - `tools/session-tag <show|check|set> <FILE.md> [ID]` - read, check, or write the vibe session

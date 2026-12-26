@@ -1,0 +1,5 @@
+#!/bin/sh
+# tools/test-scope - maps the changed files to the test suites which cover them.
+# The script is tools/src/TestScope.scala (run "tools/test-scope --help" for its options);
+# this file only starts it with Scala CLI.
+exec "$(dirname "$0")/src/launch" TestScope "$@"
