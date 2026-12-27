@@ -85,16 +85,11 @@ object HeartBeatStrategy {
 	}
 
 	/**
-		* Returns the strategy registered under the given id, if any.
-		*/
-	def get(id: HeartBeatId): Option[HeartBeatStrategy] = Option(strategies.get(id))
-
-	/**
 		* Removes the strategy registered under the given id.
 		*
 		* @return `true` if a strategy was removed; `false` if nothing was registered under this id
-		*/ def unregister(id: HeartBeatId): Boolean = lock.synchronized { strategies.remove(id) != null
-	}
+		*/ 
+	def unregister(id: HeartBeatId): Boolean = lock.synchronized { strategies.remove(id) != null }
 
 	/**
 		* Returns whether a strategy is registered under the given id.
@@ -142,10 +137,10 @@ object HeartBeatStrategy {
 		* @param id the persistence id (serialized form or registry id); empty string gives `None`
 		* @return the resolved strategy, or `None` if the id cannot be resolved
 		*/
-	def strategyOf(id: HeartBeatId): Option[HeartBeatStrategy] =
+	def get(id: HeartBeatId): Option[HeartBeatStrategy] =
 		if (id.startsWith(LinearPrefix)) parseLinear(id.str)
 		else if (id.startsWith(ReactivePrefix)) parseReactive(id.str)
-		else get(id)
+		else Option(strategies.get(id))
 
 	// Parses "linear:<ms_millis>:<tm_millis>" back into a Linear strategy.
 	private def parseLinear(s: String): Option[HeartBeatStrategy] = {

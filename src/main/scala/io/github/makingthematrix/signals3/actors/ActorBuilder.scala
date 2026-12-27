@@ -622,7 +622,7 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
     // The builder holds only the heartbeat id; the strategy is resolved here, at build time.
     // An id that resolves to nothing (empty, unregistered custom, malformed serialized form)
     // falls back to the default beat with a warning.
-    val resolvedHeartbeat = HeartBeatStrategy.strategyOf(heartbeatId).getOrElse {
+    val resolvedHeartbeat = HeartBeatStrategy.get(heartbeatId).getOrElse {
       Logger.warn(id.str, s"Heartbeat id '$heartbeatId' could not be resolved; using the default beat")
       defBeat
     }

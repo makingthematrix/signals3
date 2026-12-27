@@ -5,7 +5,7 @@ import io.github.makingthematrix.signals3.{IdGenerator, Identifiable}
 /** The persistence id of a [[HeartBeatStrategy]]. For `Linear`/`Reactive` strategies this is
   * the serialized form (e.g. `"linear:100:5000"`); for custom strategies it is the registry id
   * in [[HeartBeatStrategy]]. An empty id signifies the absence of a strategy.
-  * See [[HeartBeatStrategy.idOf]] and [[HeartBeatStrategy.strategyOf]] for the conversion. */
+  * See [[HeartBeatStrategy.idOf]] and [[HeartBeatStrategy.get]] for the conversion. */
 opaque type HeartBeatId = String
 
 /** Constructors and extensions for [[HeartBeatId]]. */

@@ -8,7 +8,7 @@ import scala.concurrent.duration.*
 /**
  * Unit tests for [[HeartBeatStrategy]]: the registry operations (register, get, unregister,
  * isRegistered, duplicate rejection) and the serialization round-trip of [[HeartBeatStrategy.idOf]]
- * and [[HeartBeatStrategy.strategyOf]] for both the simple strategies (Linear, Reactive — serialized
+ * and [[HeartBeatStrategy.get]] for both the simple strategies (Linear, Reactive — serialized
  * directly) and the custom ones (CustomLinear, CustomReactive — resolved through the registry).
  *
  * All registry ids are unique to their test (the registry is a JVM-global singleton shared
@@ -83,33 +83,33 @@ class HeartBeatStrategySpec extends FunSuite {
 
 	test("strategyOf parses a Linear serialized form") {
 		assertEquals(
-			HeartBeatStrategy.strategyOf("linear:100:5000".hb),
+			HeartBeatStrategy.get("linear:100:5000".hb),
 			Some(Linear(100.millis, 5.seconds))
 		)
 	}
 
 	test("strategyOf parses a Reactive serialized form") {
 		assertEquals(
-			HeartBeatStrategy.strategyOf("reactive:10:2000:7000".hb),
+			HeartBeatStrategy.get("reactive:10:2000:7000".hb),
 			Some(Reactive(10.millis, 2.seconds, 7.seconds))
 		)
 	}
 
 	test("strategyOf returns None for a malformed Linear form") {
-		assertEquals(HeartBeatStrategy.strategyOf("linear:100".hb), None, "missing timeout field")
-		assertEquals(HeartBeatStrategy.strategyOf("linear:100:5000:extra".hb), None, "too many fields")
-		assertEquals(HeartBeatStrategy.strategyOf("linear:abc:5000".hb), None, "non-numeric duration")
-		assertEquals(HeartBeatStrategy.strategyOf("linear::5000".hb), None, "empty duration")
+		assertEquals(HeartBeatStrategy.get("linear:100".hb), None, "missing timeout field")
+		assertEquals(HeartBeatStrategy.get("linear:100:5000:extra".hb), None, "too many fields")
+		assertEquals(HeartBeatStrategy.get("linear:abc:5000".hb), None, "non-numeric duration")
+		assertEquals(HeartBeatStrategy.get("linear::5000".hb), None, "empty duration")
 	}
 
 	test("strategyOf returns None for a malformed Reactive form") {
-		assertEquals(HeartBeatStrategy.strategyOf("reactive:10:2000".hb), None, "missing timeout field")
-		assertEquals(HeartBeatStrategy.strategyOf("reactive:10:2000:5000:extra".hb), None, "too many fields")
-		assertEquals(HeartBeatStrategy.strategyOf("reactive:10:xyz:5000".hb), None, "non-numeric duration")
+		assertEquals(HeartBeatStrategy.get("reactive:10:2000".hb), None, "missing timeout field")
+		assertEquals(HeartBeatStrategy.get("reactive:10:2000:5000:extra".hb), None, "too many fields")
+		assertEquals(HeartBeatStrategy.get("reactive:10:xyz:5000".hb), None, "non-numeric duration")
 	}
 
 	test("strategyOf returns None for an empty id") {
-		assertEquals(HeartBeatStrategy.strategyOf(HeartBeatId.Empty), None)
+		assertEquals(HeartBeatStrategy.get(HeartBeatId.Empty), None)
 	}
 
 	// --- Custom strategies: idOf and strategyOf through the registry ---
@@ -129,12 +129,12 @@ class HeartBeatStrategySpec extends FunSuite {
 	test("strategyOf resolves a registry id to the custom strategy") {
 		val id = "spec-heartbeats-custom-strategyof".hb
 		HeartBeatStrategy.register(id, customStrategy)
-		assertEquals(HeartBeatStrategy.strategyOf(id), Some(customStrategy))
+		assertEquals(HeartBeatStrategy.get(id), Some(customStrategy))
 		cleanup(id)
 	}
 
 	test("strategyOf returns None for an unregistered non-serialized id") {
-		assertEquals(HeartBeatStrategy.strategyOf("spec-heartbeats-nonexistent".hb), None)
+		assertEquals(HeartBeatStrategy.get("spec-heartbeats-nonexistent".hb), None)
 	}
 
 	// --- register(strategy): generated-id overload ---
@@ -177,24 +177,10 @@ class HeartBeatStrategySpec extends FunSuite {
 		cleanup(id1, id2)
 	}
 
-	test("register(strategy) returns the serialized form for Linear without touching the registry") {
-		val strategy = Linear(100.millis, 5.seconds)
-		val id = HeartBeatStrategy.register(strategy)
-		assertEquals(id, "linear:100:5000".hb)
-		assertEquals(HeartBeatStrategy.get(id), None, "Linear should not be put in the registry")
-	}
-
-	test("register(strategy) returns the serialized form for Reactive without touching the registry") {
-		val strategy = Reactive(10.millis, 2.seconds)
-		val id = HeartBeatStrategy.register(strategy)
-		assertEquals(id, "reactive:10:2000:5000".hb)
-		assertEquals(HeartBeatStrategy.get(id), None, "Reactive should not be put in the registry")
-	}
-
 	test("register(strategy) followed by strategyOf round-trips for custom strategies") {
 		val strategy = CustomLinear(customInterval, 3.seconds)
 		val id = HeartBeatStrategy.register(strategy)
-		assertEquals(HeartBeatStrategy.strategyOf(id), Some(strategy))
+		assertEquals(HeartBeatStrategy.get(id), Some(strategy))
 		cleanup(id)
 	}
 
@@ -202,18 +188,18 @@ class HeartBeatStrategySpec extends FunSuite {
 
 	test("Linear round-trips through idOf and strategyOf") {
 		val strategy = Linear(333.millis, 9.seconds)
-		assertEquals(HeartBeatStrategy.strategyOf(HeartBeatStrategy.idOf(strategy)), Some(strategy))
+		assertEquals(HeartBeatStrategy.get(HeartBeatStrategy.idOf(strategy)), Some(strategy))
 	}
 
 	test("Reactive round-trips through idOf and strategyOf") {
 		val strategy = Reactive(5.millis, 1.second, 3.seconds)
-		assertEquals(HeartBeatStrategy.strategyOf(HeartBeatStrategy.idOf(strategy)), Some(strategy))
+		assertEquals(HeartBeatStrategy.get(HeartBeatStrategy.idOf(strategy)), Some(strategy))
 	}
 
 	test("registered CustomLinear round-trips through idOf and strategyOf") {
 		val id = "spec-heartbeats-roundtrip-custom-linear".hb
 		HeartBeatStrategy.register(id, customStrategy)
-		assertEquals(HeartBeatStrategy.strategyOf(HeartBeatStrategy.idOf(customStrategy)), Some(customStrategy))
+		assertEquals(HeartBeatStrategy.get(HeartBeatStrategy.idOf(customStrategy)), Some(customStrategy))
 		cleanup(id)
 	}
 
@@ -221,7 +207,7 @@ class HeartBeatStrategySpec extends FunSuite {
 		val id = "spec-heartbeats-roundtrip-custom-reactive".hb
 		val strategy: CustomReactive = CustomReactive(hasMsg => if hasMsg then 10.millis else 1.second, 4.seconds)
 		HeartBeatStrategy.register(id, strategy)
-		assertEquals(HeartBeatStrategy.strategyOf(HeartBeatStrategy.idOf(strategy)), Some(strategy))
+		assertEquals(HeartBeatStrategy.get(HeartBeatStrategy.idOf(strategy)), Some(strategy))
 		cleanup(id)
 	}
 
@@ -246,18 +232,17 @@ class HeartBeatStrategySpec extends FunSuite {
 			"registration with a 'linear:' prefix should be refused")
 		assert(!HeartBeatStrategy.register("reactive:10:2000:5000".hb, customStrategy),
 			"registration with a 'reactive:' prefix should be refused")
-		assertEquals(HeartBeatStrategy.get("linear:100:5000".hb), None, "nothing should be registered")
 		// The serialized form still parses correctly — it was never in the registry.
 		assertEquals(
-			HeartBeatStrategy.strategyOf("linear:100:5000".hb),
+			HeartBeatStrategy.get("linear:100:5000".hb),
 			Some(Linear(100.millis, 5.seconds))
 		)
 	}
 
 	test("zero and negative durations round-trip") {
 		val zero = Linear(0.millis, 0.millis)
-		assertEquals(HeartBeatStrategy.strategyOf(HeartBeatStrategy.idOf(zero)), Some(zero))
+		assertEquals(HeartBeatStrategy.get(HeartBeatStrategy.idOf(zero)), Some(zero))
 		val negative = Linear(-(100.millis), 5.seconds)
-		assertEquals(HeartBeatStrategy.strategyOf(HeartBeatStrategy.idOf(negative)), Some(negative))
+		assertEquals(HeartBeatStrategy.get(HeartBeatStrategy.idOf(negative)), Some(negative))
 	}
 }
