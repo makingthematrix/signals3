@@ -216,10 +216,15 @@ class ActorSpec extends FunSuite{
 
 	test("Actor.apply accepts a custom heartbeat strategy") {
 		val pf: PF[Int, Unit] = {case (msg: Int, _) => Some(msg + 1)}
-		val actor = Actor(pf, HeartBeatStrategy.CustomLinear(() => 20.millis))
+		val customBeat = HeartBeatStrategy.CustomLinear(() => 20.millis)
+		val actor = Actor(pf, customBeat)
 			.asInstanceOf[Actor[Int, Unit] & Closeable]
 		assertEquals(resultCF(actor ? 1), 2)
 		close(actor)
+		// Actor.apply registers custom strategies in the HeartBeatStrategy registry
+		// (vulnerability #2 fix) — unregister so the global registry stays clean for
+		// the other suites running in parallel. A no-op if registration ever regresses.
+		HeartBeatStrategy.unregister(HeartBeatStrategy.idOf(customBeat))
 	}
 	
 	// ==================== Behavior Stack ====================

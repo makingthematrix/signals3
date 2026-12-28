@@ -1,3 +1,4 @@
+<!-- vibe-session: 854dfc5e-8e01-8b55-a936-5c0b7ac06295 -->
 # Persistence — Vulnerabilities & Performance Review
 
 A review of the persistence feature (Phases 0–7) against the code in `Persistence.scala`,
@@ -5,13 +6,14 @@ A review of the persistence feature (Phases 0–7) against the code in `Persiste
 `ActorBuilder.scala`, `ActorTag.scala`, and the lifecycle traits (`Initializable.scala`,
 `Pausable.scala`, `CanBeClosed.scala`, `MutableActor.scala`).
 
-Findings are ordered by severity. None have been fixed yet — this is the analysis only.
+Findings are ordered by severity. Findings 1 and 2 are **fixed** (see their sections for the
+fix records); the rest are still open.
 
 ---
 
 ## Vulnerabilities
 
-### 1. Torn snapshot in `toActorData` — cross-field race (HIGH)
+### 1. Torn snapshot in `toActorData` — cross-field race (HIGH) — FIXED
 
 `BaseActor.toActorData` reads `_state`, `behaviorStack`, `msgs`, `children`, and all registry
 ids **independently, with no coordination**. If a message is being processed concurrently on
@@ -31,7 +33,28 @@ is quiescent.
 **Possible fix:** pause the actor (or otherwise quiesce the beat thread) before snapshotting,
 or capture state and messages under a common lock.
 
-### 2. Custom heartbeat silently lost when `BaseActor` is constructed directly (HIGH)
+**Fix record (implemented):** `BaseActor.toActorData` now pauses the actor around the
+snapshot and unpauses it after, via the public `pause()`/`unpause()` — so user `onPause`/
+`onUnpause` behaviors fire around every snapshot. The wrap lives in `toActorData`, not in
+`persistSnapshot()`: both persist paths (on-demand `Persistence.persist(actor)` and on-close
+`shutdown()`) converge on `toActorData`, while `persistSnapshot()` runs only from
+`shutdown()` after `closed` is set, where `pause()` refuses to run — a wrap there would be
+dead code. The pause is skipped when the actor is already paused (a pause taken by someone
+else is not lifted) or closed (processing has already stopped); a failed pause is logged and
+the snapshot is taken anyway (best effort). Once paused, the beat thread polls no new
+messages (`processRegularMessages` checks `isPaused` before each poll), so `state` and
+`messages` are captured at the same point in time. The backend write happens after
+`toActorData` returns — the `ActorData` is immutable by then and needs no quiesce.
+
+**Residual limitation (accepted):** a message already in flight when the pause lands can
+still be processed mid-snapshot, and system messages are still processed while paused.
+Waiting for in-flight processing was rejected: it self-deadlocks when persist is called from
+inside a behavior (the beat thread would wait on its own `isProcessing` flag). Fully closing
+the race would need state and messages captured under a common lock. Covered by four tests in
+`PersistenceSpec` (pause/snapshot/unpause ordering, already-paused actor untouched, on-close
+path does not pause, pause-failure best effort).
+
+### 2. Custom heartbeat silently lost when `BaseActor` is constructed directly (HIGH) — FIXED
 
 `BaseActor`'s constructor takes `heartbeat: HeartBeatStrategy` directly. A user can write
 `new BaseActor[Msg, State](id, state, CustomLinear(f))` — bypassing `ActorBuilder.withHeartbeat`
@@ -45,6 +68,29 @@ snapshot loses it.
 **Possible fix:** register the strategy in the `BaseActor` constructor (or in `toActorData`)
 if it is custom and not already registered; or document that direct construction is not
 supported and steer users to `ActorBuilder`.
+
+**Fix record (implemented):** three parts, closing the path both by registration and by
+construction:
+
+1. `Actor.apply` registers a custom strategy (`if (beat.isCustom) HeartBeatStrategy.register(beat)`)
+   before constructing; `Actor.serial` and the `Unit`-state overloads delegate to it, so all
+   factory paths are covered. `register(strategy)` is idempotent for an equal strategy (it
+   checks `idOf` first), so repeated applies do not grow the registry.
+2. `ActorSystem.apply` got the same one-line registration — it had the identical gap, and since
+   `ActorSystem`'s own constructor is `private`, its apply methods are the only way users
+   create systems.
+3. The `BaseActor` constructor is now `private[actors]`: direct construction outside the
+   `actors` package is a compile error (verified with `tools/probe` — "constructor BaseActor
+   cannot be accessed ... from package example"), so the vulnerable path is closed by
+   construction. All internal construction sites (`Actor.apply`, `ActorBuilder`, `LogActor`,
+   `ActorSystem`) live inside the package and are unaffected.
+
+**Caveats (accepted):** package-private is a convention boundary, not a hard one — code that
+declares itself in package `io.github.makingthematrix.signals3.actors` can still construct
+`BaseActor` directly (the same boundary the codebase's other `private[actors]` members rely
+on). Registered strategies stay in the registry for the JVM lifetime unless explicitly
+unregistered. Covered by two tests in `PersistenceSpec` (`Actor.apply` persist/recover
+round-trip; `ActorSystem.apply` persist), each proven to fail without its respective fix.
 
 ### 3. `onPauseFailed` deterministic-id fix still captures the original actor's closure (MEDIUM-HIGH)
 
@@ -185,8 +231,8 @@ immutable builder pattern and acceptable for a cold path, but worth noting.
 
 | #  | Issue                                                        | Severity      | Type          |
 |----|--------------------------------------------------------------|---------------|---------------|
-| 1  | Torn snapshot: state/messages cross-field race               | HIGH          | Vulnerability |
-| 2  | Custom heartbeat lost when BaseActor constructed directly    | HIGH          | Vulnerability |
+| 1  | Torn snapshot: state/messages cross-field race — **FIXED**    | HIGH          | Vulnerability |
+| 2  | Custom heartbeat lost when BaseActor constructed directly — **FIXED** | HIGH          | Vulnerability |
 | 3  | `onPauseFailed` closure captures original actor on recovery  | MEDIUM-HIGH   | Vulnerability |
 | 4  | No `ActorData` input validation from backend                 | MEDIUM        | Vulnerability |
 | 5  | Fragile `asInstanceOf[BaseActor]` cast                       | MEDIUM        | Vulnerability |

@@ -178,7 +178,10 @@ trait Actor[Msg, State] extends Identifiable[ActorId] with CanBeClosed with CanB
 	val persistOnClose: Boolean = false
 
 	/** Returns a serializable snapshot of this actor's state, for persistence.
-	  * Implemented by [[BaseActor]]; used by [[Persistence.persist]]. */
+	  * Implemented by [[BaseActor]]; used by [[Persistence.persist]].
+	  * The implementation pauses the actor around the snapshot (firing the `onPause`/
+	  * `onUnpause` behaviors) unless it is already paused or closed, so the captured
+	  * state and pending messages describe the same point in time. */
 	def toActorData: Try[ActorData]
 }
 
@@ -298,11 +301,13 @@ object Actor {
 		* @return An initialized actor instance.
 		*/
 	def apply[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](state: State, pf: PF[Msg, State], beat: HeartBeatStrategy)
-	                          (using ExecutionContext): Actor[Msg, State] =
+	                          (using ExecutionContext): Actor[Msg, State] = {
+		if (beat.isCustom) HeartBeatStrategy.register(beat)
 		new BaseActor[Msg, State](ActorId(), state, beat).tap { actor =>
 			actor.setBehavior(Behaviors.registerPF(pf))
 			actor.initialize()
 		}
+	}
 
 	/**
 		* Creates a actor with the specified initial state, behavior, and heartbeat strategy.
@@ -317,7 +322,7 @@ object Actor {
 		* @return An initialized serial actor instance.
 		*/
 	inline def serial[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](state: State, pf: PF[Msg, State], beat: HeartBeatStrategy): Actor[Msg, State] = {
-		given ec: ExecutionContext = DispatchQueue(DispatchQueue.Serial, ExecutionContext.global)
+		given ExecutionContext = DispatchQueue(DispatchQueue.Serial, ExecutionContext.global)
 		apply(state, pf, beat)
 	}
 

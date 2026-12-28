@@ -24,11 +24,15 @@ import scala.jdk.CollectionConverters.*
 
 /**
 	* Represents an implementation of a mutable actor with a customizable state, behaviors, and heartbeat strategy.
+	* Construction is package-private: create actors through [[Actor.apply]] or [[ActorBuilder]]
+	* (and actor systems through [[ActorSystem]]) — direct construction is not supported outside
+	* this package, among other reasons because a custom heartbeat strategy must be registered
+	* in [[HeartBeatStrategy]] to survive persistence.
 	*
 	* @tparam Msg   The declared regular-message protocol; see Message types in [[Actor]].
 	* @tparam State The type representing the internal state of the actor.
 	*/
-class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
+class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] private[actors] (
 	override val id: ActorId,
   protected var _state: State,
   protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
@@ -582,30 +586,52 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
 	// A serializable snapshot of this actor's state, for persistence.
 	// All mutable state is copied first, then serialized — a serializer throwing
 	// is caught by the Try and returned as a Failure.
-	override def toActorData: Try[ActorData] = Try {
-		val ss = summon[Serializer[State]]
-		val sm = summon[Serializer[Msg]]
-		ActorData(
-			id = id,
-			state = ss.serialize(_state),
-			behaviorStack = behaviorStackIds, // Persisted top-first; deserialization must reverse the list to push bottom-first and recreate the stack in the original order.
-			onInit = onInitIds,
-			onInitFailed = onInitFailIds,
-			onPause = onPauseIds,
-			onPauseFailed = onPauseFailIds,
-			onUnpause = onUnpauseIds,
-			onUnpauseFailed = onUnpauseFailIds,
-			onClose = onCloseIds,
-			onCloseFailed = onCloseFailIds,
-			onBeat = onBeatIds,
-			onBeatFailed = onBeatFailIds,
-			heartbeatId = heartbeat.toId,
-			children = children.keySet().asScala.toSet,
-			parent = parent.map(_.id).getOrElse("".act),
-			system = system.map(_.id).getOrElse("".act),
-			tags = tags.map(_.name),
-			messages = pendingMessages.map(sm.serialize)
-		)
+	//
+	// The actor is paused around the snapshot and unpaused after, so the captured fields
+	// describe the same point in time: once paused, the beat thread polls no new messages
+	// (processRegularMessages checks isPaused before each poll), which closes the
+	// torn-snapshot race between `state` and `messages`. The pause is skipped when the
+	// actor is already paused — that pause belongs to someone else and is not lifted
+	// here — or closed, where message processing has already stopped. A failed pause is
+	// logged and the snapshot is taken anyway (best effort). A message already in flight
+	// when the pause lands can still be processed mid-snapshot; waiting for it would
+	// deadlock when persist is called from inside a behavior.
+	override def toActorData: Try[ActorData] = {
+		val pauseSkipped = isClosed || isPaused
+		val pausedHere = !pauseSkipped && pause()
+		if (!pauseSkipped && !pausedHere && !isPaused) logWarn(s"Could not pause actor $id before persisting — the snapshot may be inconsistent", tryFallback = true)
+
+		val data = Try {
+			val ss = summon[Serializer[State]]
+			val sm = summon[Serializer[Msg]]
+			ActorData(
+				id = id,
+				state = ss.serialize(_state),
+				behaviorStack = behaviorStackIds, // Persisted top-first; deserialization must reverse the list to push bottom-first and recreate the stack in the original order.
+				onInit = onInitIds,
+				onInitFailed = onInitFailIds,
+				onPause = onPauseIds,
+				onPauseFailed = onPauseFailIds,
+				onUnpause = onUnpauseIds,
+				onUnpauseFailed = onUnpauseFailIds,
+				onClose = onCloseIds,
+				onCloseFailed = onCloseFailIds,
+				onBeat = onBeatIds,
+				onBeatFailed = onBeatFailIds,
+				heartbeatId = heartbeat.toId,
+				children = children.keySet().asScala.toSet,
+				parent = parent.map(_.id).getOrElse("".act),
+				system = system.map(_.id).getOrElse("".act),
+				tags = tags.map(_.name),
+				messages = pendingMessages.map(sm.serialize)
+			)
+		}
+
+		if (pausedHere) {
+			if (!unpause() && isPaused) logError(s"Could not unpause actor $id after persisting — the actor remains paused", tryFallback = true)
+		}
+		
+		data
 	}
 }
 

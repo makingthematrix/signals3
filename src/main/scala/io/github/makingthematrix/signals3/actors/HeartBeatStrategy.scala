@@ -23,6 +23,16 @@ enum HeartBeatStrategy(val timeout: FiniteDuration) {
 	/** The persistence id of this strategy — the serialized form for `Linear`/`Reactive`,
 	  * the registry id for custom strategies. See [[HeartBeatStrategy.idOf]]. */
 	def toId: HeartBeatId = HeartBeatStrategy.idOf(this)
+
+	/** Whether this is a custom strategy (`CustomLinear`/`CustomReactive`) — one that holds a
+	  * function and must be registered in the [[HeartBeatStrategy]] registry to survive
+	  * persistence; `Linear`/`Reactive` serialize directly and bypass the registry. */
+	def isCustom: Boolean = this match {
+		case _: Linear         => false
+		case _: Reactive       => false
+		case _: CustomLinear   => true
+		case _: CustomReactive => true
+	}
 }
 
 /**

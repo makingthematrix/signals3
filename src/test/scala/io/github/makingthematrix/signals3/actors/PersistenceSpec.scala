@@ -13,8 +13,10 @@ import upickle.default.*
 
 import java.nio.file.{Files, Path}
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.DurationLong
+import scala.jdk.CollectionConverters.*
 import scala.util.{Failure, Success, Try}
 
 /**
@@ -322,6 +324,114 @@ class PersistenceSpec extends FunSuite {
 		actor.close()
 		parent.close()
 		sys.close()
+	}
+
+	// --- Vulnerability #1 fix: the snapshot quiesces the actor ---
+	// toActorData pauses the actor around the snapshot and unpauses it after, unless the
+	// actor is already paused or closed. These tests pin that contract.
+
+	test("persist(actor) pauses and unpauses the actor around the snapshot") {
+		val events = new ConcurrentLinkedQueue[String]()
+		val backend = new InMemoryPersist() {
+			override def persist(data: ActorData): Try[Unit] = {
+				events.add("persist")
+				super.persist(data)
+			}
+		}
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		// Probes the moment the snapshot content is captured: the state serializer
+		// runs inside toActorData, so its event must land between pause and unpause.
+		// (The backend write happens after toActorData returns — the ActorData is
+		// immutable by then and needs no quiesce.)
+		given Serializer[Int] with {
+			def serialize(t: Int): String = { events.add("snapshot"); t.toString }
+			def deserialize(s: String): Option[Int] = s.toIntOption
+		}
+
+		val actor = ActorBuilder[String, Int](0)
+			.withId("spec-persist-quiesce".act)
+			.build(initialize = false)
+
+		actor.onPause(() => events.add("pause"))
+		actor.onUnpause(() => events.add("unpause"))
+
+		val result = Persistence.persist(actor)
+		assert(result.isSuccess, s"persist failed: $result")
+		assertEquals(events.asScala.toList, List("pause", "snapshot", "unpause", "persist"))
+		assert(!actor.isPaused, "the actor should be unpaused after the snapshot")
+
+		actor.close()
+	}
+
+	test("persist(actor) does not touch an actor that is already paused") {
+		val events = new ConcurrentLinkedQueue[String]()
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val actor = ActorBuilder[String, Int](0)
+			.withId("spec-persist-already-paused".act)
+			.build(initialize = false)
+
+		actor.onPause(() => events.add("pause"))
+		actor.onUnpause(() => events.add("unpause"))
+
+		assert(actor.pause(), "the setup pause should succeed")
+		events.clear() // ignore the setup pause
+
+		val result = Persistence.persist(actor)
+		assert(result.isSuccess, s"persist failed: $result")
+		assert(backend.recover("spec-persist-already-paused".act).isSuccess, "the snapshot should be stored")
+		assertEquals(events.asScala.toList, List.empty, "no pause/unpause behaviors should fire for an already-paused actor")
+		assert(actor.isPaused, "the snapshot must not lift a pause it did not take")
+
+		actor.unpause()
+		actor.close()
+	}
+
+	test("on-close persist does not fire pause behaviors on the closing actor") {
+		val events = new ConcurrentLinkedQueue[String]()
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val actor = ActorBuilder[String, Int](42)
+			.withId("spec-persist-on-close-no-pause".act)
+			.withPersistOnClose()
+			.build(initialize = false)
+
+		actor.onPause(() => events.add("pause"))
+		actor.onUnpause(() => events.add("unpause"))
+
+		actor.close()
+
+		assert(backend.recover("spec-persist-on-close-no-pause".act).isSuccess, "the on-close snapshot should be stored")
+		assertEquals(events.asScala.toList, List.empty, "a closing actor is already closed — no pause/unpause should fire")
+	}
+
+	test("persist(actor) takes the snapshot anyway when pausing fails") {
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val actor = ActorBuilder[String, Int](42)
+			.withId("spec-persist-pause-fails".act)
+			.build(initialize = false)
+
+		actor.onPause(() => throw new IllegalStateException("boom"))
+
+		val result = Persistence.persist(actor)
+		assert(result.isSuccess, s"persist should succeed even when the pause fails: $result")
+		assert(backend.recover("spec-persist-pause-fails".act).isSuccess, "the snapshot should be stored")
+		assert(!actor.isPaused, "a failed pause rolls back — the actor should not stay paused")
+
+		actor.close()
 	}
 
 	// --- Phase 3: On-close persistence trigger ---
@@ -740,9 +850,12 @@ class PersistenceSpec extends FunSuite {
 		val recoveredData = recovered.toActorData.get
 		assertEquals(recoveredData.heartbeatId, customBeat.toId)
 
-		// Verify lifecycle behavior was re-attached — pause should fire the behavior
+		// Verify lifecycle behavior was re-attached — pause should fire the behavior.
+		// Snapshots pause the actor themselves (vulnerability #1 fix), so the persist
+		// and the toActorData call above have already fired the behavior; assert the delta.
+		val pausesBefore = pauseCount
 		recovered.asInstanceOf[BaseActor[String, Int]].pause()
-		assertEquals(pauseCount, 1, "onPause behavior should fire on recovered actor")
+		assertEquals(pauseCount, pausesBefore + 1, "onPause behavior should fire on recovered actor")
 
 		recovered.close()
 		original.close()
@@ -841,6 +954,66 @@ class PersistenceSpec extends FunSuite {
 
 		recovered.close()
 		original.close()
+	}
+
+	test("Actor.apply registers a custom heartbeat so it survives persist/recover (vulnerability #2)") {
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val customStrategy = HeartBeatStrategy.CustomLinear(() => 75L.millis, 5000L.millis)
+		// Actor.apply constructs a BaseActor directly. Without the vulnerability #2 fix the
+		// custom strategy was never registered: idOf returned an empty id, the persisted
+		// heartbeatId was empty, and recovery silently fell back to the default heartbeat.
+		val original = Actor[String, Int](42, { case (msg, _) => Some(msg) }, customStrategy)
+			.asInstanceOf[Actor[String, Int] & Closeable]
+
+		val customId = HeartBeatStrategy.idOf(customStrategy)
+		assert(customId.nonEmpty, "Actor.apply should register a custom heartbeat strategy")
+
+		Persistence.persist(original)
+		val persisted = backend.recover(original.id).get
+		assertEquals(persisted.heartbeatId, customId)
+
+		val result = Persistence.recover[String, Int](original.id)
+		assert(result.isSuccess, s"recover failed: $result")
+		val recovered = result.getOrElse(fail("expected actor"))
+
+		val recoveredData = recovered.toActorData.get
+		assertEquals(recoveredData.heartbeatId, customId)
+		assert(HeartBeatStrategy.get(recoveredData.heartbeatId).contains(customStrategy),
+			"the recovered heartbeat should resolve to the custom strategy, not the default")
+
+		recovered.close()
+		original.close()
+		HeartBeatStrategy.unregister(customId)
+	}
+
+	test("ActorSystem.apply registers a custom heartbeat so it survives persist (vulnerability #2)") {
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val customStrategy = HeartBeatStrategy.CustomLinear(() => 75L.millis, 5000L.millis)
+		// ActorSystem's constructor is private — its apply methods are the only way to create
+		// a system, and they pass the heartbeat to the BaseActor superconstructor. Without
+		// registration the persisted heartbeatId would be empty and recovery would silently
+		// fall back to the default heartbeat.
+		val sys = ActorSystem[String]("spec-persist-system-heartbeat".act, customStrategy)
+
+		val customId = HeartBeatStrategy.idOf(customStrategy)
+		assert(customId.nonEmpty, "ActorSystem.apply should register a custom heartbeat strategy")
+
+		Persistence.persist(sys)
+		val persisted = backend.recover(sys.id).get
+		assertEquals(persisted.heartbeatId, customId)
+		assert(HeartBeatStrategy.get(persisted.heartbeatId).contains(customStrategy),
+			"the persisted heartbeatId should resolve to the custom strategy, not the default")
+
+		sys.close()
+		HeartBeatStrategy.unregister(customId)
 	}
 
 	test("persist drops pending ask promises — only the message is stored") {

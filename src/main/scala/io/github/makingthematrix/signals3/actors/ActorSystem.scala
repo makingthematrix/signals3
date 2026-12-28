@@ -335,6 +335,7 @@ class ActorSystem[Msg : {ClassTag, Serializer}] private(
 
 object ActorSystem {
 	def apply[Msg : {ClassTag, Serializer}](id: ActorId, heartbeat: HeartBeatStrategy, tags: Set[ActorTag])(using ExecutionContext): ActorSystem[Msg] = {
+		if (heartbeat.isCustom) HeartBeatStrategy.register(heartbeat)
 		val newId = if (id.nonEmpty) id else ActorId.prefix("system")
 		new ActorSystem[Msg](newId, heartbeat, tags + ActorTag.System).tap { _.initialize() }
 	}

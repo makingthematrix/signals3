@@ -1,4 +1,4 @@
-<!-- vibe-session: c3cb02e8-c844-e4c4-55f9-ff8659e28052 -->
+<!-- vibe-session: 854dfc5e-8e01-8b55-a936-5c0b7ac06295 -->
 # Persistence
 
 Persistence enables shutting down and restarting an actor with exactly the same state. It is intended for **planned shutdown and restart** — not for crash recovery. A crashed actor restarts with a fresh default state; persistence is not involved in the "let it crash" scenario.
@@ -84,6 +84,13 @@ Persistence fires in two ways:
 
 1. **On-demand**: `Persistence.persist(actor)` — the user decides when to snapshot.
 2. **On-close** (opt-in): setting `persistOnClose` on an actor (via `ActorBuilder.withPersistOnClose()`) makes closing it automatically persist a snapshot before shutdown completes. The persist runs after `runOnClose` succeeds but before the message queues are drained and the lifecycle registries wiped. A persist failure is logged and does not prevent the shutdown. This uses an internal hook in `BaseActor.shutdown()`, not the user-facing `onClose` behavior registry.
+
+Both triggers snapshot through `BaseActor.toActorData`, which **pauses the actor around the
+snapshot and unpauses it after** (via the public `pause()`/`unpause()`, so the `onPause`/
+`onUnpause` behaviors fire) unless the actor is already paused or closed — the captured state
+and pending messages then describe the same point in time. A pause taken by someone else is
+never lifted by a snapshot, and a failed pause is logged while the snapshot proceeds (best
+effort). See `Persistence-Vulnerabilities.md`, finding 1.
 
 ## What is persisted
 
@@ -351,4 +358,29 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - **7.1**: Added Scaladoc to `HeartBeatId` (opaque type + companion object + key methods) — previously had none. Added Scaladoc to `HeartBeatStrategy.register(strategy)` and `HeartBeatStrategy.toId`. Fixed stale Scaladoc in `Persistence.recover` (was documenting the old `Success(None)` API) and `noOpPersist`. All other types (`Serializer`, `Persist`, `ActorData`, `Persistence`) already had adequate Scaladoc from earlier phases.
 - **7.2**: All phase checkboxes marked DONE. Implementation notes present for every phase. Deviations documented: opaque types in `ActorData`, serializer context bounds (not optional params), `Persist.recover` breaking change (`Option` removed), one-shot id filtering (f1 bug fix), deterministic fail id for `onPauseFailed` (accumulation fix), `onBeat` intentionally `TBehId`-only, known limitation with regular sugar registrations.
 - **7.3**: `tools/doc-refs Persistence.md` passes. The full-repo `tools/doc-refs` reports 23 stale refs in `LogActor.md` — all pre-existing (references to `ActorImpl.scala`, renamed to `BaseActor.scala` before the persistence work began). Not in Phase 7 scope.
+
+### Post-roadmap fixes
+
+- **Vulnerability #1 (torn snapshot) — fixed**: `BaseActor.toActorData` now pauses the actor
+  around the snapshot and unpauses it after (public `pause()`/`unpause()`, so `onPause`/
+  `onUnpause` behaviors fire around every snapshot) unless the actor is already paused or
+  closed; a failed pause is logged and the snapshot proceeds (best effort). The wrap lives in
+  `toActorData` — the choke point of both triggers — because `persistSnapshot()` runs only on
+  an already-closed actor, where `pause()` refuses to run. Residual limitation: a message in
+  flight when the pause lands can still be processed mid-snapshot, and system messages still
+  process while paused; waiting for in-flight processing would self-deadlock when persist is
+  called from inside a behavior. Full record in `Persistence-Vulnerabilities.md` (finding 1).
+  Tests: 4 new cases in `PersistenceSpec`; one pre-existing test updated to assert the pause
+  count delta, since snapshots now fire `onPause` themselves.
+- **Vulnerability #2 (custom heartbeat lost) — fixed**: `Actor.apply` (and, by delegation,
+  `Actor.serial` and the `Unit`-state overloads) and `ActorSystem.apply` now register custom
+  heartbeat strategies in `HeartBeatStrategy` before constructing, and the `BaseActor`
+  constructor is `private[actors]` — direct construction outside the `actors` package is a
+  compile error, so the vulnerable path is closed by construction. `register(strategy)` is
+  idempotent for an equal strategy, so repeated factory calls do not grow the registry.
+  Caveat: package-private is a convention boundary — code declaring itself in the `actors`
+  package can still construct `BaseActor` directly. Full record in
+  `Persistence-Vulnerabilities.md` (finding 2). Tests: 2 new cases in `PersistenceSpec`
+  (`Actor.apply` persist/recover round-trip, `ActorSystem.apply` persist), each proven to
+  fail without its respective fix.
 
