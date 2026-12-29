@@ -140,7 +140,7 @@ premise — recovered actors have no system, and `Persistence.recover` can run w
 is alive). Covered by the accumulation test in `PersistenceSpec` (0 persisted internal
 `onPauseFailed`/`onCloseFailed` ids across recovery cycles).
 
-### 4. No input validation on `ActorData` from the `Persist` backend (MEDIUM)
+### 4. No input validation on `ActorData` from the `Persist` backend (MEDIUM) — FIXED
 
 `ActorData` is a public `final case class`. A `Persist` implementation reads it from storage
 (JSON, database, file) and returns it. `recoverFromData` handles some corruption (unregistered
@@ -157,6 +157,18 @@ behavior ids skipped, malformed state → `Failure`), but:
 
 **Possible fix:** add a `validate` step at the start of `recoverFromData` — check `data.id`,
 check `version`, deduplicate `behaviorStack`, verify id formats.
+
+**Fix record (implemented, first two bullets per maintainer decision):** `Persistence.recover`
+now validates the fetched `ActorData` before recovery touches it, via a private `validate`
+helper: an id mismatch with the requested actor → `Failure(ValidationException)`; an
+unsupported schema version → `Failure(ValidationException)`. The supported version is
+`ActorData.CurrentVersion` (1), a new companion constant also used as the field default;
+`@unused` was removed from `version`. The other two bullets: `behaviorStack` duplicates are
+**accepted by design** (maintainer decision — the stack is rebuilt as persisted); the `onBeat`
+cast bullet was **already fixed** — `ActorData.onBeat` is `Set[TBehId]` and no cast remains.
+Covered by two new `PersistenceSpec` tests (id mismatch, unsupported version), each proven to
+fail with validation disabled — pre-fix recovery succeeded, building an actor with the wrong
+id. Deeper field validation (id formats) remains deferred.
 
 ### 5. Fragile `asInstanceOf[BaseActor[Msg, State]]` cast in `recoverFromData` (MEDIUM)
 
@@ -253,7 +265,7 @@ immutable builder pattern and acceptable for a cold path, but worth noting.
 | 1  | Torn snapshot: state/messages cross-field race — **FIXED**    | HIGH          | Vulnerability |
 | 2  | Custom heartbeat lost when BaseActor constructed directly — **FIXED** | HIGH          | Vulnerability |
 | 3  | `onPauseFailed` closure captures original actor on recovery — **FIXED** | MEDIUM-HIGH   | Vulnerability |
-| 4  | No `ActorData` input validation from backend                 | MEDIUM        | Vulnerability |
+| 4  | No `ActorData` input validation from backend — **FIXED** (id + version) | MEDIUM        | Vulnerability |
 | 5  | Fragile `asInstanceOf[BaseActor]` cast                       | MEDIUM        | Vulnerability |
 | 6  | Stale Scaladoc on `Persist.recover`                          | LOW           | Documentation |
 | 7  | `idOf` O(n) scan under lock                                  | MEDIUM        | Performance   |

@@ -2,7 +2,6 @@ package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.{BehId, Behaviors, Closeable, FailId, Logger, Pausable, PBehId, TBehId}
 
-import scala.annotation.unused
 import scala.concurrent.ExecutionContext
 import scala.reflect.ClassTag
 import scala.util.{Failure, Success, Try}
@@ -74,7 +73,9 @@ object Serializer {
 	* are plain strings (serialized user data). An empty id (e.g. `ActorId.Empty`) signifies
 	* the absence of a value.
 	*
-	* @param version schema version for future evolution; currently always `1` and unused
+	* @param version schema version for future evolution; the only supported version is
+	*               [[ActorData.CurrentVersion]] — recovery fails on any other
+	*               (see [[Persistence.ValidationException]])
 	* @param id the actor's id
 	* @param state the internal state, serialized via `Serializer[State]`
 	* @param behaviorStack the behavior stack ids (top-first)
@@ -99,7 +100,7 @@ object Serializer {
 	*                 pending ask promises are dropped
 	*/
 final case class ActorData(
-	@unused version: Int = 1,
+	version: Int = ActorData.CurrentVersion,
 	id: ActorId,
 	state: String,
 	behaviorStack: List[PBehId],
@@ -120,6 +121,12 @@ final case class ActorData(
 	tags: Set[String],
 	messages: List[String]
 )
+
+/** Companion of [[ActorData]] — holds the schema version constant. */
+object ActorData {
+	/** The schema version this library writes and accepts on recovery. */
+	final val CurrentVersion: Int = 1
+}
 
 /**
 	* The user-provided persistence backend. The library calls [[persist]] to store a snapshot
@@ -176,11 +183,13 @@ object Persistence {
 		*
 		* The recovery process:
 		* 1. Fetches [[ActorData]] from the backend. Not found → `Failure(InvalidIdException)`.
-		* 2. Deserializes the state. Malformed data → `Failure(DeserializationException)`.
-		* 3. Rebuilds the actor via [[ActorBuilder]] with id, heartbeat, tags, and lifecycle behaviors.
-		* 4. Rebuilds the behavior stack (persisted top-first, pushed bottom-first).
-		* 5. Enqueues deserialized pending messages.
-		* 6. Initializes the actor.
+		* 2. Validates the data: an id mismatch with the requested actor or an unsupported
+		*    schema version → `Failure(ValidationException)`.
+		* 3. Deserializes the state. Malformed data → `Failure(DeserializationException)`.
+		* 4. Rebuilds the actor via [[ActorBuilder]] with id, heartbeat, tags, and lifecycle behaviors.
+		* 5. Rebuilds the behavior stack (persisted top-first, pushed bottom-first).
+		* 6. Enqueues deserialized pending messages.
+		* 7. Initializes the actor.
 		*
 		* Parent, system, and children are logged but not re-linked — that is a v2 feature.
 		* Unregistered behavior ids and unknown tags are skipped with a warning.
@@ -188,11 +197,31 @@ object Persistence {
 		*/
 	def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}]
 						 (actorId: ActorId)(using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable] =
-		instance.recover(actorId).flatMap { recoverFromData }
+		instance.recover(actorId).flatMap { data =>
+			validate(actorId, data) match {
+				case Some(error) => Failure(error)
+				case None        => recoverFromData(data)
+			}
+		}
 
 	/** The failure returned when persisted data cannot be deserialized. */
 	final case class DeserializationException(actorId: ActorId, field: String)
 		extends IllegalStateException(s"Cannot deserialize $field for actor $actorId")
+
+	/** The failure returned when persisted data fails validation: the data's id does not match
+	  * the requested actor id, or its schema version is not supported. */
+	final case class ValidationException(actorId: ActorId, reason: String)
+		extends IllegalStateException(s"Invalid persisted data for actor $actorId: $reason")
+
+	/** Validates the backend's data before recovery touches it: an id mismatch means the
+	  * backend returned another actor's snapshot, and an unsupported version would be
+	  * silently misinterpreted. Returns the failure to return, or `None` if the data is valid. */
+	private def validate(requestedId: ActorId, data: ActorData): Option[ValidationException] =
+		if (data.id != requestedId)
+			Some(ValidationException(requestedId, s"id mismatch: the backend returned data for ${data.id.str}"))
+		else if (data.version != ActorData.CurrentVersion)
+			Some(ValidationException(requestedId, s"unsupported schema version ${data.version} (supported: ${ActorData.CurrentVersion})"))
+		else None
 
 	private def recoverFromData[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}]
 	                           (data: ActorData)(using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable] = {
@@ -211,9 +240,8 @@ object Persistence {
 				// Build the actor with lifecycle behaviors. The builder filters
 				// unregistered ids and logs them. onPause/onUnpause/onClose accept
 				// BehId | TBehId directly. onBeat accepts only TBehId by design
-				// (see MutableActor.onBeat Scaladoc) — the cast is safe because
-				// only TBehId values can be registered for beat behaviors via
-				// the id-based attach path, and all ids are String at runtime.
+				// (see MutableActor.onBeat Scaladoc); ActorData.onBeat is already
+				// Set[TBehId], so no cast is needed.
 				val actor = ActorBuilder[Msg, State](state)
 					.withId(data.id)
 					.withHeartbeatId(data.heartbeatId)

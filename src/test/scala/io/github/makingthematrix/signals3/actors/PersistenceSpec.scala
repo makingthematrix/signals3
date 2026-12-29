@@ -160,6 +160,37 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(data.messages, List("msg-1", "msg-2"))
 	}
 
+	// --- Recovery validation (review finding 4) ---
+
+	test("recovery fails when the backend returns data for a different actor id") {
+		val backend = new InMemoryPersist() {
+			override def recover(actorId: ActorId): Try[ActorData] = Success(sampleActorData("other-actor".act))
+		}
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val result = Persistence.recover[String, String]("requested-actor".act)
+		assert(result.isFailure, s"expected a failure, got $result")
+		assert(result.failed.get.isInstanceOf[Persistence.ValidationException],
+			s"expected ValidationException, got ${result.failed.get}")
+	}
+
+	test("recovery fails when the schema version is unsupported") {
+		val backend = new InMemoryPersist() {
+			override def recover(actorId: ActorId): Try[ActorData] =
+				Success(sampleActorData().copy(version = ActorData.CurrentVersion + 1))
+		}
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val result = Persistence.recover[String, String]("test-actor".act)
+		assert(result.isFailure, s"expected a failure, got $result")
+		assert(result.failed.get.isInstanceOf[Persistence.ValidationException],
+			s"expected ValidationException, got ${result.failed.get}")
+	}
+
 	// --- Serializer ---
 
 	test("Serializer round-trip with a simple implementation") {

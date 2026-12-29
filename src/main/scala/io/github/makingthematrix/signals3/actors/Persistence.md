@@ -96,6 +96,7 @@ effort). See `Persistence-Vulnerabilities.md`, finding 1.
 
 | Field | Source in `BaseActor` | Notes |
 |---|---|---|
+| `version` | `ActorData.CurrentVersion` | Schema version — **validated on recovery** (any other version fails) |
 | `state` | `_state: State` | Serialized via `Serializer[State]` |
 | `behaviorStack` | `mutable.Stack[PBehId]` | Full stack, not just the top |
 | `onInit` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (temporaries excluded) |
@@ -149,19 +150,20 @@ For simplicity, we assume `Msg` and `State` are enums, case classes, or sealed t
 Given an `actorId`, recovery proceeds as follows:
 
 1. `Persistence.recover(actorId)` calls `Persist.recover(actorId)` to fetch the `ActorData`.
-2. Deserialize `state` via `Serializer[State].deserialize` — returns `Option[State]`; `None` means the data is malformed and recovery fails.
-3. Rebuild the behavior stack from `behaviorStack` ids — each `PBehId` must still be registered in `Behaviors`.
-4. Re-attach lifecycle behaviors from `onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat` id sets, and failure behaviors from `onInitFailed`, `onPauseFailed`, `onUnpauseFailed`, `onCloseFailed`, `onBeatFailed` id sets.
-5. Look up `heartbeatId` in the `HeartBeatStrategy` registry (or parse the serialized form for `Linear`/`Reactive`).
-6. Reconstruct the `msgs` queue from `messages` (without reply promises).
-7. Children are **not** automatically recovered — they must be recovered separately by their own ids.
+2. Validate the data: `data.id` must match the requested `actorId`, and `version` must be `ActorData.CurrentVersion` — otherwise recovery fails with `Failure(ValidationException)`.
+3. Deserialize `state` via `Serializer[State].deserialize` — returns `Option[State]`; `None` means the data is malformed and recovery fails.
+4. Rebuild the behavior stack from `behaviorStack` ids — each `PBehId` must still be registered in `Behaviors`.
+5. Re-attach lifecycle behaviors from `onInit`, `onPause`, `onUnpause`, `onClose`, `onBeat` id sets, and failure behaviors from `onInitFailed`, `onPauseFailed`, `onUnpauseFailed`, `onCloseFailed`, `onBeatFailed` id sets.
+6. Look up `heartbeatId` in the `HeartBeatStrategy` registry (or parse the serialized form for `Linear`/`Reactive`).
+7. Reconstruct the `msgs` queue from `messages` (without reply promises).
+8. Children are **not** automatically recovered — they must be recovered separately by their own ids.
 
 ## Error handling
 
 `Persist` methods return `Try[T]` — errors are explicit values, not thrown exceptions (per the project coding standard). Callers pattern-match on `Success`/`Failure`.
 
 - **Persist failure** (e.g., disk full): the `Try` is `Failure`; the caller decides whether to abort the close or log and continue.
-- **Recovery failure** (e.g., corrupted data, missing behavior id): the `Try` is `Failure` or `Success(None)`; the actor starts with default state.
+- **Recovery failure** (e.g., corrupted data, id/version mismatch, missing behavior id): the `Try` is `Failure`; the actor starts with default state.
 
 ## Test dependencies
 
