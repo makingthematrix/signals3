@@ -46,8 +46,7 @@ class CloseableGeneratorStream[E] protected[signals3] (interval: FiniteDuration 
 	override def closeAndCheck(): Boolean = 
 		if (isClosed) false 
 		else if (super.closeAndCheck()) {
-			resetOnPause()
-			resetOnUnpause()
+			resetOnInit(); resetOnPause(); resetOnUnpause(); resetOnClose()
 			true
 		} else false
 }

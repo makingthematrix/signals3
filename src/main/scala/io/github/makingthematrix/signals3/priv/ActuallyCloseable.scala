@@ -49,7 +49,7 @@ private[signals3] class ActuallyCloseable[+T](promise: Promise[T])
   override def isCloseable: Boolean = !future.isCompleted
 
   if (isCloseable) future.onComplete {
-    case Failure(Closed) => runOnClose()
+    case Failure(Closed) => runOnClose(); resetOnClose()
     case _ =>
   }
 }

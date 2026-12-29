@@ -19,9 +19,7 @@ import scala.util.chaining.scalaUtilChainingOps
   * @see https://github.com/wireapp/wire-signals/wiki/Overview
   * @see `Uncloseable` for details on uncloseable futures
   */
-abstract class CloseableFuture[+T](using ec: ExecutionContext)
-  extends Awaitable[T] with Closeable {
-  self =>
+abstract class CloseableFuture[+T](using ec: ExecutionContext) extends Awaitable[T] with Closeable { self =>
   import CloseableFuture._
 
   /** Gives direct access to the underlying future.

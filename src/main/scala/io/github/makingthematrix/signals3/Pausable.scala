@@ -12,8 +12,9 @@ import scala.util.chaining.scalaUtilChainingOps
 trait CanBePaused {
 	protected val paused: AtomicBoolean = new AtomicBoolean(false)
 
-	// Pausing and unpausing are recurring events (they can happen many times), so these registries
-	// never unregister their owned ids automatically - see `BehaviorRegistry` for the details.
+	// Pausing and unpausing are recurring events (they can happen many times), so a run never
+	// unregisters anything; the temporary ids are unregistered only when a registry is reset
+	// (on close/shutdown) - see `BehaviorRegistry` for the details.
 	private val pauseRegistry = BehaviorRegistry("Pause")
 	private val unpauseRegistry = BehaviorRegistry("Unpause")
 
@@ -27,15 +28,15 @@ trait CanBePaused {
 
 	/**
 		* Registers a pause behavior: the block of code will run every time this object is paused.
-		* The function is registered in [[Behaviors]] under a generated id.
+		* The function is registered in [[Behaviors]] under a generated id as a ''temporary'' -
+		* it stays registered across pauses and is unregistered only when the registry is reset
+		* (on close/shutdown).
 		*
 		* @param f The code to run on pause.
-		* @return The generated id of the registered function - save it to `Behaviors.unregister` the
-		*         function manually, if you ever need to.
 		*/
-	inline final def onPause(f: () => Any): BehId = pauseRegistry.add(f)
+	inline final def onPause(f: () => Any): Unit = pauseRegistry.addTemporary(f)
 
-	inline final def onPause[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): TBehId = pauseRegistry.add(tf)
+	inline final def onPause[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): Unit = pauseRegistry.addTemporary(tf)
 
 	/**
 		* Registers an already registered pause behavior by its id.
@@ -47,12 +48,11 @@ trait CanBePaused {
 	
 	/**
 		* Registers a failure behavior with a function taking the exception; the function is registered
-		* in [[Behaviors]] under a generated id.
+		* in [[Behaviors]] under a generated id as a ''temporary'' - unregistered only on reset.
 		*
 		* @param f The function to run when pausing fails.
-		* @return The generated id of the registered function.
 		*/
-	inline final def onPauseFailed(f: Throwable => Any): FailId = pauseRegistry.addFail(f)
+	inline final def onPauseFailed(f: Throwable => Any): Unit = pauseRegistry.addTemporaryFail(f)
 	
 	/**
 		* Registers an already registered failure behavior by its id.
@@ -70,15 +70,15 @@ trait CanBePaused {
 	
 	/**
 		* Registers an unpause behavior: the block of code will run every time this object is unpaused.
-		* The function is registered in [[Behaviors]] under a generated id.
+		* The function is registered in [[Behaviors]] under a generated id as a ''temporary'' -
+		* it stays registered across unpauses and is unregistered only when the registry is reset
+		* (on close/shutdown).
 		*
 		* @param f The code to run on unpause.
-		* @return The generated id of the registered function - save it to `Behaviors.unregister` the
-		*         function manually, if you ever need to.
 		*/
-	inline final def onUnpause(f: () => Any): BehId = unpauseRegistry.add(f)
+	inline final def onUnpause(f: () => Any): Unit = unpauseRegistry.addTemporary(f)
 
-	inline final def onUnpause[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): TBehId = unpauseRegistry.add(tf)
+	inline final def onUnpause[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): Unit = unpauseRegistry.addTemporary(tf)
 
 	/**
 		* Registers an already registered unpause behavior by its id.
@@ -90,12 +90,11 @@ trait CanBePaused {
 	
 	/**
 		* Registers a failure behavior with a function taking the exception; the function is registered
-		* in [[Behaviors]] under a generated id.
+		* in [[Behaviors]] under a generated id as a ''temporary'' - unregistered only on reset.
 		*
 		* @param f The function to run when unpausing fails.
-		* @return The generated id of the registered function.
 		*/
-	inline final def onUnpauseFailed(f: Throwable => Any): FailId = unpauseRegistry.addFail(f)
+	inline final def onUnpauseFailed(f: Throwable => Any): Unit = unpauseRegistry.addTemporaryFail(f)
 	
 	/**
 		* Registers an already registered failure behavior by its id.

@@ -43,17 +43,16 @@ trait CanBeClosed {
 
   /**
    * Registers a block of code that should be called exactly once when the closeable is being closed.
-   * The function is registered in [[Behaviors]] under a generated id and unregistered there after
-   * a successful close.
+   * The function is registered in [[Behaviors]] under a generated id as a ''temporary'' - it is
+   * unregistered from there when the close registry is reset (after the close behaviors have run),
+   * not by the run itself.
    *
    * @param f The code to run when the closeable is closed.
-   * @return The generated id of the registered function - save it to `Behaviors.unregister` the
-   *         function manually, if you ever need to.
    */
-  inline final def onClose(f: () => Any): Unit = registry.addOneShot(f)
+  inline final def onClose(f: () => Any): Unit = registry.addTemporary(f)
 
 	inline final def onClose[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): Unit = 
-		registry.addOneShot(tf)
+		registry.addTemporary(tf)
 
 	/**
    * Registers an already registered close behavior by its id.
@@ -65,12 +64,11 @@ trait CanBeClosed {
 
   /**
    * Registers a failure behavior with a function taking the exception; the function is registered
-   * in [[Behaviors]] under a generated id.
+   * in [[Behaviors]] under a generated id as a ''temporary'' - unregistered only on reset.
    *
    * @param f The function to run when the close fails.
-   * @return The generated id of the registered function.
    */
-  inline final def onCloseFailed(f: Throwable => Any): Unit = registry.addFailOneShot(f)
+  inline final def onCloseFailed(f: Throwable => Any): Unit = registry.addTemporaryFail(f)
 
   /**
    * Registers an already registered failure behavior by its id.

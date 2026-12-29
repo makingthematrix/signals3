@@ -3,6 +3,21 @@
 Written on branch `actors`, HEAD `8c70bb9` ("refactoring behaviors -- in progress").
 Companion analysis notes: this is the full plan for finishing the refactoring described below.
 
+> **Currency note (added during the temporary-behaviors redesign):** this is a historical plan
+> and decision log — several sections describe designs that were later superseded. Most
+> importantly, the "one-shot" mechanism (`onEVENTOneShot`, `addOneShot`/`addFailOneShot`, the
+> `OneShotTF` variants) was renamed to **temporary** (`addTemporary`/`addTemporaryFail`) and its
+> semantics changed: a run of an event never unregisters anything — temporary ids are
+> unregistered from `Behaviors` only by `reset()`, on close/shutdown — and ALL sugar registrations
+> are temporary now, including the recurring pause/unpause/beat events this plan explicitly
+> excluded. The "TF adaptation (final semantics)" section below is likewise superseded: the
+> current sugar (`onBeat(tf: TF)`, `onBeat(id: TBehId)`, and the `TF` overloads of the other
+> lifecycle events) registers total behaviors directly. The actor implementation class was also
+> renamed after this plan was written (`ActorImpl` → `BaseActor`); `ActorImpl` mentions below are
+> historical. Treat this document as design history; the authoritative description of the current
+> API is the scaladoc in `BehaviorRegistry.scala`, `CanBeClosed.scala`, `Pausable.scala`,
+> `Initializable.scala`, and `MutableActor.scala`.
+
 **Commit policy (per the maintainer):** no commits until the test suite is green again - i.e. not
 before P8/P9. Every phase lands in the working tree and is verified with `sbt compile` only; all
 phases P1-P9 are committed once `sbt test` passes.

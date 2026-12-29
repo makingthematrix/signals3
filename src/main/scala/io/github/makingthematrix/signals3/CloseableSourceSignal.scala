@@ -17,6 +17,14 @@ class CloseableSourceSignal[V](v: Option[V]) extends SourceSignal[V](v) with Clo
 
 	override protected[signals3] def updateWith(v: Option[V], currentContext: Option[ExecutionContext]): Boolean =
 		if (!isClosed && !isPaused) super.updateWith(v, currentContext) else false
+
+	override def closeAndCheck(): Boolean =
+		if (isClosed) false
+		else if (super.closeAndCheck()) {
+			resetOnPause(); resetOnUnpause(); resetOnClose()
+			true
+		}
+		else false
 }
 
 object CloseableSourceSignal {

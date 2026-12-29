@@ -52,27 +52,28 @@ class BehaviorRegistrySpec extends FunSuite {
 		Logger.reset()
 	}
 
-	test("a fatal exception propagates, the failure handlers are skipped, and the one-shots are kept") {
+	test("a fatal exception propagates, the failure handlers are skipped, and the temporary stays registered") {
 		val r = new BehaviorRegistry("SpecThree")
 		var failRan = false
-		val oneshotRuns = new AtomicInteger(0)
+		val temporaryRuns = new AtomicInteger(0)
 
-		r.addOneShot { () => oneshotRuns.incrementAndGet() }
+		r.addTemporary { () => temporaryRuns.incrementAndGet() }
 		val fatalId = r.add { () => throw new OutOfMemoryError("fatal boom") }
 		r.addFail { _ => failRan = true }
 
 		val caught = try { r.run(); None } catch { case t: OutOfMemoryError => Some(t) }
 		assert(caught.isDefined, "a fatal from a behavior must propagate out of run")
 		assert(!failRan, "the failure handlers must not run for a fatal")
-		// the one-shot may or may not have run before the fatal hit - the set of behaviors has no
-		// iteration order - but the failed run must not CONSUME it: it stays attached to the event
-		val ranDuringTheFailedRun = oneshotRuns.get()
+		// the temporary may or may not have run before the fatal hit - the set of behaviors has no
+		// iteration order - but a run never unregisters anything: it stays attached to the event
+		val ranDuringTheFailedRun = temporaryRuns.get()
 
-		// once the fatal behavior is gone, the event can be retried - and the kept one-shot runs on it
+		// once the fatal behavior is gone, the event can be retried - and the still-registered
+		// temporary runs on it
 		r.remove(fatalId)
 		assert(r.run())
-		assert(oneshotRuns.get() > ranDuringTheFailedRun,
-			"the retry must run the one-shot again - a fatal must not consume it")
+		assert(temporaryRuns.get() > ranDuringTheFailedRun,
+			"the retry must run the temporary again - a fatal must not unregister it")
 	}
 
 	test("a behavior failure with no failure handlers is reported") {

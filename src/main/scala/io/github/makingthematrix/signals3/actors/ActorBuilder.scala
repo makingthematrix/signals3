@@ -43,7 +43,7 @@ import scala.reflect.ClassTag
   * The id fields are `Set`s: an id is present at most once (adding an already present
   * id is silently ignored), and there is ''no guaranteed relative order'' among the behaviors
   * configured through the builder. Behaviors added to the actor at runtime (through system
-  * messages) still take over the processing from the earlier ones - see `ActorImpl.addBehavior`.
+  * messages) still take over the processing from the earlier ones - see `BaseActor.setBehavior`.
   *
   * @tparam Msg   The declared protocol of the actor being built, independent of its parent's or system's
   *               protocol. Use the root for a hierarchy; see Message types in [[Actor]].

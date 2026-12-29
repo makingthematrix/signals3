@@ -3,6 +3,11 @@
 Written on branch `actors`; the code baseline is `e23654a` ("tests + light refactoring"). TODO item:
 "Make it easier to create children who use different type of messages".
 
+> **Currency note:** the actor implementation class was renamed after this plan was written
+> (`ActorImpl` → `BaseActor`), and the line numbers below refer to the baseline above, not the
+> current code. `ActorImpl` mentions and `l.NN` line references are historical; the class maps to
+> `BaseActor.scala` today.
+
 **Status: P1–P8 complete.** An ordinary actor can register a child of a
 different message type with `RegisterAsChild`. A caller can ask the parent for the reference with
 `AskForChild[M](id)`; a behavior can look it up directly with `MutableActor.getChild[M](id)`.

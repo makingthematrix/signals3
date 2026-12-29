@@ -64,9 +64,9 @@
     - [x] Add, remove and reset behaviors with system messages
       // loop: implement -> test -> refactor
 - [x] Refactor partial behaviors to only one behavior at once allowed + behaviors folding in Behaviors
-- [x] Go through usages of onInit and onClose and think if some of them can be turned to one-shots. Or: any inline lambda can be one-shot?
+- [x] Go through usages of onInit and onClose and think if some of them can be turned to temporaries. Or: any inline lambda can be temporary?
 - [x] Simplify ActorSystem and maybe unite it with ActorRef (kept separate: path routing vs. addressing one actor)
 - [x] Make it easier to create children who use different type of messages
 - [x] Try out opaque types for PBeh / TBeh / Beh and their ids -- did not work out
-- [x] LogActor as a special subclass of ActorImpl
+- [x] LogActor as a special subclass of BaseActor
 - [x] When an actor receives a reference of LogActor, it starts to gather logging and debugging data (not before)

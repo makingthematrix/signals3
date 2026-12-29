@@ -98,16 +98,16 @@ effort). See `Persistence-Vulnerabilities.md`, finding 1.
 |---|---|---|
 | `state` | `_state: State` | Serialized via `Serializer[State]` |
 | `behaviorStack` | `mutable.Stack[PBehId]` | Full stack, not just the top |
-| `onInit` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (one-shots excluded) |
-| `onInitFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (one-shots excluded) |
-| `onPause` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (one-shots excluded) |
-| `onPauseFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (one-shots excluded) |
-| `onUnpause` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (one-shots excluded) |
-| `onUnpauseFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (one-shots excluded) |
-| `onClose` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (one-shots excluded) |
-| `onCloseFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (one-shots excluded) |
-| `onBeat` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (one-shots excluded) |
-| `onBeatFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (one-shots excluded) |
+| `onInit` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (temporaries excluded) |
+| `onInitFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (temporaries excluded) |
+| `onPause` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (temporaries excluded) |
+| `onPauseFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (temporaries excluded) |
+| `onUnpause` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (temporaries excluded) |
+| `onUnpauseFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (temporaries excluded) |
+| `onClose` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (temporaries excluded) |
+| `onCloseFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (temporaries excluded) |
+| `onBeat` | lifecycle registry | `Set[BehId \| TBehId]` — **id-based only** (temporaries excluded) |
+| `onBeatFailed` | lifecycle registry | `Set[FailId]` — **id-based only** (temporaries excluded) |
 | `heartbeatId` | `heartbeat: HeartBeatStrategy` | Registry id (see below) |
 | `children` | `ConcurrentHashMap[ActorId, AnyActorRef]` | IDs only, **no recursion** — each child persists itself |
 | `parent` | `Option[ActorRef[?]]` | `ActorId`; empty = none |
@@ -119,7 +119,7 @@ effort). See `Persistence-Vulnerabilities.md`, finding 1.
 - The `sysMsgs` queue — system messages are transient control messages. We may revisit this decision in a later version, once we know better how the persistence feature works in practice.
 - Pending ask `Promise` handles — they cannot be serialized; pending asks are dropped on persist.
 - Child actor data — children are persisted separately, not recursively.
-- **One-shot lifecycle behavior ids** — one-shots are consumables bound to the original actor instance (their closures capture the actor reference). Only id-based registrations (`addId`/`addFailId`) survive persistence. Use id-based registration if you need lifecycle behaviors to survive recovery.
+- **Temporary lifecycle behavior ids** — temporaries are bound to the original actor instance (their closures capture the actor reference). Only id-based registrations (`addId`/`addFailId`) survive persistence. Use id-based registration if you need lifecycle behaviors to survive recovery.
 
 ## Heartbeat strategy registry
 
@@ -240,10 +240,10 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - **Opaque types in `ActorData`** (post-review refactoring): `ActorData` id fields use their opaque types (`ActorId`, `PBehId`, `BehId | TBehId`, `FailId`) instead of `String`. This eliminated all `.asInstanceOf[String]` / `.map(_.str)` conversions from `toActorData` — types flow through unchanged. `Persist` implementors use `.str` to get string forms when serializing.
 - **Fail ids added post-review**: Each lifecycle registry has a `fails` set (`Set[FailId]`) alongside the `behs` set. Added `failIds` accessor to `BehaviorRegistry`, `onInitFailIds`/`onPauseFailIds`/`onUnpauseFailIds`/`onCloseFailIds`/`onBeatFailIds` accessors to the lifecycle traits, corresponding `onInitFailed`/`onPauseFailed`/`onUnpauseFailed`/`onCloseFailed`/`onBeatFailed` fields to `ActorData`, and `addOn*Failed`/`addOn*FailedF`/`addOn*FailedIds` methods to `ActorBuilder`. The `buildActor` method attaches fail ids via `onInitFailedId`/`onPauseFailedId`/etc., same partition-and-validate pattern as behavior ids.
 - **Review finding f1 (accepted)**: The abstract `private[actors] def toActorData` on the public `Actor` trait means `Actor` cannot be extended outside the `actors` package. Added a scaladoc note directing users to `ActorBuilder`/`Actor.apply` instead of subclassing.
-- **Review finding f2 (addressed)**: Added a comprehensive test covering lifecycle ids, fail ids, system, parent, and tags. Multi-entry behavior stack and children coverage deferred to Phase 6 (requires initialized actor for system message processing; `initialize=false` keeps one-shot registries intact for snapshotting).
-- **One-shot ids are excluded from persistence snapshots** (Phase 6 reviewer finding f1, fixed): `BaseActor`'s constructor adds internal `onInit`/`onInitFailed`/`onCloseFailed` handlers via `addOneShot`/`addFailOneShot`. These closures capture the original actor instance — persisting them would re-attach the original's closures to a recovered actor (a cross-actor bug: the original's `onInit` would register the *original* with the system, the original's `onInitFailed` would close the *original*). `BehaviorRegistry.ids`/`failIds` now filter out one-shot ids via `filterNot(oneshots.contains)`. Only id-based registrations (`addId`/`addFailId`) survive persistence.
-- **Known limitation — regular sugar registrations**: The sugar methods `onPause`, `onUnpause`, `onBeat`, `onPauseFailed`, `onUnpauseFailed`, `onBeatFailed` use `add`/`addFail` (regular, not one-shot). Their closures also capture the original actor instance, but they are NOT filtered from snapshots (only one-shots are). BaseActor's internal `onPauseFailed` handler is therefore persisted and re-attached to recovered actors — a milder cross-actor issue (logs with the wrong actor context, but doesn't close the wrong actor). **Only id-based registrations are fully persistence-safe.**
-- **One-shot lifecycle behaviors are consumables, not persisted** (Phase 3 review finding): `BehaviorRegistry.run()` removes one-shot ids from the registry on success. The sugar syntax (`onClose { ... }`, `onInit { ... }`) registers via `addOneShot`, so these behaviors are already gone when `persistSnapshot()` runs during shutdown — they fired and were consumed. Only id-based registrations (`onClose(behId)`, `ActorBuilder.addOnClose(behId)`) survive into the snapshot. This is consistent with the actor model: a one-shot `onInit` that already fired should not re-fire on recovery. Users who need lifecycle behaviors to survive persistence must use id-based registration. Phase 4 recovery inherits this semantics.
+- **Review finding f2 (addressed)**: Added a comprehensive test covering lifecycle ids, fail ids, system, parent, and tags. Multi-entry behavior stack and children coverage deferred to Phase 6 (requires initialized actor for system message processing; `initialize=false` keeps the actor uninitialized for snapshotting).
+- **Temporary ids are excluded from persistence snapshots** (Phase 6 reviewer finding f1, fixed): `BaseActor`'s constructor adds internal `onInit`/`onInitFailed`/`onCloseFailed` handlers via the sugar (`addTemporary`/`addTemporaryFail`). These closures capture the original actor instance — persisting them would re-attach the original's closures to a recovered actor (a cross-actor bug: the original's `onInit` would register the *original* with the system, the original's `onInitFailed` would close the *original*). `BehaviorRegistry.ids`/`failIds` filter out temporary ids via `filterNot(temporary.contains)`. Only id-based registrations (`addId`/`addFailId`) survive persistence.
+- **Known limitation — regular sugar registrations — RESOLVED**: The sugar methods `onPause`, `onUnpause`, `onBeat`, `onPauseFailed`, `onUnpauseFailed`, `onBeatFailed` originally used `add`/`addFail` (regular registrations), so their closures — which capture the original actor instance — were NOT filtered from snapshots, and BaseActor's internal `onPauseFailed` handler was persisted and re-attached to recovered actors. The temporary-behaviors redesign (vulnerability #3 fix, see Post-roadmap fixes) resolved this: all sugar now registers via `addTemporary`/`addTemporaryFail`, so every sugar registration is temporary and filtered from snapshots. **Only id-based registrations survive persistence.**
+- **Temporary lifecycle behaviors are not persisted** (Phase 3 review finding; semantics updated by the temporary-behaviors redesign): a run of an event never removes anything from the registry — the sugar syntax (`onClose { ... }`, `onInit { ... }`) registers via `addTemporary`, and the ids stay attached until the registry is reset on shutdown. They are excluded from snapshots by the `ids`/`failIds` filter (see the f1 note above), not by being consumed. Only id-based registrations (`onClose(behId)`, `ActorBuilder.addOnClose(behId)`) survive into the snapshot. This is consistent with the actor model: a temporary `onInit` bound to the original actor should not re-fire on recovery. Users who need lifecycle behaviors to survive persistence must use id-based registration. Phase 4 recovery inherits this semantics.
 - `Persistence.persist` implemented as `actor.toActorData.flatMap(instance.persist)` — serializer exceptions are caught by the `Try` in `toActorData` and returned as `Failure`.
 - 37 tests in `PersistenceSpec` (was 8 at Phase 1, +29 across Phases 2-6), 0 warnings.
 
@@ -272,7 +272,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - `Serializer.deserialize` returns `Option[T]` (not `T` with exceptions), aligning with the project's no-throw coding standard.
 - Default `Serializer` instances provided for `Unit`, `Int`, `Double`, `Float`, `Boolean`, `String`. `Serializer.noSerializer[T]` for types that don't need persistence. No `Serializer[Any]` default — users with `Any` must explicitly opt in via `noSerializer[Any]` (the `Actor` scaladoc already discourages `Any` protocols).
 - `LogActor` uses `Serializer.noSerializer[LogMsg]` — log messages are internal infrastructure and persisting them is not supported. (An earlier colon-delimited serializer was removed: it silently corrupted messages containing `:` and dropped the `Error` throwable field.)
-- Reviewer findings addressed: (f1) one-shot lifecycle behavior loss documented in design notes above; (f2) ordering test added — id-based onClose id + queued messages verified in the stored snapshot.
+- Reviewer findings addressed: (f1) temporary-id filtering documented in design notes above; (f2) ordering test added — id-based onClose id + queued messages verified in the stored snapshot.
 
 **What I did (Phase 3) :**
 - Decided that serialization is not optional. At minimum, the user may use the method `Serializer.noSerializer[T]` to create non-functioning serializers for their `Msg` and `State` types. On the other hand, this requirement allows to pass serializers as context bounds which shortens the code.
@@ -335,7 +335,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 
 **Implementation notes (Phase 6):**
 - 37 tests in `PersistenceSpec` (was 27 at Phase 5, +10 in Phase 6). All 16 items covered plus 5 reviewer findings (f1-f5).
-- **Reviewer findings f1-f5 addressed**: (f1) one-shot ids now filtered from persistence snapshots via `BehaviorRegistry.ids`/`failIds` — fixes a latent cross-actor bug where recovered actors would re-attach the original's internal closures; (f2) end-to-end test (persistOnClose → initialize → process → close → recover → assert processed state); (f3) unresolvable heartbeatId → defBeat fallback test; (f4) per-message deserialization skip test; (f5) v1 boundary test (parent/system/children NOT re-linked).
+- **Reviewer findings f1-f5 addressed**: (f1) temporary ids now filtered from persistence snapshots via `BehaviorRegistry.ids`/`failIds` — fixes a latent cross-actor bug where recovered actors would re-attach the original's internal closures; (f2) end-to-end test (persistOnClose → initialize → process → close → recover → assert processed state); (f3) unresolvable heartbeatId → defBeat fallback test; (f4) per-message deserialization skip test; (f5) v1 boundary test (parent/system/children NOT re-linked).
 - **6.1**: Added upickle-based fixtures — `CounterMsg` enum (`Increment`/`GetCount`/`Reset`) and `CounterState` case class, both `derives ReadWriter`. Serializers use `write`/`Try(read(_)).toOption`.
 - **6.2**: `InMemoryPersist` now backed by `ConcurrentHashMap[ActorId, ActorData]`. Failure injection via `fail: Boolean` constructor flag (no separate variant class needed).
 - **6.11**: Added `CustomLinear` heartbeat recovery test — verifies the registry id is persisted and restored.
@@ -356,8 +356,8 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 
 **Implementation notes (Phase 7):**
 - **7.1**: Added Scaladoc to `HeartBeatId` (opaque type + companion object + key methods) — previously had none. Added Scaladoc to `HeartBeatStrategy.register(strategy)` and `HeartBeatStrategy.toId`. Fixed stale Scaladoc in `Persistence.recover` (was documenting the old `Success(None)` API) and `noOpPersist`. All other types (`Serializer`, `Persist`, `ActorData`, `Persistence`) already had adequate Scaladoc from earlier phases.
-- **7.2**: All phase checkboxes marked DONE. Implementation notes present for every phase. Deviations documented: opaque types in `ActorData`, serializer context bounds (not optional params), `Persist.recover` breaking change (`Option` removed), one-shot id filtering (f1 bug fix), deterministic fail id for `onPauseFailed` (accumulation fix), `onBeat` intentionally `TBehId`-only, known limitation with regular sugar registrations.
-- **7.3**: `tools/doc-refs Persistence.md` passes. The full-repo `tools/doc-refs` reports 23 stale refs in `LogActor.md` — all pre-existing (references to `ActorImpl.scala`, renamed to `BaseActor.scala` before the persistence work began). Not in Phase 7 scope.
+- **7.2**: All phase checkboxes marked DONE. Implementation notes present for every phase. Deviations documented: opaque types in `ActorData`, serializer context bounds (not optional params), `Persist.recover` breaking change (`Option` removed), temporary id filtering (f1 bug fix), per-instance temporary ids for `onPauseFailed` (accumulation fix — originally a deterministic fail id, replaced by the temporary-behaviors redesign, see Post-roadmap fixes), `onBeat` intentionally `TBehId`-only, regular-sugar limitation resolved by the same redesign.
+- **7.3**: `tools/doc-refs Persistence.md` passes. The full-repo `tools/doc-refs` originally reported 23 stale refs in `LogActor.md` (references to `ActorImpl.scala`, renamed to `BaseActor.scala` before the persistence work began) — **since remapped**: all references now point at `BaseActor.scala`/`ActorSystem.scala` with current line numbers, and the full-repo `tools/doc-refs` passes (28/28 refs valid).
 
 ### Post-roadmap fixes
 
@@ -375,12 +375,29 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - **Vulnerability #2 (custom heartbeat lost) — fixed**: `Actor.apply` (and, by delegation,
   `Actor.serial` and the `Unit`-state overloads) and `ActorSystem.apply` now register custom
   heartbeat strategies in `HeartBeatStrategy` before constructing, and the `BaseActor`
-  constructor is `private[actors]` — direct construction outside the `actors` package is a
+  constructor is `protected[actors]` — direct construction outside the `actors` package is a
   compile error, so the vulnerable path is closed by construction. `register(strategy)` is
   idempotent for an equal strategy, so repeated factory calls do not grow the registry.
-  Caveat: package-private is a convention boundary — code declaring itself in the `actors`
-  package can still construct `BaseActor` directly. Full record in
-  `Persistence-Vulnerabilities.md` (finding 2). Tests: 2 new cases in `PersistenceSpec`
-  (`Actor.apply` persist/recover round-trip, `ActorSystem.apply` persist), each proven to
-  fail without its respective fix.
+  Caveat: the boundary is a convention, not a hard wall — code declaring itself in the
+  `actors` package can still construct `BaseActor` directly, and a subclass outside the
+  package can invoke the constructor (passing every parameter explicitly, as the
+  default-argument getters are not accessible to it), which partially reopens the path.
+  Full record in `Persistence-Vulnerabilities.md` (finding 2). Tests: 2 new cases in
+  `PersistenceSpec` (`Actor.apply` persist/recover round-trip, `ActorSystem.apply` persist),
+  each proven to fail without its respective fix.
+- **Vulnerability #3 (onPauseFailed closure captures the original actor on recovery) — fixed**:
+  the deterministic-id approach (one shared `fail-onpause-for-$id` id per actor id, kept on
+  duplicate registration) was replaced by the temporary-behaviors redesign. `BehaviorRegistry`'s
+  `oneshots` became `temporary`: a run of an event never unregisters anything, and `reset()`
+  unregisters the temporary ids from `Behaviors` when the lifecycle owner cleans up
+  (close/shutdown). All sugar methods (`onPauseFailed`, `onInit`, `onClose`, `onBeat` and their
+  `*Failed` counterparts) register via `addTemporary`/`addTemporaryFail` under a freshly
+  generated id per registration, and `BaseActor`'s constructor registers its internal
+  `onPauseFailed` handler through that sugar — so every actor instance (the original and each
+  recovery) gets its own id and its own closure: no shared id, no discarded registration, no
+  cross-actor capture. Temporary ids are excluded from persistence snapshots (the
+  `ids`/`failIds` filter), and shutdown unregisters them from `Behaviors`, so nothing
+  accumulates across recovery cycles either. Full record in `Persistence-Vulnerabilities.md`
+  (finding 3). Tests: the accumulation test in `PersistenceSpec` expects 0 persisted internal
+  `onPauseFailed`/`onCloseFailed` ids across recovery cycles.
 

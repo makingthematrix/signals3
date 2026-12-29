@@ -11,4 +11,12 @@ class CloseableSourceStream[E] extends SourceStream[E] with Closeable with Pausa
 		
 	override def publish(event: E, ec: ExecutionContext): Unit = 
 		if (!isClosed && !isPaused) super.publish(event, ec)
+	
+	override def closeAndCheck(): Boolean =
+		if (isClosed) false
+		else if (super.closeAndCheck()) {
+			resetOnPause(); resetOnUnpause(); resetOnClose()
+			true
+		}
+		else false
 }

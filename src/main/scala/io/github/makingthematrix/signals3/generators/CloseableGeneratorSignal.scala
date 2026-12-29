@@ -38,7 +38,7 @@ class CloseableGeneratorSignal[V] protected[signals3] (init: V,
     if (!isPaused && !isClosed) currentValue.foreach(v => publish(update(v), ec))
   }
 
-	onClose { () => beat.close() }
+	onClose { () => beat.close()  }
 	onPause { () => beat.pause() }
 	onUnpause { () => beat.unpause() }
 
@@ -51,8 +51,7 @@ class CloseableGeneratorSignal[V] protected[signals3] (init: V,
 	override def closeAndCheck(): Boolean =
 		if (isClosed) false
 		else if (super.closeAndCheck()) {
-			resetOnPause()
-			resetOnUnpause()
+			resetOnInit(); resetOnPause(); resetOnUnpause(); resetOnClose()
 			true
 		} else false
 }

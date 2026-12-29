@@ -3,7 +3,7 @@ package io.github.makingthematrix.signals3.actors
 import io.github.makingthematrix.signals3.Behaviors.TF
 import io.github.makingthematrix.signals3.actors.LogActor.LogMsg
 import io.github.makingthematrix.signals3.priv.BehaviorRegistry
-import io.github.makingthematrix.signals3.{BehId, FailId, PBehId, SourceStream, TBehId}
+import io.github.makingthematrix.signals3.{FailId, PBehId, SourceStream, TBehId}
 
 import scala.reflect.ClassTag
 
@@ -36,59 +36,45 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 		*/
 	override def out: SourceStream[Msg]
 
-	// `onBeat` is a recurring event (it can happen many times), so - unlike the one-shot lifecycle
-	// events - none of its behaviors are ever unregistered automatically; see `priv.BehaviorRegistry`
-	// for the general rules. As everywhere else, the beat registry stores only ids; the functions
-	// live in `Behaviors` and are retrieved by the id at the moment of the run. The ids are kept in
-	// a `mutable.HashSet`: an id is present at most once (attaching it again is silently ignored)
-	// and there is no guaranteed run order of the behaviors.
+	// `onBeat` is a recurring event (it can happen many times), so a run never unregisters anything;
+	// the temporary ids are unregistered only when the registry is reset (on the actor's shutdown) -
+	// see `priv.BehaviorRegistry` for the general rules. As everywhere else, the beat registry stores
+	// only ids; the functions live in `Behaviors` and are retrieved by the id at the moment of the run.
+	// The ids are kept in a concurrent set: an id is present at most once (attaching it again is
+	// silently ignored) and there is no guaranteed run order of the behaviors.
 	private val registry = BehaviorRegistry("Beat")
 	
 	/**
 		* Runs all the beat behaviors, at every heartbeat of the actor, inside a single try-catch
 		* (in no particular order). The functions are fetched from [[Behaviors]] by the stored ids
-		* at the moment of the run; an id whose function is no longer registered is silently skipped.
+		* at the moment of the run; an id whose function is no longer registered is reported and
+		* removed from the registry.
 		*
 		* @return `true` if all the behaviors run successfully; `false` if one of them threw an exception -
-		*         in that case all the failure behaviors are run with the exception (and, again, an
-		*         unregistered failure id is silently skipped).
+		*         in that case all the failure behaviors are run with the exception (an unregistered
+		*         failure id is, again, reported and removed).
 		*/
 	protected final inline def runOnBeat(): Boolean = registry.run(this)
 
 	/**
-		* Registers a beat behavior: the function is registered in [[io.github.makingthematrix.signals3.Behaviors]]
-		* under a generated id and that id is added to the actor's beat registry. It will run at every
-		* heartbeat of the actor. Note the explicit `() => Any` parameter: an actor-taking function
-		* passed here would be evaluated once and silently discarded - use [[onBeatTF]] for those.
-		*
-		* @param f The function to run at every heartbeat.
-		* @return The generated id of the registered function - save it to unregister the function
-		*         in [[io.github.makingthematrix.signals3.Behaviors]] manually, if you ever need to.
-		*/
-	inline final def onBeat(f: () => Any): BehId = registry.add(f)
-
-	/**
-		* Registers a beat behavior: the actor-taking function is adapted (with `this` as the argument)
-		* into a plain function registered in [[io.github.makingthematrix.signals3.Behaviors]] under
-		* a generated id, and that id is added to the actor's beat registry. It will run at every
-		* heartbeat of the actor.
+		* Registers a beat behavior: the actor-taking function is registered in
+		* [[io.github.makingthematrix.signals3.Behaviors]] as a total behavior under a generated id,
+		* and that id is added to the actor's beat registry as a ''temporary'' - it stays registered
+		* across heartbeats and is unregistered only when the beat registry is reset (on the actor's
+		* shutdown). It will run at every heartbeat of the actor.
 		*
 		* @param tf The function to run at every heartbeat - it takes this actor.
-		* @return The generated id of the registered function - save it to unregister the function
-		*         in [[io.github.makingthematrix.signals3.Behaviors]] manually, if you ever need to.
 		*/
-	inline final def onBeat(tf: TF[Msg, State]): TBehId = registry.add(tf)
+	inline final def onBeat(tf: TF[Msg, State]): Unit = registry.addTemporary(tf)
 	/**
 		* Attaches an already registered beat behavior by its id. The behavior can be shared with
 		* other actors - unregistering it stays in the hands of whoever registered it.
 		*
 		* This method deliberately accepts only [[TBehId]] (total/actor-taking behaviors), not
-		* [[BehId]] (plain `() => Any` functions). Plain functions are registered through the
-		* [[onBeat(f: () => Any)]] sugar which generates the id at registration time — there is
-		* no use case for re-attaching a plain function by id, since it carries no actor reference
-		* and cannot be meaningfully shared. Actor-taking functions, on the other hand, are the
-		* primary shared beat behavior and are re-attached by id here and during persistence
-		* recovery.
+		* [[io.github.makingthematrix.signals3.BehId]] (plain `() => Any` functions): a plain function carries no actor reference
+		* and cannot be meaningfully shared, so there is no use case for re-attaching one by id.
+		* Actor-taking functions are the primary shared beat behavior and are re-attached by id
+		* here and during persistence recovery.
 		*
 		* @param id The id of a [[Behaviors]] total behavior.
 		* @return `true` if the id was added; `false` if there is no total behavior registered under it.
@@ -97,13 +83,12 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 
 	/**
 		* Registers a failure behavior which runs if a beat behavior throws an exception.
-		* The exception prevents the remaining beat behaviors from running.
+		* The exception prevents the remaining beat behaviors from running. Registered as a
+		* ''temporary'' - unregistered from [[Behaviors]] only when the beat registry is reset.
 		*
 		* @param f The function taking the exception.
-		* @return The generated id of the registered function - save it to `Behaviors.unregister` the
-		*         function manually, if you ever need to.
 		*/
-	inline final def onBeatFailed(f: Throwable => Any): FailId = registry.addFail(f)
+	inline final def onBeatFailed(f: Throwable => Any): Unit= registry.addTemporaryFail(f)
 
 	/**
 		* Attaches an already registered failure behavior by its id.
@@ -115,16 +100,17 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 
 	/**
 		* Removes all behavior and failure ids from the actor's beat registry: until new ones are added,
-		* the actor beats empty. The functions registered in [[Behaviors]] - including the ones generated
-		* by [[onBeat]] - stay there: their ids may be shared with other actors (`AddOnBeat` can serve
-		* several of them), so this method never unregisters anything.
+		* the actor beats empty. The ''temporary'' functions - the ones generated by the [[onBeat]] and
+		* [[onBeatFailed]] sugar - are unregistered from [[Behaviors]]; id-attached functions stay
+		* registered there: their ids may be shared with other actors (`AddOnBeat` can serve several
+		* of them), and unregistering them stays in the hands of whoever registered them.
 		*/
 	inline final def resetOnBeat(): Unit = registry.reset()
 
 	inline final def removeOnBeat(id: TBehId): Unit = registry.remove(id)
 
 	// Snapshot of the Beat registry ids, for persistence (ActorData).
-	protected inline def onBeatIds: Set[BehId | TBehId] = registry.ids
+	protected inline def onBeatIds: Set[TBehId] = registry.ids.map(_.asInstanceOf[TBehId])
 	protected inline def onBeatFailIds: Set[FailId] = registry.failIds
 
 	/**

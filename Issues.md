@@ -19,7 +19,7 @@ executionContext match {
 }
 ```
 
-Because `!` dispatches with `currentContext = None`, every event is executed in a **separate `Future`** on the subscriber's execution context. `ActorImpl`/`ActorSystem` use `systemStream ! (msg, rsp)` and `msgStream ! (msg, rsp, behId)` to enqueue incoming messages, so each `tell`/`ask` becomes an independent task on the dispatch queue. Nothing guarantees that these tasks run in publication order — the two `Future`s can be scheduled in either order, especially under load.
+Because `!` dispatches with `currentContext = None`, every event is executed in a **separate `Future`** on the subscriber's execution context. `BaseActor`/`ActorSystem` use `systemStream ! (msg, rsp)` and `msgStream ! (msg, rsp, behId)` to enqueue incoming messages, so each `tell`/`ask` becomes an independent task on the dispatch queue. Nothing guarantees that these tasks run in publication order — the two `Future`s can be scheduled in either order, especially under load.
 
 In the stress test this means a `Pause` published *before* an `Unpause` can be *enqueued after it*. If the `Pause` ends up as the last system message in the actor's queue, the actor stays paused forever and every later regular message hangs.
 
@@ -31,7 +31,7 @@ In the stress test this means a `Pause` published *before* an `Unpause` can be *
 
 ### Possible directions
 
-- Preserve publication order per stream, e.g. dispatch `ActorImpl`/`ActorSystem` queue entries with the synchronous variant (`!!` / `publish(event, ec)`, which calls the subscriber inline when the contexts match). This preserves order because the enqueue happens on the caller's thread, at the cost of changing concurrency semantics — note the `SourceStream` Scaladoc warns to use `!!` "with caution", and for serial-dispatch actors with a `Reactive` heartbeat the synchronous path would run `processMessages()` on the publisher's thread.
+- Preserve publication order per stream, e.g. dispatch `BaseActor`/`ActorSystem` queue entries with the synchronous variant (`!!` / `publish(event, ec)`, which calls the subscriber inline when the contexts match). This preserves order because the enqueue happens on the caller's thread, at the cost of changing concurrency semantics — note the `SourceStream` Scaladoc warns to use `!!` "with caution", and for serial-dispatch actors with a `Reactive` heartbeat the synchronous path would run `processMessages()` on the publisher's thread.
 - Or document that `!` ordering is not guaranteed and that senders must use `ask` (or otherwise synchronize) when message order matters.
 
 ### Current state

@@ -123,9 +123,9 @@ A stale reference is reported with the content of the line it points at, so the 
 one line, not a hunt:
 
 ```
-LogActor.md:49: ActorImpl.scala:281 - none of [ActorImpl.log, log] is on line 281 of
-src/main/scala/.../ActorImpl.scala, or next to it; the line reads: ...
-doc refs: FAILED | 1 of 22 refs are stale
+LogActor.md:49: BaseActor.scala:281 - none of [BaseActor.log, log] is on line 281 of
+src/main/scala/.../BaseActor.scala, or next to it; the line reads: ...
+doc refs: FAILED | 1 of 28 refs are stale
 ```
 
 Run it after a code edit which touches files a doc points into (its first run on this repository

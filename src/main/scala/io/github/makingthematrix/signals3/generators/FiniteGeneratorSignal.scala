@@ -23,8 +23,6 @@ import scala.util.chaining.scalaUtilChainingOps
   *                 be called on initialization, and then after each `update` call.
   * @param values   A collection of values that the generator goes through. When the generator reaches
   *                 the end of the collection, it will be closed.
-  * @param paused   A function called before each `update` to check if the generator is paused. If it returns `true`,
-  *                 the `update` function will not be called.
   * @param ec       The execution context in which the generator works.
   * @tparam V       The type of the signal's value.
   */
@@ -43,15 +41,21 @@ class FiniteGeneratorSignal[V] protected[signals3] (interval: FiniteDuration | (
       val v = it.next()
       inc()
       publish(v, ec)
-      if (isClosed) {
-        beat.close()
-        lastPromise.foreach {
-          case p if !p.isCompleted => p.trySuccess(v)
-          case _ =>
-        }
+      if (isClosed) lastPromise.foreach {
+	      case p if !p.isCompleted => p.trySuccess(v)
+	      case _ =>
       }
     }
   }
+
+	override protected def closeAndCheck(): Boolean =
+		if (isClosed) false
+		else if (super.closeAndCheck()) {
+			beat.close()
+			resetOnInit(); resetOnPause(); resetOnUnpause(); resetOnClose()
+			true
+		}
+		else false
 
   /**
     * A [[io.github.makingthematrix.signals3.TakeSignal]] which will publish all the events from the generator except the last one. See [[Finite.last]].

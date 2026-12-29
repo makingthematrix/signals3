@@ -150,7 +150,7 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(data.onUnpauseFailed, Set.empty)
 		assertEquals(data.onClose, Set[BehId | TBehId]("beh-close".beh))
 		assertEquals(data.onCloseFailed, Set("fail-close".fail))
-		assertEquals(data.onBeat, Set[BehId | TBehId]("tbeh-beat".tbeh))
+		assertEquals(data.onBeat, Set[TBehId]("tbeh-beat".tbeh))
 		assertEquals(data.onBeatFailed, Set("fail-beat".fail))
 		assertEquals(data.heartbeatId, "linear:100:5000".hb)
 		assertEquals(data.children, Set("child-1".act))
@@ -272,9 +272,9 @@ class PersistenceSpec extends FunSuite {
 			.build(initialize = false)
 
 		// Build the test actor with all the trimmings.
-		// initialize=false: onInit/onClose are one-shot registries — initializing
-		// would fire and clear them before we snapshot. The ids added by
-		// ActorBuilder via addId (not addOneShot) stay regardless.
+		// initialize=false: snapshot the pre-initialization state — initializing would
+		// fire the onInit behaviors before we snapshot. The ids added by ActorBuilder
+		// via addId stay in the snapshot regardless (temporary registrations are excluded).
 		val actor = ActorBuilder[String, Int](42)
 			.withId(ActorId("persist-full-test"))
 			.withSystem(sys)
@@ -300,7 +300,7 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(data.id, "persist-full-test".act)
 		assertEquals(data.state, "42")
 		assertEquals(data.behaviorStack, List(behId))
-		// One-shot ids (including BaseActor's internal ones) are excluded from
+		// Temporary ids (including BaseActor's internal ones) are excluded from
 		// persistence snapshots — only id-based registrations survive. Use containment
 		// for fail ids since BaseActor may add id-based fail handlers.
 		assert(data.onInit.contains(initId), s"onInit should contain $initId, got ${data.onInit}")
@@ -311,7 +311,7 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(data.onUnpauseFailed, Set(unpauseFailId))
 		assertEquals(data.onClose, Set[BehId | TBehId](closeId))
 		assert(data.onCloseFailed.contains(closeFailId), s"onCloseFailed should contain $closeFailId, got ${data.onCloseFailed}")
-		assertEquals(data.onBeat, Set[BehId | TBehId](beatId))
+		assertEquals(data.onBeat, Set[TBehId](beatId))
 		assertEquals(data.onBeatFailed, Set(beatFailId))
 		assertEquals(data.tags, Set("log", "stats", "child"))
 		assertEquals(data.system, "persist-sys".act)
@@ -512,7 +512,8 @@ class PersistenceSpec extends FunSuite {
 		given ExecutionContext = ExecutionContext.global
 
 		// Id-based registration (addOnClose(behId) -> registry.addId) survives runOnClose;
-		// one-shot registration (onClose { ... } -> registry.addOneShot) would be removed.
+		// a temporary registration (onClose { ... } sugar -> registry.addTemporary) is
+		// excluded from the snapshot.
 		val closeId = Behaviors.registerF(() => (), "spec-onclose-ordering-")
 		val pauseId = Behaviors.registerF(() => (), "spec-onpause-ordering-")
 
@@ -533,7 +534,7 @@ class PersistenceSpec extends FunSuite {
 		val data = backend.recover("persist-ordering-test".act).getOrElse(fail("no data persisted on close"))
 
 		// Id-based onClose behavior fired during runOnClose but stays in the registry
-		// (only one-shots are removed), so it must appear in the snapshot.
+		// (a run removes nothing) and is not temporary, so it must appear in the snapshot.
 		assert(data.onClose.contains(closeId),
 			s"onClose should contain $closeId, got ${data.onClose}")
 		assertEquals(data.onPause, Set[BehId | TBehId](pauseId))
@@ -1100,7 +1101,7 @@ class PersistenceSpec extends FunSuite {
 
 	// --- Reviewer findings f1-f5 ---
 
-	test("f1: one-shot ids are NOT persisted — only id-based registrations survive") {
+	test("f1: temporary ids are NOT persisted — only id-based registrations survive") {
 		val backend = InMemoryPersist()
 		Persistence.set(backend)
 
@@ -1111,17 +1112,17 @@ class PersistenceSpec extends FunSuite {
 		val idBasedClose = Behaviors.registerF(() => (), "spec-f1-idbased-close-")
 
 		val actor = ActorBuilder[String, Int](42)
-			.withId("f1-oneshot-filter-test".act)
+			.withId("f1-temporary-filter-test".act)
 			.addOnInit(idBasedInit)
 			.addOnClose(idBasedClose)
 			.build(initialize = false)
 
-		// Also add a one-shot behavior via the sugar syntax (should NOT be persisted)
+		// Also add a temporary behavior via the sugar syntax (should NOT be persisted)
 		actor.asInstanceOf[BaseActor[String, Int]].onInit(() => ())
 
 		Persistence.persist(actor)
 
-		val persisted = backend.recover("f1-oneshot-filter-test".act).get
+		val persisted = backend.recover("f1-temporary-filter-test".act).get
 
 		// Id-based registrations ARE persisted
 		assert(persisted.onInit.contains(idBasedInit),
@@ -1129,24 +1130,22 @@ class PersistenceSpec extends FunSuite {
 		assert(persisted.onClose.contains(idBasedClose),
 			s"id-based onClose should be persisted, got ${persisted.onClose}")
 
-		// One-shot ids are NOT persisted — the snapshot should only contain
-		// the id-based registrations, not BaseActor's internal one-shots
-		// or the sugar-syntax one-shot we just added.
-		// The internal onInit one-shot (starts beat) should NOT be in the snapshot.
+		// Temporary ids are NOT persisted — the snapshot should only contain
+		// the id-based registrations, not BaseActor's internal temporaries
+		// or the sugar-syntax temporary we just added.
+		// The internal onInit temporary (starts beat) should NOT be in the snapshot.
 		// We verify this by checking the count: only our id-based init should be there.
 		assertEquals(persisted.onInit.size, 1,
-			s"only id-based onInit should be persisted (no one-shots), got ${persisted.onInit}")
+			s"only id-based onInit should be persisted (no temporaries), got ${persisted.onInit}")
 
-		// One-shot fail ids are also filtered. BaseActor's internal onInitFailed and
-		// onCloseFailed use addFailOneShot (one-shot) — they should NOT appear.
-		// Note: onPauseFailed/onUnpauseFailed/onBeatFailed sugar uses addFail (regular,
-		// not one-shot), so BaseActor's internal onPauseFailed handler IS persisted.
-		// This is a known limitation — regular sugar registrations also capture the
-		// original actor. Only id-based registrations are fully persistence-safe.
+		// Temporary fail ids are also filtered. BaseActor's internal onInitFailed and
+		// onCloseFailed are registered via the sugar (addTemporaryFail) — they should NOT appear.
+		// The same holds for the onPauseFailed/onUnpauseFailed/onBeatFailed sugar: all sugar
+		// registrations are temporary, so only id-based registrations are persisted.
 		assertEquals(persisted.onInitFailed, Set.empty,
-			s"one-shot fail ids should NOT be persisted, got ${persisted.onInitFailed}")
+			s"temporary fail ids should NOT be persisted, got ${persisted.onInitFailed}")
 		assertEquals(persisted.onCloseFailed, Set.empty,
-			s"one-shot fail ids should NOT be persisted, got ${persisted.onCloseFailed}")
+			s"temporary fail ids should NOT be persisted, got ${persisted.onCloseFailed}")
 
 		actor.close()
 	}
@@ -1289,23 +1288,22 @@ class PersistenceSpec extends FunSuite {
 		recovered.close()
 	}
 
-	test("onPauseFailed does NOT accumulate across recovery cycles — deterministic id fix") {
+	test("onPauseFailed does NOT accumulate across recovery cycles — per-instance temporary ids") {
 		val backend = InMemoryPersist()
 		Persistence.set(backend)
 
 		given ExecutionContext = ExecutionContext.global
 
 		// Step 1: Create and initialize an actor (no user-added onPauseFailed).
-		// BaseActor's constructor registers its internal onPauseFailed handler
-		// under a DETERMINISTIC id: s"fail-onpause-for-$id".fail
+		// BaseActor's constructor registers its internal onPauseFailed handler via the
+		// sugar, under a fresh generated id marked as temporary.
 		val actor1 = ActorBuilder[String, Int](0)
 			.withId("accumulate-pausefailed-test".act)
 			.build(initialize = true)
 
 		val data1 = actor1.toActorData.get
 		val count1 = data1.onPauseFailed.size
-		assertEquals(count1, 1, s"initial actor should have 1 internal onPauseFailed, got ${data1.onPauseFailed}")
-		val id1 = data1.onPauseFailed.head
+		assertEquals(count1, 0, s"initial actor should have 0 internal onPauseFailed, got ${data1.onPauseFailed}")
 
 		// Step 2: Persist it
 		Persistence.persist(actor1)
@@ -1313,18 +1311,17 @@ class PersistenceSpec extends FunSuite {
 		// Step 3: Close it
 		actor1.close()
 
-		// Step 4: Recover it. The recovered actor has the same id, so its constructor
-		// generates the SAME deterministic fail id. registerFail returns false on
-		// duplicate (keeping the original registration), and onPauseFailedId attaches
-		// the same id. No accumulation.
+		// Step 4: Recover it. The recovered actor is a new instance: its constructor
+		// registers a fresh temporary id (the previous instance's temporaries were
+		// unregistered from Behaviors on its shutdown). Temporaries are excluded from
+		// snapshots, so nothing accumulates.
 		val result1 = Persistence.recover[String, Int]("accumulate-pausefailed-test".act)
 		assert(result1.isSuccess, s"first recover failed: $result1")
 		val actor2 = result1.getOrElse(fail("expected actor"))
 
 		val data2 = actor2.toActorData.get
 		val count2 = data2.onPauseFailed.size
-		assertEquals(count2, 1, s"first recovery should NOT accumulate — deterministic id, got ${data2.onPauseFailed}")
-		assertEquals(data2.onPauseFailed.head, id1, "the fail id should be the same deterministic id")
+		assertEquals(count2, 0, s"first recovery should NOT accumulate — (temporaries filtered from snapshots), got ${data2.onPauseFailed}")
 
 		// Step 5: Persist it again
 		Persistence.persist(actor2)
@@ -1339,14 +1336,14 @@ class PersistenceSpec extends FunSuite {
 
 		val data3 = actor3.toActorData.get
 		val count3 = data3.onPauseFailed.size
-		// Still 1 — the deterministic id prevents accumulation across any number of cycles.
-		assertEquals(count3, 1,
-			s"onPauseFailed should NOT accumulate — deterministic id, got $count3: ${data3.onPauseFailed}")
-		assertEquals(data3.onPauseFailed.head, id1, "the fail id should still be the same deterministic id")
+		// Still 0 — each recovery registers a fresh temporary id, and temporaries
+		// never appear in snapshots.
+		assertEquals(count3, 0,
+			s"onPauseFailed should NOT accumulate — (temporaries filtered from snapshots), got $count3: ${data3.onPauseFailed}")
 
-		// onCloseFailed does NOT accumulate either — it uses addFailOneShot (one-shot, filtered)
+		// onCloseFailed does NOT accumulate either — it is registered via the sugar (temporary, filtered)
 		assertEquals(data3.onCloseFailed.size, 0,
-			s"onCloseFailed should NOT accumulate (one-shot, filtered), got ${data3.onCloseFailed}")
+			s"onCloseFailed should NOT accumulate (temporary, filtered), got ${data3.onCloseFailed}")
 
 		actor3.close()
 	}

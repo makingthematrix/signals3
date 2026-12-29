@@ -39,15 +39,21 @@ class FiniteGeneratorStream[E] protected[signals3] (interval: FiniteDuration | (
       val event = it.next()
       inc()
       publish(event)
-      if (isClosed) {
-        beat.close()
-        lastPromise.foreach {
-          case p if !p.isCompleted => p.trySuccess(event)
-          case _ =>
-        }
+      if (isClosed) lastPromise.foreach {
+	      case p if !p.isCompleted => p.trySuccess(event)
+	      case _ =>
       }
     }
   }
+
+	override protected def closeAndCheck(): Boolean =  
+		if (isClosed) false 
+		else if (super.closeAndCheck()) {
+			beat.close()
+			resetOnInit(); resetOnPause(); resetOnUnpause(); resetOnClose()
+			true
+		} 
+		else false
 
   /**
     * A [[TakeStream]] which will publish all the events from the generator except the last one. See [[Finite.last]].

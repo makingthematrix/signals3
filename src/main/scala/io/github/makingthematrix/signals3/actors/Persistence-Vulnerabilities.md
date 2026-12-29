@@ -92,7 +92,7 @@ on). Registered strategies stay in the registry for the JVM lifetime unless expl
 unregistered. Covered by two tests in `PersistenceSpec` (`Actor.apply` persist/recover
 round-trip; `ActorSystem.apply` persist), each proven to fail without its respective fix.
 
-### 3. `onPauseFailed` deterministic-id fix still captures the original actor's closure (MEDIUM-HIGH)
+### 3. `onPauseFailed` deterministic-id fix still captures the original actor's closure (MEDIUM-HIGH) — FIXED
 
 `BaseActor.scala` constructor:
 
@@ -116,10 +116,29 @@ the log output looks correct (same id string, falls back to `Logger.error` direc
 original is closed), but the closure belongs to a dead actor. If the original actor had a
 different `system` or the fallback logic changes, this breaks. The deterministic-id fix solved
 accumulation but not the cross-actor capture — the same class of bug that was fixed for
-one-shot ids.
+temporary ids.
 
 **Possible fix:** don't register this handler in the constructor; instead resolve it lazily
 or re-register (overwrite) on recovery. Or use a registry that supports replacement.
+
+**Fix record (implemented):** the deterministic-id approach was abandoned entirely in favor of
+the temporary-behaviors redesign. `BehaviorRegistry`'s `oneshots` set became `temporary`: a run
+of an event never unregisters anything (recurring events like pause/beat fire many times), and
+`reset()` unregisters the temporary ids from `Behaviors` — called by the lifecycle owner on
+close/shutdown. All sugar methods (`onPauseFailed`, `onInit`, `onClose`, `onBeat` and their
+`*Failed` counterparts, in `Pausable`/`CanBeClosed`/`Initializable`/`MutableActor`) register via
+`addTemporary`/`addTemporaryFail` under a freshly generated id per registration, and
+`BaseActor`'s constructor registers its internal `onPauseFailed` handler through that sugar.
+Every actor instance — the original and each recovery — therefore gets its own id and its own
+closure: no shared id, no discarded registration, no cross-actor capture. Temporary ids are
+also excluded from persistence snapshots (`ids`/`failIds` filter on `temporary.contains`), and
+shutdown unregisters them from `Behaviors`, so nothing accumulates across recovery cycles.
+Rejected alternatives, recorded for the record: global replace-on-duplicate registration
+(breaks the global id-uniqueness rule, enables silent id hijacking, and breaks the keep-first
+tests) and shutdown-time unregister of the deterministic id (rests on an unenforced unique-id
+premise — recovered actors have no system, and `Persistence.recover` can run while the original
+is alive). Covered by the accumulation test in `PersistenceSpec` (0 persisted internal
+`onPauseFailed`/`onCloseFailed` ids across recovery cycles).
 
 ### 4. No input validation on `ActorData` from the `Persist` backend (MEDIUM)
 
@@ -196,7 +215,7 @@ O(1), or store the id alongside the strategy at registration time.
 `BehaviorRegistry.scala`:
 
 ```scala
-inline def ids: Set[BehId | TBehId] = behs.asScala.toSet.filterNot(oneshots.contains)
+inline def ids: Set[BehId | TBehId] = behs.asScala.toSet.filterNot(temporary.contains)
 ```
 
 This does real work: O(n) collection copy + O(n) filter. Marked `inline`, the entire body is
@@ -233,7 +252,7 @@ immutable builder pattern and acceptable for a cold path, but worth noting.
 |----|--------------------------------------------------------------|---------------|---------------|
 | 1  | Torn snapshot: state/messages cross-field race — **FIXED**    | HIGH          | Vulnerability |
 | 2  | Custom heartbeat lost when BaseActor constructed directly — **FIXED** | HIGH          | Vulnerability |
-| 3  | `onPauseFailed` closure captures original actor on recovery  | MEDIUM-HIGH   | Vulnerability |
+| 3  | `onPauseFailed` closure captures original actor on recovery — **FIXED** | MEDIUM-HIGH   | Vulnerability |
 | 4  | No `ActorData` input validation from backend                 | MEDIUM        | Vulnerability |
 | 5  | Fragile `asInstanceOf[BaseActor]` cast                       | MEDIUM        | Vulnerability |
 | 6  | Stale Scaladoc on `Persist.recover`                          | LOW           | Documentation |

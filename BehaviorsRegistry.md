@@ -3,6 +3,16 @@
 Analysis of the `Behaviors` object and its users (branch `actors`, HEAD `0497046` "Better unregistering of no more used behaviors",
 which includes the PBeh composition API from `70f8fb6` "Behaviors compositions").
 
+> **Currency note (added during the temporary-behaviors redesign):** this is a historical review
+> (HEAD `0497046`). The "one-shot" mechanism it describes was later renamed to **temporary**
+> (`oneshots` → `temporary`, `addOneShot`/`addFailOneShot` → `addTemporary`/`addTemporaryFail`)
+> and its semantics changed: a run of an event never unregisters anything — temporary ids are
+> unregistered from `Behaviors` only by `reset()`, when the lifecycle owner cleans up
+> (close/shutdown). Passages below describe the design as it was at review time; present-tense
+> claims have been updated where they would mislead. The actor implementation class was also
+> renamed since (`ActorImpl` → `BaseActor`); remaining `ActorImpl` mentions below are historical.
+> The authoritative description of the current semantics is the `BehaviorRegistry.scala` scaladoc.
+
 The review covered:
 
 - `Behaviors.scala` — the four global registries (`behs`, `fails`, `pbehs`, `tbehs`), the `PBeh`/`TBeh` objects and their
@@ -42,7 +52,7 @@ throw or produce inconsistent state.
    one function silently overwrote the other and both callers believe their function is registered.
 
 **Why this is the main use case, not an edge case.** `Behaviors` is a global singleton *written* from user and
-builder threads (`ActorBuilder.setBehaviorPF` and every `with*F`/`addOn*F` sugar, `BehaviorRegistry.addOneShot`
+builder threads (`ActorBuilder.setBehaviorPF` and every `with*F`/`addOn*F` sugar, `BehaviorRegistry.addTemporary`
 behind every stream lifecycle registration, `Actor.apply`) and *read* on every actor's dispatch thread for every
 message processed. Any multi-threaded application using actors or streams hits these maps concurrently.
 
@@ -61,7 +71,7 @@ silently replaced and both callers get `true`.
 - `unregister` and `isRegistered` translate directly (`remove`, `containsKey`).
 
 The same exposure exists at a smaller scale in `priv.BehaviorRegistry`: the per-event `mutable.HashSet`s
-(`behs`, `fails`, `oneshots`) are mutated by `AddOn*`/`Remove*` system messages and user code while the event
+(`behs`, `fails`, `temporary`) are mutated by `AddOn*`/`Remove*` system messages and user code while the event
 itself iterates them on the object's thread. `Collections.newSetFromMap(new ConcurrentHashMap())` — or a
 documented single-threaded registration rule — would close it.
 
@@ -130,12 +140,12 @@ or namespace ids per actor system.
    own try.
 
    **ADDRESSED:** both `run` variants catch only `NonFatal` — fatals propagate to the caller, the failure
-   handlers are not run, and the one-shot ids stay untouched (the event can be retried once the JVM is
+   handlers are not run, and the temporary ids stay untouched (the event can be retried once the JVM is
    healthy). Every failure handler is invoked through a shared private `runFails`, guarded individually:
    a handler throwing a non-fatal exception is reported (println, consistent with the library's convention)
    and the remaining handlers still run; a handler's fatal propagates. Smoke-verified: a throwing fail
    handler does not stop the other handlers; a fatal from a behavior propagates out of `run` with the fail
-   handlers skipped; the retry after the fatal runs the kept one-shots; a failure with no handlers still
+   handlers skipped; the retry after the fatal runs the kept temporaries; a failure with no handlers still
    reports `false`. Full suite green (one known-flaky ActorSpec ordering test failed once, passed on rerun).
 
 3. **Silent no-op on missing ids + remote dispatch = unobservable misconfiguration.** A stale or mistyped id
@@ -149,6 +159,9 @@ or namespace ids per actor system.
    which failed while the bug was present. Two companion fixes: the one-shot cleanup now also removes the
    consumed ids from the registry sets (they used to linger in `behs`/`fails` and trigger spurious stale-id
    reports on the second run of the event), and the registry class scaladoc documents the policy.
+   *[Currency note: the consume-on-run cleanup described here was later replaced by the temporary-behaviors
+   redesign — a run never removes ids; `reset()` clears the sets and unregisters the temporaries from
+   `Behaviors`.]*
    Remaining silent no-ops: none in the lifecycle path. The actor-variant report distinguishes the two
    causes ("was either wrong-typed or unregistered"), a stale `Fail` id is reported and removed by
    `runFails` with the same self-healing, and the double `runOnClose(this)` in `ActorImpl.shutdown`
@@ -170,19 +183,28 @@ or namespace ids per actor system.
    would cover this. **DEFERRED by decision:** the project stays on println for now; all error/warning
    reporting will move to `LogActor` when it is implemented - until then new diagnostics keep using println.
 
-3. **Memory gaps in the (otherwise well-built) one-shot cleanup.** The new scheme is safe by construction:
-   only generated, UUID-based ids are ever auto-unregistered, and `remove()` checks `oneshots` membership
+3. **Memory gaps in the (otherwise well-built) temporary cleanup.** The scheme is safe by construction:
+   only generated, UUID-based ids are ever auto-unregistered, and `remove()` checks `temporary` membership
    first, so ids the user shares between objects are never touched. Remaining gaps:
-   - an actor closed **before** initialization leaks its `onInit` one-shot registrations forever — the new
+   - an actor closed **before** initialization leaks its `onInit` temporary registrations forever — the new
      close path resets pause/unpause/beat but not init. **RESOLVED:** the close path now also calls
      `resetOnInit()` and `resetOnClose()`, still only after a *successful* close (a failed close keeps the
-     one-shots so the retry works, and shared `addId`s are never unregistered by the reset). Note: the same
+     temporaries so the retry works, and shared `addId`s are never unregistered by the reset). Note: the same
      pre-init gap technically remains for the generators (their `closeAndCheck` resets pause/unpause but not
      init) — low priority, as their init registrations are library-internal;
    - objects that never fire their event and are never closed retain their registrations permanently; the
      registered closures capture user state, so dynamic creation patterns grow the registry unboundedly.
      Related, new: an actor **with no current behavior** now *buffers* incoming messages instead of failing
      the asks — an actor that will never get a behavior accumulates messages unboundedly too;
+   - a `Closeability` compound whose sources were closed **individually** (directly or via another derived
+     object) leaked its own close registrations: the per-source wiring ran the compound's `onClose`
+     behaviors when the last source closed, but the reset lived only in `Closeability.closeAndCheck`,
+     which that path never invokes. **RESOLVED:** the wiring now does `runOnClose(); resetOnClose()` when
+     the last source closes, and `closeAndCheck` no longer resets synchronously — which also fixes a
+     related bug where future-backed compounds (`Closeable.streamFromFuture`/`signalFromFuture`) lost
+     their `onClose` behaviors entirely when closed via the derived object: the synchronous reset ran
+     ahead of the wiring, which for future sources executes asynchronously on the future's execution
+     context;
    - `PBeh.or`/`and` (and the extensions) register a fresh composite on every call — composing per message
      would register one new behavior per message. Worth a "compose once, at setup" note in the scaladoc.
 
@@ -194,9 +216,9 @@ or namespace ids per actor system.
 
 ## What is already good
 
-- The one-shot policy preserves the "users may share ids" rule exactly: `addId`-attached ids are never
+- The temporary policy preserves the "users may share ids" rule exactly: `addId`-attached ids are never
   auto-unregistered; only freshly generated ids are.
-- `reset-on-close` for pause/unpause/beat in `ActorImpl` and the generators removes the largest known leak class.
+- `reset-on-close` for pause/unpause/beat in `BaseActor` and the generators removes the largest known leak class.
 - The composition API reports failures via `Option` and never silently overwrites a taken id (single-threaded).
 - Ids embed a full UUID, so generated-id collisions are practically impossible — the concrete corruption paths
   are the concurrency races above, not the generator.
@@ -209,7 +231,7 @@ or namespace ids per actor system.
    cross-registry uniqueness check and the insert one atomic step. Stress re-run: 0 double-wins in 500
    same-id rounds, 0 of 160,000 registrations lost; full suite 672/672 green.
 2. Same treatment (or a threading rule) for `BehaviorRegistry`'s HashSets. **DONE (uncommitted):** the three
-   per-event sets (`behs`, `fails`, `oneshots`) are now `ConcurrentHashMap.newKeySet`s. No lock is needed —
+   per-event sets (`behs`, `fails`, `temporary`) are now `ConcurrentHashMap.newKeySet`s. No lock is needed —
    unlike `Behaviors` there is no cross-registry uniqueness invariant; the concurrent sets alone close the
    corruption class, and iteration during `run()` is weakly consistent (an id added mid-run simply runs at the
    next firing). Stress-verified: 4 concurrent attach threads + 5,000 one-shot registrations against 2 threads

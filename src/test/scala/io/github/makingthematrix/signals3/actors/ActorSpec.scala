@@ -892,7 +892,7 @@ class ActorSpec extends FunSuite{
 
 		waitForResult(countSignal, 1)
 
-		// the init event is one-shot: adding the behavior again after the init ran does nothing
+		// the init event fires only once: adding the behavior again after the init ran does nothing
 		actor ! SystemMsg.AddOnInit(id)
 
 		Thread.sleep(100L)

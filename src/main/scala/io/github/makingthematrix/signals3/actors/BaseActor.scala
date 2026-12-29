@@ -8,7 +8,6 @@ import io.github.makingthematrix.signals3.Behaviors.*
 import io.github.makingthematrix.signals3.actors.LogActor.LogMsg
 import io.github.makingthematrix.signals3.actors.LogActor.LogMsg.*
 import io.github.makingthematrix.signals3.actors.SystemMsg.{Done, Ref, WrappedMsg}
-import io.github.makingthematrix.signals3.FailId.*
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -24,15 +23,17 @@ import scala.jdk.CollectionConverters.*
 
 /**
 	* Represents an implementation of a mutable actor with a customizable state, behaviors, and heartbeat strategy.
-	* Construction is package-private: create actors through [[Actor.apply]] or [[ActorBuilder]]
-	* (and actor systems through [[ActorSystem]]) — direct construction is not supported outside
-	* this package, among other reasons because a custom heartbeat strategy must be registered
-	* in [[HeartBeatStrategy]] to survive persistence.
+	* Construction is restricted to this package and to subclasses: create actors through [[Actor.apply]]
+	* or [[ActorBuilder]] (and actor systems through [[ActorSystem]]) — direct construction is not
+	* supported outside this package, among other reasons because a custom heartbeat strategy must be
+	* registered in [[HeartBeatStrategy]] to survive persistence. A subclass outside this package can
+	* invoke the constructor, but the default-argument getters are not accessible to it, so it must
+	* pass every parameter explicitly.
 	*
 	* @tparam Msg   The declared regular-message protocol; see Message types in [[Actor]].
 	* @tparam State The type representing the internal state of the actor.
 	*/
-class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] private[actors] (
+class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] protected[actors] (
 	override val id: ActorId,
   protected var _state: State,
   protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
@@ -186,7 +187,7 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 		case _ if system.nonEmpty                                           => system.get.tell(msg, path)
 		// kept direct: this case implies an empty system, so the guards of `log` always fail and the
 		// log route can never serve it - the same reasoning as `respondActorIsClosed`
-		case _ => Logger.error(id.str, s"ActorImpl.tell, wrong path for system message $msg: $path")
+		case _ => Logger.error(id.str, s"BaseActor.tell, wrong path for system message $msg: $path")
 	}
 
 	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) {
@@ -199,7 +200,7 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 				case None        => system.get.inform(msg, path)
 			}
 			// kept direct, as in the system message tell above
-			case _ => Logger.error(id.str, s"ActorImpl.tell, wrong path: $path")
+			case _ => Logger.error(id.str, s"BaseActor.tell, wrong path: $path")
 		}
 	}
 
@@ -463,16 +464,7 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 	}
 
 	onCloseFailed { t =>  logError(s"Failed to close actor $id: ${t.getMessage}", t, tryFallback = true) }
-	
-	/*
-	`onInitFailed` and `onCloseFailed` are so-called "one shots". They are not persisted and are expected to be recreated,
-	 if necessary. On contrary,`onPauseFailed` can be called many times and should survive persistence-recovery. For that,
-	 it needs to be registered in `Behaviors` under a stable `FailId`.
-	 */
-	Behaviors.registerFail(
-		s"fail-onpause-for-$id".fail -> { t => logError(s"Failed to pause actor $id: ${t.getMessage}", t, tryFallback = true) },
-	)
-	onPauseFailedId(s"fail-onpause-for-$id".fail)
+	onPauseFailed { t => logError(s"Failed to pause actor $id: ${t.getMessage}", t, tryFallback = true) }
 
 	override def initialize(): Boolean = if (!initialized.getAndSet(true)) {
 		if (runOnInit(this)) { logDebug(s"The actor $id initialized"); true } else {
@@ -523,8 +515,8 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 	// state. A failure is logged and does not prevent the shutdown.
 	private def persistSnapshot(): Unit = 
 		Persistence.persist(this) match {
-			case Success(_) => logDebug(s"Actor $id persisted on close")
-			case Failure(t) => logError(s"Failed to persist actor $id on close: ${t.getMessage}", t, tryFallback = true)
+			case Success(_) => logDebug(s"Actor $id persisted")
+			case Failure(t) => logError(s"Failed to persist actor $id: ${t.getMessage}", t, tryFallback = true)
 		}
 	
 	protected def shutdown(): Future[SystemMsg] = {
@@ -542,11 +534,7 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 			failSysEntries()
 			parent.foreach(_ ! ActorClosed(id))
 			system.foreach(_ ! ActorClosed(id))
-			resetOnInit()
-			resetOnPause()
-			resetOnUnpause()
-			resetOnBeat()
-			resetOnClose()
+			resetOnInit(); resetOnPause(); resetOnUnpause(); resetOnBeat(); resetOnClose()
 			beat.isClosedSignal.onTrue.map(_ => ActorClosed(id))
 		}
 	}

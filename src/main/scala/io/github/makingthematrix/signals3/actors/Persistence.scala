@@ -111,7 +111,7 @@ final case class ActorData(
 	onUnpauseFailed: Set[FailId],
 	onClose: Set[BehId | TBehId],
 	onCloseFailed: Set[FailId],
-	onBeat: Set[BehId | TBehId],
+	onBeat: Set[TBehId],
 	onBeatFailed: Set[FailId],
 	heartbeatId: HeartBeatId,
 	children: Set[ActorId],
@@ -184,7 +184,7 @@ object Persistence {
 		*
 		* Parent, system, and children are logged but not re-linked — that is a v2 feature.
 		* Unregistered behavior ids and unknown tags are skipped with a warning.
-		* One-shot lifecycle ids are excluded from snapshots (they capture the original actor).
+		* Temporary lifecycle ids are excluded from snapshots (their closures capture the original actor).
 		*/
 	def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}]
 						 (actorId: ActorId)(using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable] =
@@ -226,7 +226,7 @@ object Persistence {
 					.addOnUnpauseFailedIds(data.onUnpauseFailed)
 					.addOnCloses(data.onClose)
 					.addOnCloseFailedIds(data.onCloseFailed)
-					.addOnBeats(data.onBeat.map(_.asInstanceOf[TBehId]))
+					.addOnBeats(data.onBeat)
 					.addOnBeatFailedIds(data.onBeatFailed)
 					.build(initialize = false)
 

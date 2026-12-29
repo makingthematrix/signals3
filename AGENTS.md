@@ -88,7 +88,7 @@ These are behaviors of the test infrastructure which have cost real debugging ti
   a test subclass overriding the `print`/log method, like the `CapturingPrintlnLogger` of
   `PrintlnLoggerSpec`. `System.setOut` is process-global - under sbt's parallel suites it steals
   and loses the output of every other suite - and must not be used for capture.
-- The `ClassTag` context bounds on `Actor`/`ActorImpl`/`ActorBuilder` propagate into test code:
+- The `ClassTag` context bounds on `Actor`/`BaseActor`/`ActorBuilder` propagate into test code:
   generic helpers that build actors need `(using ClassTag[Msg], ClassTag[State])` (auto-summoned
   at concrete call sites), and a lambda passed directly to `Behaviors.registerPF`/`registerTF`
   needs explicit type application (`registerPF[String, Int] { ... }`) - otherwise `State` is

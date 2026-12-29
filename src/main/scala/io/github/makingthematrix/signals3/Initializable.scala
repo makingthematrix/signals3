@@ -21,14 +21,15 @@ trait CanBeInitialized {
 	
 	/**
 		* Registers an initialization behavior: the block of code will run when the actor is initialized,
-		* exactly once. The function is registered in [[Behaviors]] under a generated id and unregistered
-		* there after a successful initialization.
+		* exactly once. The function is registered in [[Behaviors]] under a generated id as a
+		* ''temporary'' - it is unregistered from there when the registry is reset (on close/shutdown),
+		* not after the run.
 		*
 		* @param f The code to run on initialization.
 		*/
-	inline final def onInit(f: () => Any): Unit = registry.addOneShot(f)
+	inline final def onInit(f: () => Any): Unit = registry.addTemporary(f)
 
-	inline final def onInit[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): Unit = registry.addOneShot(tf)
+	inline final def onInit[Msg : ClassTag, State : ClassTag](tf: TF[Msg, State]): Unit = registry.addTemporary(tf)
 	
 	/**
 		* Registers an already registered initialization behavior by its id.
@@ -50,12 +51,11 @@ trait CanBeInitialized {
 	
 	/**
 		* Registers a failure behavior with a function taking the exception; the function is registered
-		* in [[Behaviors]] under a generated id.
+		* in [[Behaviors]] under a generated id as a ''temporary'' - unregistered only on reset.
 		*
 		* @param f The function to run when the initialization fails.
-		* @return The generated id of the registered function.
 		*/
-	inline final def onInitFailed(f: Throwable => Any): Unit = registry.addFailOneShot(f)
+	inline final def onInitFailed(f: Throwable => Any): Unit = registry.addTemporaryFail(f)
 	
 	/**
 		* Registers an already registered failure behavior by its id.
