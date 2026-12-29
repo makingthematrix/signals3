@@ -140,7 +140,7 @@ object ActorData {
 trait Persist {
 	/** Stores a snapshot of an actor. */
 	def persist(data: ActorData): Try[Unit]
-	/** Loads the snapshot for the given actor id, or `None` if none exists. */
+	/** Loads the snapshot for the given actor id, or `Failure(Actor.InvalidIdException)` if none exists. */
 	def recover(actorId: ActorId): Try[ActorData]
 }
 

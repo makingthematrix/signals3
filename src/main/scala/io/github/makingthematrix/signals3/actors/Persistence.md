@@ -39,6 +39,7 @@ trait Persist {
 }
 
 case class ActorData(
+  version: Int = ActorData.CurrentVersion, // schema version, validated on recovery
   id: ActorId,
   state: String,              // serialized via Serializer[State]
   behaviorStack: List[PBehId], // top-first
@@ -50,7 +51,7 @@ case class ActorData(
   onUnpauseFailed: Set[FailId],
   onClose: Set[BehId | TBehId],
   onCloseFailed: Set[FailId],
-  onBeat: Set[BehId | TBehId],
+  onBeat: Set[TBehId],         // TBehId only, by design
   onBeatFailed: Set[FailId],
   heartbeatId: HeartBeatId,   // registry id for HeartBeatStrategy
   children: Set[ActorId],
@@ -132,8 +133,10 @@ A registry similar to `Behaviors` maps ids to strategy instances. It lives in th
 object HeartBeatStrategy {
   def register(id: HeartBeatId, strategy: CustomLinear | CustomReactive): Boolean
   def register(strategy: HeartBeatStrategy): HeartBeatId  // generates an id
-  def get(id: HeartBeatId): Option[HeartBeatStrategy]
-  def strategyOf(id: HeartBeatId): Option[HeartBeatStrategy]  // resolves id → strategy
+  def unregister(id: HeartBeatId): Boolean
+  def isRegistered(id: HeartBeatId): Boolean
+  def idOf(strategy: HeartBeatStrategy): HeartBeatId      // strategy → id
+  def get(id: HeartBeatId): Option[HeartBeatStrategy]     // resolves id → strategy
 }
 ```
 
@@ -185,7 +188,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - [x] **0.1** Define the registry in the `HeartBeatStrategy` companion object following the `Behaviors` registry pattern: a `ConcurrentHashMap[HeartBeatId, HeartBeatStrategy]` with all writes under a `lock` (same as `Behaviors` — the registry is accessed from many threads at once during persist/recover). Methods: `register(id: HeartBeatId, strategy: CustomLinear | CustomReactive): Boolean`, `get(id: HeartBeatId): Option[HeartBeatStrategy]`, `unregister(id: HeartBeatId): Boolean`, and `isRegistered(id: HeartBeatId): Boolean`.
 - [x] **0.2** Implement the serialization strategy for `Linear` and `Reactive` heartbeats. Serialize them directly as strings (e.g., `"linear:100ms:5s"`) and bypass the registry. Keep the registry only for custom strategies. 
 - [x] **0.3** Add a helper in `HeartBeatStrategy`: `def idOf(strategy: HeartBeatStrategy): HeartBeatId` that returns the registry id for a strategy — for `CustomLinear`/`CustomReactive` it looks up the id by value in the registry; for `Linear`/`Reactive` it returns a serialized form . If the strategy is a custom one not found in the registry, return empty string and log a warning.
-- [x] **0.4** Add a helper in `HeartBeatStrategy`: `def strategyOf(id: HeartBeatId): Option[HeartBeatStrategy]` that reverses `idOf` — looks up the registry for custom ids, or parses the serialized form for `Linear`/`Reactive`.
+- [x] **0.4** Add a helper in `HeartBeatStrategy`: `def strategyOf(id: HeartBeatId): Option[HeartBeatStrategy]` that reverses `idOf` — looks up the registry for custom ids, or parses the serialized form for `Linear`/`Reactive`. *(Update: implemented as `get(id)` — see the API sketch above.)*
 - [x] **0.5** Create a test suite `HeartBeatStrategySpec` and write tests covering this functionality.
 
 **Implementation notes (Phase 0):**
@@ -207,7 +210,7 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - [x] **1.1** Define the `Serializer[T]` trait with `serialize(t: T): String` and `deserialize(s: String): T`. Place it in the `io.github.makingthematrix.signals3.actors` package. By implementing it, the user will provide logic for serialization and deserialization 
   of the regular messages and the internal state of the actor.
 - [x] **1.2** Define the `ActorData` case class exactly as specified in the "Core types" section above. Id fields use their opaque types; `state`, `tags`, `messages` are `String`. Use empty id for absent `parent`/`system`/`heartbeatId`.
-  - [x] **1.2.1** Additionally, `ActorData` should include a version field for future schema evolution. Add `version: Int` as the first field, defaulting to `1`. For now, the field is unused (add the `@unused` annotation and a comment).
+  - [x] **1.2.1** Additionally, `ActorData` should include a version field for future schema evolution. Add `version: Int` as the first field, defaulting to `1`. For now, the field is unused (add the `@unused` annotation and a comment). *(Update: the field is now validated on recovery against `ActorData.CurrentVersion`, and `@unused` was removed — see finding 4's fix record in `Persistence-Vulnerabilities.md`.)*
 - [x] **1.3** Define the `Persist` trait with `persist(data: ActorData): Try[Unit]` and `recover(actorId: ActorId): Try[Option[ActorData]]`.
 - [x] **1.4** Define the singleton `object Persistence` following the `object Logger` pattern (see `Logger.scala:91`): a `@volatile private var instance`, a `set(persist: Persist): Unit` method, and a `reset(): Unit` for tests. The initial instance should be a no-op / silent default so the library works without persistence configured.
 - [x] **1.5** Add `Persistence.persist[Msg, State](actor: Actor[Msg, State])(using Serializer[Msg], Serializer[State]): Try[Unit]`. Later, this method needs to extract all data from the actor through creating an `ActorData` instance (see Phase 2 for the required `BaseActor` changes) and call `instance.persist(actorData)`. For now, leave unimplemented (`= ???`).
@@ -293,10 +296,10 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - [x] **4.9** Create tests in `PersistenceSpec` that cover `Persistence.recover`. Take notice that `parent`, `system`, and `children` cannot be recovered yet.
 
 **Implementation notes (Phase 4):**
-- `Persistence.recover` signature: `def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](actorId: ActorId)(using ExecutionContext): Try[Option[Actor[Msg, State] & Closeable & Pausable]]`. The `ClassTag` bound is needed because `ActorBuilder` requires it. The return type includes `Closeable & Pausable` (matching `ActorBuilder.build()`) so callers can close the recovered actor.
+- `Persistence.recover` signature: `def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](actorId: ActorId)(using ExecutionContext): Try[Option[Actor[Msg, State] & Closeable & Pausable]]`. The `ClassTag` bound is needed because `ActorBuilder` requires it. The return type includes `Closeable & Pausable` (matching `ActorBuilder.build()` at the time — `build` now returns `BaseActor`, see finding 5) so callers can close the recovered actor.
 - `DeserializationException(actorId, field)` — returned as `Failure` when state deserialization returns `None`.
-- Type widening (post-Phase 4 refactoring): `ActorBuilder` field/method types, lifecycle trait methods (`onPause`/`onUnpause`/`onClose`/`onInit`/`removeOn*`), `SystemMsg` cases (`AddOn*`/`RemoveOn*`), and `BaseActor` private handlers now uniformly accept `BehId | TBehId` for init/pause/unpause/close — matching `ActorData`'s field types. No casts needed for these. `onBeat`/`addOnBeats`/`AddOnBeat`/`RemoveOnBeat` deliberately accept only `TBehId` (see `MutableActor.onBeat` Scaladoc for rationale) — the `asInstanceOf[TBehId]` cast in `recoverFromData` for `data.onBeat` remains, safe because only `TBehId` values can be registered via the id-based attach path.
-- Behavior stack rebuild: `data.behaviorStack` is persisted top-first. Recovery iterates `.reverse` (bottom-first) calling `baseActor.setBehavior(id)` for each registered id, so the original top ends up on top. Unregistered ids are skipped with a `Logger.warn`.
+- Type widening (post-Phase 4 refactoring): `ActorBuilder` field/method types, lifecycle trait methods (`onPause`/`onUnpause`/`onClose`/`onInit`/`removeOn*`), `SystemMsg` cases (`AddOn*`/`RemoveOn*`), and `BaseActor` private handlers now uniformly accept `BehId | TBehId` for init/pause/unpause/close — matching `ActorData`'s field types. No casts needed for these. `onBeat`/`addOnBeats`/`AddOnBeat`/`RemoveOnBeat` deliberately accept only `TBehId` (see `MutableActor.onBeat` Scaladoc for rationale) — the `asInstanceOf[TBehId]` cast in `recoverFromData` for `data.onBeat` was later removed entirely: `ActorData.onBeat` is now `Set[TBehId]`, so `addOnBeats(data.onBeat)` needs no cast (finding 4).
+- Behavior stack rebuild: `data.behaviorStack` is persisted top-first. Recovery iterates `.reverse` (bottom-first) calling `actor.setBehavior(id)` for each registered id, so the original top ends up on top. Unregistered ids are skipped with a `Logger.warn`.
 - `BaseActor.enqueue(msgs)` — `private[actors]`, adds `(msg, None)` entries directly to the `msgs` queue, bypassing `msgStream`. Called after build, before `initialize()`.
 - `ActorTag.tagFromName(name)` — `private[actors]` in the companion. Maps `"log"`/`"stats"`/`"system"`/`"child"` to the well-known tags; returns `None` for unknown (user-defined) tags, which are skipped with a warning.
 - Parent, system, and children are logged at debug level but not re-linked — v2 feature.

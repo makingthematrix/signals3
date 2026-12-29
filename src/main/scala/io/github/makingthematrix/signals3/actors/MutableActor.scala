@@ -110,8 +110,8 @@ trait MutableActor[Msg : ClassTag, State : ClassTag] extends Actor[Msg, State]{
 	inline final def removeOnBeat(id: TBehId): Unit = registry.remove(id)
 
 	// Snapshot of the Beat registry ids, for persistence (ActorData).
-	protected inline def onBeatIds: Set[TBehId] = registry.ids.map(_.asInstanceOf[TBehId])
-	protected inline def onBeatFailIds: Set[FailId] = registry.failIds
+	protected def onBeatIds: Set[TBehId] = registry.ids.map(_.asInstanceOf[TBehId])
+	protected def onBeatFailIds: Set[FailId] = registry.failIds
 
 	/**
 		* Sets the partial behavior which handles the incoming messages.

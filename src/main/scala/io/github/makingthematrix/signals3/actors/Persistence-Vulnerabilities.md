@@ -6,8 +6,13 @@ A review of the persistence feature (Phases 0–7) against the code in `Persiste
 `ActorBuilder.scala`, `ActorTag.scala`, and the lifecycle traits (`Initializable.scala`,
 `Pausable.scala`, `CanBeClosed.scala`, `MutableActor.scala`).
 
-Findings are ordered by severity. Findings 1 and 2 are **fixed** (see their sections for the
-fix records); the rest are still open.
+Findings are ordered by severity. Findings 1–6 and 8 are **fixed** (see their sections for the
+fix records); finding 7 is **accepted** (no action), and findings 9–10 are **deferred** to
+Persistence v2.
+
+> **Currency note:** finding bodies quote and describe the code as it was before each fix
+> (snippet labels marked "before the fix"); the **Fix record** in each section describes the
+> current state.
 
 ---
 
@@ -60,7 +65,7 @@ path does not pause, pause-failure best effort).
 `new BaseActor[Msg, State](id, state, CustomLinear(f))` — bypassing `ActorBuilder.withHeartbeat`
 which registers the strategy. At persist time, `heartbeat.toId` calls `HeartBeatStrategy.idOf`
 which scans the registry, doesn't find the strategy, and returns `HeartBeatId.Empty`. The
-persisted `ActorData.heartbeatId` is empty. On recovery, `strategyOf("")` returns `None` →
+persisted `ActorData.heartbeatId` is empty. On recovery, `get("")` returns `None` →
 falls back to `defBeat` with a warning. **The custom heartbeat is silently replaced by the
 default.** The actor works fine at runtime with its custom strategy; only the persisted
 snapshot loses it.
@@ -94,7 +99,7 @@ round-trip; `ActorSystem.apply` persist), each proven to fail without its respec
 
 ### 3. `onPauseFailed` deterministic-id fix still captures the original actor's closure (MEDIUM-HIGH) — FIXED
 
-`BaseActor.scala` constructor:
+`BaseActor.scala` constructor (before the fix):
 
 ```scala
 Behaviors.registerFail(
@@ -172,14 +177,14 @@ id. Deeper field validation (id formats) remains deferred.
 
 ### 5. Fragile `asInstanceOf[BaseActor[Msg, State]]` cast in `recoverFromData` (MEDIUM) — FIXED
 
-`Persistence.scala`:
+`Persistence.scala` (before the fix):
 
 ```scala
 val baseActor = actor.asInstanceOf[BaseActor[Msg, State]]
 ```
 
-`ActorBuilder.build()` returns `Actor[Msg, State] & Closeable & Pausable`. The cast assumes
-the builder always produces a `BaseActor`. If `ActorBuilder` is ever extended to produce a
+`ActorBuilder.build()` returned `Actor[Msg, State] & Closeable & Pausable` (before the fix).
+The cast assumed the builder always produced a `BaseActor`. If `ActorBuilder` is ever extended to produce a
 different `Actor` implementation (e.g., a remote proxy for v2 system-wide recovery), this
 throws `ClassCastException`. The `Try` wrapper catches it, but the error message would be
 misleading.
@@ -198,9 +203,9 @@ accessed", while existing code assigning `build()` to the old intersection type
 tests needed changes. `ActorSystem` (which extends `BaseActor`, same package) is unaffected;
 its special case is deferred to Persistence v2 per the maintainer.
 
-### 6. Stale Scaladoc on `Persist.recover` (LOW)
+### 6. Stale Scaladoc on `Persist.recover` (LOW) — FIXED
 
-`Persistence.scala`:
+`Persistence.scala` (before the fix):
 
 ```scala
 /** Loads the snapshot for the given actor id, or `None` if none exists. */
@@ -211,6 +216,12 @@ The Scaladoc says "or `None`" but the return type is `Try[ActorData]` — the `O
 removed in the Phase 4 breaking change. "Not found" is now `Failure(InvalidIdException)`.
 
 **Fix:** update the Scaladoc.
+
+**Fix record (implemented):** the `Persist.recover` scaladoc now reads "Loads the snapshot for
+the given actor id, or `Failure(Actor.InvalidIdException)` if none exists" — matching the
+`Try[ActorData]` return type and the Phase 4 breaking change. The object-level
+`Persistence.recover` scaladoc had already been fixed in Phase 7.1; the trait method's
+one-line doc was the one missed. No code changed.
 
 ---
 
@@ -233,9 +244,12 @@ registry operations (register, unregister, get) for the duration of the scan.
 **Possible fix:** maintain a reverse map (e.g., `IdentityHashMap[strategy, id]`) so `idOf` is
 O(1), or store the id alongside the strategy at registration time.
 
-### 8. `inline` on `BehaviorRegistry.ids`/`failIds` and trait accessors — code bloat (MEDIUM)
+**Disposition (maintainer decision):** no action — `idOf` is called rarely (only on persist
+with a custom strategy), so the O(n) scan under lock is accepted.
 
-`BehaviorRegistry.scala`:
+### 8. `inline` on `BehaviorRegistry.ids`/`failIds` and trait accessors — code bloat (MEDIUM) — FIXED
+
+`BehaviorRegistry.scala` (before the fix):
 
 ```scala
 inline def ids: Set[BehId | TBehId] = behs.asScala.toSet.filterNot(temporary.contains)
@@ -250,6 +264,15 @@ logic. `inline` provides zero benefit here — these are not simple getters.
 **Fix:** remove `inline` from `BehaviorRegistry.ids`/`failIds` and the trait accessors
 (`onInitIds`, `onPauseIds`, etc.).
 
+**Fix record (implemented):** `inline` removed from all 12 accessors — `BehaviorRegistry.ids`/
+`failIds` and the ten trait accessors (`onInitIds`/`onInitFailIds`, `onPauseIds`/
+`onPauseFailIds`, `onUnpauseIds`/`onUnpauseFailIds`, `onCloseIds`/`onCloseFailIds`,
+`onBeatIds`/`onBeatFailIds` in `CanBeInitialized`, `CanBePaused`, `CanBeClosed`,
+`MutableActor`). The copy-and-filter logic is now emitted once per method instead of being
+duplicated at every call site in `toActorData`. No behavior change; full suite green.
+Related pattern noticed but left untouched (not part of this finding): `BaseActor`'s private
+`inline def behaviorStackIds`/`pendingMessages` do the same collection-copy work.
+
 ### 9. `toActorData` serializes all pending messages on every call (LOW)
 
 For an actor with a large message backlog, every `Persistence.persist(actor)` call serializes
@@ -260,12 +283,16 @@ exists.
 **Possible fix (v2):** track a "dirty" flag or message-queue high-water mark to avoid
 re-serializing unchanged messages.
 
+**Disposition (maintainer decision):** deferred — to be dealt with in Persistence v2.
+
 ### 10. `ActorBuilder` copy-on-every-call during recovery (LOW)
 
 `recoverFromData` chains ~15 builder methods (`withId`, `withHeartbeatId`, `withTags`,
 `addOnInits`, `addOnInitFailedIds`, ...), each creating a new `ActorBuilder` instance via
 `copy` (22 fields). 15+ intermediate objects are allocated and discarded. Inherent to the
 immutable builder pattern and acceptable for a cold path, but worth noting.
+
+**Disposition (maintainer decision):** deferred — to be dealt with in Persistence v2.
 
 ---
 
@@ -278,8 +305,8 @@ immutable builder pattern and acceptable for a cold path, but worth noting.
 | 3  | `onPauseFailed` closure captures original actor on recovery — **FIXED** | MEDIUM-HIGH   | Vulnerability |
 | 4  | No `ActorData` input validation from backend — **FIXED** (id + version) | MEDIUM        | Vulnerability |
 | 5  | Fragile `asInstanceOf[BaseActor]` cast — **FIXED**           | MEDIUM        | Vulnerability |
-| 6  | Stale Scaladoc on `Persist.recover`                          | LOW           | Documentation |
-| 7  | `idOf` O(n) scan under lock                                  | MEDIUM        | Performance   |
-| 8  | `inline` on non-trivial accessors — code bloat               | MEDIUM        | Performance   |
-| 9  | All messages re-serialized on every persist                  | LOW           | Performance   |
-| 10 | Builder copy chain during recovery                           | LOW           | Performance   |
+| 6  | Stale Scaladoc on `Persist.recover` — **FIXED**             | LOW           | Documentation |
+| 7  | `idOf` O(n) scan under lock — accepted (rarely called)      | MEDIUM        | Performance   |
+| 8  | `inline` on non-trivial accessors — **FIXED**               | MEDIUM        | Performance   |
+| 9  | All messages re-serialized on every persist — deferred to v2 | LOW           | Performance   |
+| 10 | Builder copy chain during recovery — deferred to v2         | LOW           | Performance   |

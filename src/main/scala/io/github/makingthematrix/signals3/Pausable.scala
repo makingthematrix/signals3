@@ -117,10 +117,10 @@ trait CanBePaused {
 	inline final def remove(id: BehId): Unit = { pauseRegistry.remove(id); unpauseRegistry.remove(id) }
 
 	// Snapshots of the Pause/Unpause registry ids, for persistence (ActorData).
-	protected inline def onPauseIds: Set[BehId | TBehId] = pauseRegistry.ids
-	protected inline def onUnpauseIds: Set[BehId | TBehId] = unpauseRegistry.ids
-	protected inline def onPauseFailIds: Set[FailId] = pauseRegistry.failIds
-	protected inline def onUnpauseFailIds: Set[FailId] = unpauseRegistry.failIds
+	protected def onPauseIds: Set[BehId | TBehId] = pauseRegistry.ids
+	protected def onUnpauseIds: Set[BehId | TBehId] = unpauseRegistry.ids
+	protected def onPauseFailIds: Set[FailId] = pauseRegistry.failIds
+	protected def onUnpauseFailIds: Set[FailId] = unpauseRegistry.failIds
 }
 
 trait Pausable extends CanBePaused {

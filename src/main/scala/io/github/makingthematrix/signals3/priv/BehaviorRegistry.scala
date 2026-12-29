@@ -64,13 +64,13 @@ private[signals3] final class BehaviorRegistry(name: String) {
 	// Only id-based registrations (addId) survive persistence.
 	// Weakly consistent: may miss an id added concurrently - acceptable for a persistence snapshot.
 	// Used by the persistence feature (ActorData) to capture the lifecycle behavior ids.
-	inline def ids: Set[BehId | TBehId] = behs.asScala.toSet.filterNot(temporary.contains)
+	def ids: Set[BehId | TBehId] = behs.asScala.toSet.filterNot(temporary.contains)
 
 	// An immutable snapshot of the failure behavior ids currently attached to this registry,
 	// EXCLUDING temporary ids. Same rationale as `ids` — temporary fail handlers are bound
 	// to the original actor instance.
 	// Same consistency guarantees as `ids`.
-	inline def failIds: Set[FailId] = fails.asScala.toSet.filterNot(temporary.contains)
+	def failIds: Set[FailId] = fails.asScala.toSet.filterNot(temporary.contains)
 	// The ids registered by `addTemporary`/`addTemporaryFail`. They are the only ids unregistered
 	// from Behaviors automatically - by `reset()`, when the lifecycle owner cleans up (close/shutdown).
 	// Everything else stays there until the user unregisters it manually.
