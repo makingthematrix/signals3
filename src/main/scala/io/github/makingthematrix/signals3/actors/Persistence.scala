@@ -258,12 +258,10 @@ object Persistence {
 					.addOnBeatFailedIds(data.onBeatFailed)
 					.build(initialize = false)
 
-				val baseActor = actor.asInstanceOf[BaseActor[Msg, State]]
-
 				// Rebuild the behavior stack. Persisted top-first; push bottom-first
 				// so the original top ends up on top. Skip unregistered ids.
 				data.behaviorStack.reverse.foreach { pbehId =>
-					if (Behaviors.isRegistered(pbehId)) baseActor.setBehavior(pbehId)
+					if (Behaviors.isRegistered(pbehId)) actor.setBehavior(pbehId)
 					else Logger.warn(data.id.str, s"Behavior $pbehId not registered, skipped during recovery")
 				}
 
@@ -276,7 +274,7 @@ object Persistence {
 							None
 					}
 				}
-				baseActor.enqueue(msgs)
+				actor.enqueue(msgs)
 
 				// Parent, system, and children are not re-linked in v1 — log at debug level.
 				if (data.parent.nonEmpty)
@@ -285,7 +283,7 @@ object Persistence {
 					Logger.debug(data.id.str, s"System ${data.system.str} not re-linked (v2 feature)")
 				if (data.children.nonEmpty)
 					Logger.debug(data.id.str, s"Children ${data.children.map(_.str)} not recovered (v2 feature)")
-				if (!baseActor.initialize())
+				if (!actor.initialize())
 					Logger.warn(data.id.str, s"Recovery: initialize() returned false — onInit behaviors may have failed")
 				actor
 			}

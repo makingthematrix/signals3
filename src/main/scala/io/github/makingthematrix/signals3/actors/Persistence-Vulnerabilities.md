@@ -170,7 +170,7 @@ Covered by two new `PersistenceSpec` tests (id mismatch, unsupported version), e
 fail with validation disabled — pre-fix recovery succeeded, building an actor with the wrong
 id. Deeper field validation (id formats) remains deferred.
 
-### 5. Fragile `asInstanceOf[BaseActor[Msg, State]]` cast in `recoverFromData` (MEDIUM)
+### 5. Fragile `asInstanceOf[BaseActor[Msg, State]]` cast in `recoverFromData` (MEDIUM) — FIXED
 
 `Persistence.scala`:
 
@@ -186,6 +186,17 @@ misleading.
 
 **Possible fix:** have `ActorBuilder.build` return `BaseActor` directly, or add a
 `buildBaseActor` variant for internal use.
+
+**Fix record (implemented):** `ActorBuilder.build` (and the private `buildActor`) now return
+`BaseActor[Msg, State]` directly, and `recoverFromData` uses the built actor with no cast.
+To make the return type truthful, the `BaseActor` constructor went from `protected[actors]`
+back to `private[actors]` — package-private construction also blocks subclassing outside the
+`actors` package, so `BaseActor` has no external subclasses. Verified with `tools/probe`: an
+external `class Evil extends BaseActor[...]` fails with "constructor BaseActor cannot be
+accessed", while existing code assigning `build()` to the old intersection type
+`Actor[Msg, State] & Closeable & Pausable` still compiles (`BaseActor` is a subtype), so no
+tests needed changes. `ActorSystem` (which extends `BaseActor`, same package) is unaffected;
+its special case is deferred to Persistence v2 per the maintainer.
 
 ### 6. Stale Scaladoc on `Persist.recover` (LOW)
 
@@ -266,7 +277,7 @@ immutable builder pattern and acceptable for a cold path, but worth noting.
 | 2  | Custom heartbeat lost when BaseActor constructed directly — **FIXED** | HIGH          | Vulnerability |
 | 3  | `onPauseFailed` closure captures original actor on recovery — **FIXED** | MEDIUM-HIGH   | Vulnerability |
 | 4  | No `ActorData` input validation from backend — **FIXED** (id + version) | MEDIUM        | Vulnerability |
-| 5  | Fragile `asInstanceOf[BaseActor]` cast                       | MEDIUM        | Vulnerability |
+| 5  | Fragile `asInstanceOf[BaseActor]` cast — **FIXED**           | MEDIUM        | Vulnerability |
 | 6  | Stale Scaladoc on `Persist.recover`                          | LOW           | Documentation |
 | 7  | `idOf` O(n) scan under lock                                  | MEDIUM        | Performance   |
 | 8  | `inline` on non-trivial accessors — code bloat               | MEDIUM        | Performance   |

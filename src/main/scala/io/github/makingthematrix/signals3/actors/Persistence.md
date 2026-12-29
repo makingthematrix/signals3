@@ -377,13 +377,12 @@ upickle (https://github.com/com-lihaoyi/upickle) is added as a **test-only** dep
 - **Vulnerability #2 (custom heartbeat lost) — fixed**: `Actor.apply` (and, by delegation,
   `Actor.serial` and the `Unit`-state overloads) and `ActorSystem.apply` now register custom
   heartbeat strategies in `HeartBeatStrategy` before constructing, and the `BaseActor`
-  constructor is `protected[actors]` — direct construction outside the `actors` package is a
-  compile error, so the vulnerable path is closed by construction. `register(strategy)` is
+  constructor is `private[actors]` — direct construction outside the `actors` package is a
+  compile error, and subclassing `BaseActor` outside the package is equally impossible, so
+  the vulnerable path is closed by construction. `register(strategy)` is
   idempotent for an equal strategy, so repeated factory calls do not grow the registry.
   Caveat: the boundary is a convention, not a hard wall — code declaring itself in the
-  `actors` package can still construct `BaseActor` directly, and a subclass outside the
-  package can invoke the constructor (passing every parameter explicitly, as the
-  default-argument getters are not accessible to it), which partially reopens the path.
+  `actors` package can still construct `BaseActor` directly.
   Full record in `Persistence-Vulnerabilities.md` (finding 2). Tests: 2 new cases in
   `PersistenceSpec` (`Actor.apply` persist/recover round-trip, `ActorSystem.apply` persist),
   each proven to fail without its respective fix.

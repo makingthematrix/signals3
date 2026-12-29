@@ -611,14 +611,22 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
   inline def withPersistOnCloseIf(p: => Boolean): ActorBuilder[Msg, State] =
     if (p) withPersistOnClose() else this
 
-  def build(initialize: Boolean = true)(using ec: ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
+  /**
+   * Builds the actor. The result is a [[BaseActor]] — the only actor implementation,
+   * since the `BaseActor` constructor is package-private and cannot be subclassed
+   * outside the `actors` package.
+   *
+   * @param initialize whether to run the onInit behaviors immediately (default `true`)
+   * @return the built actor
+   */
+  def build(initialize: Boolean = true)(using ec: ExecutionContext): BaseActor[Msg, State] = {
     if (useSerialDispatch)
       buildActor(state, initialize)(using DispatchQueue(DispatchQueue.Serial, ExecutionContext.global))
     else
       buildActor(state, initialize)(using executionContext.getOrElse(ec))
   }
 
-  private def buildActor(state: State, initialize: Boolean)(using ExecutionContext): Actor[Msg, State] & Closeable & Pausable = {
+  private def buildActor(state: State, initialize: Boolean)(using ExecutionContext): BaseActor[Msg, State] = {
     // The builder holds only the heartbeat id; the strategy is resolved here, at build time.
     // An id that resolves to nothing (empty, unregistered custom, malformed serialized form)
     // falls back to the default beat with a warning.

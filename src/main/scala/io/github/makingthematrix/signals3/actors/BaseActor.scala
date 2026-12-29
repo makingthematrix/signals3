@@ -23,17 +23,16 @@ import scala.jdk.CollectionConverters.*
 
 /**
 	* Represents an implementation of a mutable actor with a customizable state, behaviors, and heartbeat strategy.
-	* Construction is restricted to this package and to subclasses: create actors through [[Actor.apply]]
-	* or [[ActorBuilder]] (and actor systems through [[ActorSystem]]) — direct construction is not
-	* supported outside this package, among other reasons because a custom heartbeat strategy must be
-	* registered in [[HeartBeatStrategy]] to survive persistence. A subclass outside this package can
-	* invoke the constructor, but the default-argument getters are not accessible to it, so it must
-	* pass every parameter explicitly.
+	* Construction is package-private: only code in this package can invoke the constructor, which
+	* also prevents subclassing outside the package — [[ActorBuilder.build]] can therefore truthfully
+	* return `BaseActor`. Create actors through [[Actor.apply]] or [[ActorBuilder]] (and actor systems
+	* through [[ActorSystem]]) — among other reasons because a custom heartbeat strategy must be
+	* registered in [[HeartBeatStrategy]] to survive persistence.
 	*
 	* @tparam Msg   The declared regular-message protocol; see Message types in [[Actor]].
 	* @tparam State The type representing the internal state of the actor.
 	*/
-class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] protected[actors] (
+class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] private[actors] (
 	override val id: ActorId,
   protected var _state: State,
   protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
