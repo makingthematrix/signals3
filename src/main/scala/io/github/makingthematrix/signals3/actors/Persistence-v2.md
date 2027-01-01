@@ -1,7 +1,7 @@
 <!-- vibe-session: 854dfc5e-8e01-8b55-a936-5c0b7ac06295 -->
 # Persistence v2 — implementation specification
 
-**Status:** approved design; implementation has not started. This document describes the target behavior, not the current code. It is the **only source of truth for Persistence v2 implementation**. Earlier drafts, session task-specs, and interview notes are historical and are not alternative requirements.
+**Status:** approved design; implementation in progress. Phase 9.2 is complete and independently reviewed; phase 9.1 remains open only for its explicit follow-up probes, and later phases remain unimplemented. This document records both the target behavior and completed-phase evidence. It is the **only source of truth for Persistence v2 implementation**. Earlier drafts, session task-specs, and interview notes are historical and are not alternative requirements.
 
 
 ## 1. Purpose and boundaries
@@ -328,26 +328,38 @@ Work in dependency order; cross-references identify pieces reused by later phase
 - [ ] Confirm that mandatory-system call sites fail at compile time rather than through a runtime throw, and that the core remains dependency-free with Scala 3 braces syntax.
 - [x] Record the probed signatures and mechanics in this document before using them as implementation contracts.
 
-**Probe results — phase remains open.** The snippets were compiled inside the library with `tools/probe` and removed afterwards. Positive stub probes emitted only unused-parameter warnings. No production Scala code changed and no generated Scala files remain under `src/main/scala`; only this document changed. The probe inputs remain in gitignored `.thinkrail/context` for reproduction.
+**Probe results — phase remains open.** The snippets were compiled inside the library with `tools/probe` and removed afterwards. Positive stub probes emitted only unused-parameter warnings. At the end of phase 9.1, no production Scala code had changed and no generated Scala files remained under `src/main/scala`; only this document had changed. The probe inputs remain in gitignored `.thinkrail/context` for reproduction.
 
 **Follow-up:** Return to the three open probes after implementing the relevant logic: ActorSystem self-link, ActorAssembly, and mandatory-system call sites after phase 9.4; `recoveryHold` and initial parent/child attach/rollback after phases 9.10–9.14. Close 9.1 only when those in-source compile/runtime probes pass; stub and self-type probes alone are not sufficient evidence.
 
-- **Current ActorSystem:** `parent` and `system` default to `None` (`BaseActor.scala:40`, `BaseActor.scala:41`). A runtime smoke confirmed that the direct `systems`/`actorRefs` writes make self-registration by id and System tag visible immediately after factory initialization, local, and without a self-child link (`ActorSystem.scala:316`, `ActorSystem.scala:317`, `ActorSystem.scala:340`).
+- **Current ActorSystem:** `parent` and `system` default to `None` (`BaseActor.scala:40`, `BaseActor.scala:41`). A runtime smoke confirmed that the direct `systems`/`actorRefs` writes make self-registration by id and System tag visible immediately after factory initialization, local, and without a self-child link (`ActorSystem.scala:318`, `ActorSystem.scala:319`, `ActorSystem.scala:351`).
 - **Self-link candidate:** self-type probes compiled both `override val system: Option[ActorSystem[?]] = Some(this)` and the corresponding `override def`. The `def` form is the candidate because it adds no initialization-order state. Mixing it into the real ActorSystem and proving `sys.system == Some(sys)` at runtime remain unverified. Direct construction fails even inside the package because the ActorSystem constructor is strictly `private` (`ActorSystem.scala:19`).
 - **Visibility:** in-package `BaseActor` construction and the `LogActor` alias compile; construction outside `actors` fails because the constructor is `private[actors]` (`BaseActor.scala:35`). The main-tree scan found ActorSystem as the only production subclass; test sources also contain subclasses that later migration must cover.
-- **API syntax:** the proposed `recover`/`recoverSystem` signatures, an enum `Spawn(data, executionContext = None)(using RecoveryRegistry)`, and package-private assembly/configurator traits compile with a stub `RecoveryRegistry`. Current construction without `Serializer[Msg]` fails, and current typed recovery returns `Try` rather than `CloseableFuture` (`Persistence.scala:198`). Enum default arguments and pattern matching still need verification in the real `SystemMsg` (`SystemMsg.scala:72`).
-- **Missing mechanics:** `Recover`, `RegisterAsParent`, `RecoveryHold`, and `Persist` are not current `SystemMsg` members. `RecoveryRegistry`, `TypeKey`, `ActorAssembly`, `recoveryHold`, and `recoverSystem` are absent. Assigning `parent` fails because it is a val; `ActorBuilder.buildActor` and `ActorSystem.actorRefs` are private (`ActorSystem.scala:33`). Current Register/Spawn asks compile with `CloseableFuture[SystemMsg]` and `Ref` replies, completion-only operations use `Done`, and `CloseableFuture.sequence` remains fail-fast with close-others behavior (`CloseableFuture.scala:578`).
+- **API syntax:** the proposed `recover`/`recoverSystem` signatures, an enum `Spawn(data, executionContext = None)(using RecoveryRegistry)`, and package-private assembly/configurator traits compile with a stub `RecoveryRegistry`. Current construction without `Serializer[Msg]` fails, and current typed recovery returns `Try` rather than `CloseableFuture` (`Persistence.scala:201`). Enum default arguments and pattern matching still need verification in the real `SystemMsg` (`SystemMsg.scala:72`).
+- **Missing mechanics at the 9.1 probe:** `Recover`, `RegisterAsParent`, `RecoveryHold`, and `Persist` were not current `SystemMsg` members. `RecoveryRegistry`, `TypeKey`, `ActorAssembly`, `recoveryHold`, and `recoverSystem` were absent. Phase 9.2 has since introduced `TypeKey`; the other mechanics remain later-phase work. Assigning `parent` fails because it is a val; `ActorBuilder.buildActor` and `ActorSystem.actorRefs` are private (`ActorSystem.scala:33`). Current Register/Spawn asks compile with `CloseableFuture[SystemMsg]` and `Ref` replies, completion-only operations use `Done`, and `CloseableFuture.sequence` remains fail-fast with close-others behavior (`CloseableFuture.scala:578`).
 - **Mandatory system and build:** current independent `Actor.apply` and `withNoSystem` compile. A replica builder with a mandatory system fails at the call site solely for the missing argument; the real call-site migration remains phase 9.4. `build.sbt` confirms Scala 3.9.0, `-no-indent`, and root dependencies only in Test.
 
 ### 9.2 Implement the `ActorData` v2 schema and validation
 
-- [ ] **Schema:** Set `ActorData.CurrentVersion` to 2 and implement the field set in section 2.1, including mandatory `system`, optional `parent`, effective `tags`, `useSerialDispatch`, `persistOnClose`, `isSystem`, and peer `systems` ids.
-- [ ] **Queues:** Remove `ActorData.messages`, keep `sysMsgs` excluded, and persist no regular-message or system-message queues.
-- [ ] **Behavior metadata:** Persist `behaviorStack` top-first, all lifecycle/failure id sets, `onBeat` ids, and `heartbeatId` using the existing id types.
-- [ ] **Topology manifests:** Store `children` and `actorRefs` as `(ActorId, Msg class-tag)` pairs. Keep tags out of `actorRefs`; include the ActorSystem self-entry when capturing its registry manifest.
-- [ ] **Validation:** Reject unsupported versions, empty or mismatched `system`, invalid kind/parent/system combinations, and malformed manifests. An ActorSystem record has `isSystem = true` and `system == id`; an ordinary record has `isSystem = false`.
-- [ ] **Compatibility:** Fail version-1 data clearly with `ValidationException`; do not add inline v1 adaptation or a generation field. Migration remains external.
-- [ ] **Tests:** Cover full and empty-collection capture/restoration round trips for every field, invalid version/kind/parent/system data, top-first behavior stacks, manifest shape, and the absence of queues and manifest tags.
+- [x] **Schema:** Set `ActorData.CurrentVersion` to 2 and implement the field set in section 2.1, including mandatory `system`, optional `parent`, effective `tags`, `useSerialDispatch`, `persistOnClose`, `isSystem`, and peer `systems` ids.
+- [x] **Queues:** Remove `ActorData.messages`, keep `sysMsgs` excluded, and persist no regular-message or system-message queues.
+- [x] **Behavior metadata:** Persist `behaviorStack` top-first, all lifecycle/failure id sets, `onBeat` ids, and `heartbeatId` using the existing id types.
+- [x] **Topology manifests:** Store `children` and `actorRefs` as `(ActorId, Msg class-tag)` pairs. Keep tags out of `actorRefs`; include the ActorSystem self-entry when capturing its registry manifest.
+- [x] **Validation:** Reject unsupported versions, empty or mismatched `system`, invalid kind/parent/system combinations, and malformed manifests. An ActorSystem record has `isSystem = true` and `system == id`; an ordinary record has `isSystem = false`.
+- [x] **Compatibility:** Fail version-1 data clearly with `ValidationException`; do not add inline v1 adaptation or a generation field. Migration remains external.
+- [x] **Tests:** Cover full and empty-collection capture/restoration round trips for every field, invalid version/kind/parent/system data, top-first behavior stacks, manifest shape, and the absence of queues and manifest tags.
+
+**Phase 9.2 evidence — complete.** Capture assembles subclass-specific manifests and then validates the final `ActorData` through the shared `validateRecord` before unpausing; recovery applies that same record validation plus the caller's `ClassTag` checks. This prevents the backend from accepting a capture that recovery would reject. Every recovery test with an original actor closes it and waits for deregistration before recovery.
+
+**Pulled-forward prerequisites and interim boundaries:** the shared `TypeKey`, the recovery `targetSystem` argument, effective-tag registry access, and ActorSystem manifest capture were pulled forward as phase-9.2 prerequisites; their owning later phases remain open. `RecoveryRegistry`, backend rekeying, mandatory-system construction, parent/child linking, `recoverSystem`, and the final recovery APIs remain later-phase work. Unknown-tag warn/skip and `Serializer[Msg]` bounds remain until phase 9.3. Ordinary systemless capture fails with `ValidationException` until phase 9.4 removes independent construction.
+
+**Verification:**
+
+- `tools/check --clean` — **0 errors, 0 warnings**, also rerun by the independent reviewer.
+- `tools/testsuite '*PersistenceSpec'` — **62/62 passed**, also rerun by the independent reviewer.
+- `tools/testsuite --all` — **812/812 passed**. The independent re-review also ran all actors suites: **331/331 passed**.
+- `tools/doc-refs` — **39 references OK**. Session-tag and `git diff --check` passed; spec-graph validation reported only the two known dangling parent links.
+- Independent review was performed by a generic main-model child (`mistral-5-0-flash`), explicitly authorized because the named reviewer's session-cached model was unavailable. The first review requested changes for capture/validate asymmetry and eight recover-before-close tests. Both findings were fixed and widened re-review returned **approve** with no findings.
 
 ### 9.3 Add `TypeKey` and `RecoveryRegistry`
 

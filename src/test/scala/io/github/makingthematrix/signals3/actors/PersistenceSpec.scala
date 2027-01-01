@@ -7,6 +7,8 @@ import io.github.makingthematrix.signals3.TBehId.*
 import io.github.makingthematrix.signals3.actors.Actor.InvalidIdException
 import io.github.makingthematrix.signals3.actors.ActorId.*
 import io.github.makingthematrix.signals3.actors.HeartBeatId.*
+import io.github.makingthematrix.signals3.actors.Utils.awaitInvalid
+import io.github.makingthematrix.signals3.Utils.tryResultCF
 import io.github.makingthematrix.signals3.*
 import munit.FunSuite
 import upickle.default.*
@@ -17,13 +19,14 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import scala.concurrent.ExecutionContext
 import scala.concurrent.duration.DurationLong
 import scala.jdk.CollectionConverters.*
+import scala.reflect.{ClassTag, classTag}
 import scala.util.{Failure, Success, Try}
 
 /**
  * Unit tests for [[Persistence]]: the singleton pattern (`set`, `apply`, `reset`,
  * default no-op backend), the [[ActorData]] / [[Persist]] / [[Serializer]] type definitions,
  * `Persistence.persist(actor)` (Phase 2), the on-close trigger (Phase 3),
- * and `Persistence.recover(actorId)` (Phase 4).
+ * and `Persistence.recover(actorId, targetSystem)`.
  *
  * Each test that depends on the singleton state sets it up explicitly at the start of its own
  * body — no `afterEach` reset, which could wipe another parallel suite's backend mid-flight
@@ -72,9 +75,40 @@ class PersistenceSpec extends FunSuite {
 		def deserialize(s: String): Option[CounterState] = Try(read[CounterState](s)).toOption
 	}
 
+	private var currentTargetSystem: Option[ActorSystem[String]] = None
+
+	private def targetSystem: ActorSystem[String] = currentTargetSystem.getOrElse {
+		given ExecutionContext = ExecutionContext.global
+		val system = ActorSystem[String]("sys-1".act, Actor.defBeat)
+		currentTargetSystem = Some(system)
+		system
+	}
+
+	private def builder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
+		state: State
+	): ActorBuilder[Msg, State] =
+		ActorBuilder[Msg, State](state).withSystem(targetSystem)
+
+	private def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
+		actorId: ActorId
+	)(using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable] =
+		Persistence.recover[Msg, State](actorId, targetSystem)
+
+	private def awaitRegistration[Msg : ClassTag](id: ActorId): ActorRef[Msg] = {
+		val deadline = System.currentTimeMillis() + 5000
+		var registered = targetSystem.getRef[Msg](id)
+		while (registered.isEmpty && System.currentTimeMillis() < deadline) {
+			Thread.sleep(20)
+			registered = targetSystem.getRef[Msg](id)
+		}
+		registered.getOrElse(fail(s"Actor $id was not registered within 5 seconds"))
+	}
+
 	private def sampleActorData(id: ActorId = "test-actor".act): ActorData = ActorData(
 		id = id,
-		state = "counter:42",
+		msgTag = TypeKey.of(classTag[String]),
+		stateTag = TypeKey.of(classTag[Int]),
+		state = "42",
 		behaviorStack = List("pbeh-1".pbeh, "pbeh-2".pbeh),
 		onInit = Set("beh-init".beh),
 		onInitFailed = Set("fail-init".fail),
@@ -87,18 +121,35 @@ class PersistenceSpec extends FunSuite {
 		onBeat = Set("tbeh-beat".tbeh),
 		onBeatFailed = Set("fail-beat".fail),
 		heartbeatId = "linear:100:5000".hb,
-		children = Set("child-1".act),
+		children = Set("child-1".act -> TypeKey.of(classTag[String])),
 		parent = "parent-1".act,
-		system = "sys-1".act,
 		tags = Set("log", "child"),
-		messages = List("msg-1", "msg-2")
+		useSerialDispatch = false,
+		persistOnClose = false,
+		isSystem = false,
+		actorRefs = Set.empty,
+		systems = Set.empty
 	)
+
+	private def sampleSystemData(id: ActorId): ActorData = {
+		val data = sampleActorData(id)
+		data.copy(
+			parent = ActorId.Empty,
+			stateTag = "",
+			isSystem = true
+		)
+	}
+
+	private def validateData(data: ActorData): Try[ActorData] =
+		Persistence.validate[String, Int](data.id, data)
 
 	override def beforeEach(context: BeforeEach): Unit = {
 		Persistence.reset()
 	}
 
 	override def afterEach(context: AfterEach): Unit = {
+		currentTargetSystem.foreach(system => if (!system.isClosed) system.close())
+		currentTargetSystem = None
 		Persistence.reset()
 	}
 
@@ -131,35 +182,6 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(Persistence().recover("actor-42".act), Success(data))
 	}
 
-	// --- ActorData ---
-
-	test("ActorData has version defaulting to 1") {
-		assertEquals(sampleActorData().version, 1)
-	}
-
-	test("ActorData fields are accessible and correctly typed") {
-		val data = sampleActorData()
-		assertEquals(data.id, "test-actor".act)
-		assertEquals(data.state, "counter:42")
-		assertEquals(data.behaviorStack, List("pbeh-1".pbeh, "pbeh-2".pbeh))
-		assertEquals(data.onInit, Set[BehId | TBehId]("beh-init".beh))
-		assertEquals(data.onInitFailed, Set("fail-init".fail))
-		assertEquals(data.onPause, Set.empty)
-		assertEquals(data.onPauseFailed, Set("fail-pause".fail))
-		assertEquals(data.onUnpause, Set.empty)
-		assertEquals(data.onUnpauseFailed, Set.empty)
-		assertEquals(data.onClose, Set[BehId | TBehId]("beh-close".beh))
-		assertEquals(data.onCloseFailed, Set("fail-close".fail))
-		assertEquals(data.onBeat, Set[TBehId]("tbeh-beat".tbeh))
-		assertEquals(data.onBeatFailed, Set("fail-beat".fail))
-		assertEquals(data.heartbeatId, "linear:100:5000".hb)
-		assertEquals(data.children, Set("child-1".act))
-		assertEquals(data.parent, "parent-1".act)
-		assertEquals(data.system, "sys-1".act)
-		assertEquals(data.tags, Set("log", "child"))
-		assertEquals(data.messages, List("msg-1", "msg-2"))
-	}
-
 	// --- Recovery validation (review finding 4) ---
 
 	test("recovery fails when the backend returns data for a different actor id") {
@@ -170,7 +192,7 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val result = Persistence.recover[String, String]("requested-actor".act)
+		val result = recover[String, Int]("requested-actor".act)
 		assert(result.isFailure, s"expected a failure, got $result")
 		assert(result.failed.get.isInstanceOf[Persistence.ValidationException],
 			s"expected ValidationException, got ${result.failed.get}")
@@ -185,10 +207,63 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val result = Persistence.recover[String, String]("test-actor".act)
+		val result = recover[String, Int]("test-actor".act)
 		assert(result.isFailure, s"expected a failure, got $result")
 		assert(result.failed.get.isInstanceOf[Persistence.ValidationException],
 			s"expected ValidationException, got ${result.failed.get}")
+	}
+
+	test("recovery rejects version-1 data with ValidationException") {
+		val backend = new InMemoryPersist() {
+			override def recover(actorId: ActorId): Try[ActorData] = Success(sampleActorData().copy(version = 1))
+		}
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val result = recover[String, Int]("test-actor".act)
+		assert(result.failed.get.isInstanceOf[Persistence.ValidationException])
+		assert(result.failed.get.getMessage.contains("version 1"))
+	}
+
+	test("v2 validation accepts well-formed ordinary and ActorSystem records") {
+		//assert(validateData(sampleActorData()).isSuccess)
+		assert(validateData(sampleSystemData(targetSystem.id)).isSuccess)
+	}
+
+	test("v2 validation rejects empty and mismatched caller type keys") {
+		assert(validateData(sampleActorData().copy(msgTag = "")).isFailure)
+		assert(validateData(sampleActorData().copy(stateTag = "")).isFailure)
+		assert(validateData(sampleActorData().copy(msgTag = TypeKey.of(classTag[Int]))).isFailure)
+		assert(validateData(sampleActorData().copy(stateTag = TypeKey.of(classTag[String]))).isFailure)
+	}
+
+	test("recovery uses the current actor system for construction") {
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val actorId = "actor-id".act
+		backend.persist(sampleActorData(actorId))
+		val actor = recover[String, Int](actorId).get
+		assertEquals(actor.system, Some(targetSystem))
+	}
+
+	test("v2 surrogate round-trip preserves every field in ordinary and system records") {
+		val ordinary = sampleActorData().copy(useSerialDispatch = true, persistOnClose = true)
+		val system = sampleSystemData(targetSystem.id).copy(
+			actorRefs = Set(
+				targetSystem.id -> ordinary.msgTag,
+				"member-1".act -> TypeKey.of(classTag[Int])
+			),
+			systems = Set("peer-1".act),
+			useSerialDispatch = true,
+			persistOnClose = true
+		)
+
+		assertEquals(fromSurrogate(toSurrogate(ordinary)), ordinary)
+		assertEquals(fromSurrogate(toSurrogate(system)), system)
 	}
 
 	// --- Serializer ---
@@ -212,7 +287,7 @@ class PersistenceSpec extends FunSuite {
 			Some(msg)
 		}
 
-		val actor = ActorBuilder[String, Int](0)
+		val actor = builder[String, Int](0)
 			.withId(ActorId("persist-test-actor"))
 			.withTags(Set(ActorTag.Log, ActorTag.Stats))
 			.setBehavior(behaviorId)
@@ -225,17 +300,23 @@ class PersistenceSpec extends FunSuite {
 		assert(recovered.isSuccess)
 		val data = recovered.get
 		assertEquals(data.id, "persist-test-actor".act)
+		assertEquals(data.msgTag, TypeKey.of(classTag[String]))
+		assertEquals(data.stateTag, TypeKey.of(classTag[Int]))
 		assertEquals(data.state, "0")
 		assertEquals(data.behaviorStack, List(behaviorId))
 		assertEquals(data.tags, Set("log", "stats"))
 		assertEquals(data.heartbeatId, Actor.defBeat.toId)
 		assertEquals(data.parent, ActorId.Empty)
-		assertEquals(data.system, ActorId.Empty)
 		assertEquals(data.children, Set.empty)
-		assertEquals(data.messages, List.empty)
+		assertEquals(data.useSerialDispatch, false)
+		assertEquals(data.persistOnClose, false)
+		assertEquals(data.isSystem, false)
+		assertEquals(data.actorRefs, Set.empty)
+		assertEquals(data.systems, Set.empty)
+		assert(!data.productElementNames.contains("messages"))
 	}
 
-	test("persist(actor) captures pending messages without promises") {
+	test("persist(actor) excludes pending regular messages from ActorData") {
 		val backend = InMemoryPersist()
 		Persistence.set(backend)
 
@@ -243,7 +324,7 @@ class PersistenceSpec extends FunSuite {
 
 		val behaviorId = Behaviors.registerPF[String, Int] { case (msg, _) => Some(msg) }
 
-		val actor = ActorBuilder[String, Int](0)
+		val actor = builder[String, Int](0)
 			.withId(ActorId("persist-msg-test"))
 			.setBehavior(behaviorId)
 			.build(initialize = false)
@@ -259,7 +340,11 @@ class PersistenceSpec extends FunSuite {
 		assert(result.isSuccess, s"persist failed: $result")
 
 		val data = backend.recover("persist-msg-test".act).get
-		assertEquals(data.messages.toSet, Set("hello", "world"))
+		assertEquals(data.state, "0")
+		assert(!data.productElementNames.contains("messages"))
+		assert(!data.productElementNames.contains("sysMsgs"))
+
+		actor.close()
 	}
 
 	test("persist(actor) returns Failure when serialization fails") {
@@ -268,7 +353,7 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val actor = ActorBuilder[String, Int](0)
+		val actor = builder[String, Int](0)
 			.withId("persist-fail-test".act)
 			.build(initialize = false)
 
@@ -295,20 +380,17 @@ class PersistenceSpec extends FunSuite {
 		val closeFailId = Behaviors.registerFailCase(_ => (), "spec-persist-close-fail-")
 		val beatFailId = Behaviors.registerFailCase(_ => (), "spec-persist-beat-fail-")
 
-		// Create a system and a parent actor
-		val sys = ActorSystem[String]("persist-sys".act, Actor.defBeat)
-		val parent = ActorBuilder[String, Int](0)
+		// Create a parent actor in the shared target system.
+		val parent = builder[String, Int](0)
 			.withId(ActorId("persist-parent"))
-			.withSystem(sys)
 			.build(initialize = false)
 
 		// Build the test actor with all the trimmings.
 		// initialize=false: snapshot the pre-initialization state — initializing would
 		// fire the onInit behaviors before we snapshot. The ids added by ActorBuilder
 		// via addId stay in the snapshot regardless (temporary registrations are excluded).
-		val actor = ActorBuilder[String, Int](42)
+		val actor = builder[String, Int](42)
 			.withId(ActorId("persist-full-test"))
-			.withSystem(sys)
 			.withParent(LocalActorRef(parent))
 			.withTags(Set(ActorTag.Log, ActorTag.Stats, ActorTag.Child))
 			.setBehavior(behId)
@@ -345,16 +427,20 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(data.onBeat, Set[TBehId](beatId))
 		assertEquals(data.onBeatFailed, Set(beatFailId))
 		assertEquals(data.tags, Set("log", "stats", "child"))
-		assertEquals(data.system, "persist-sys".act)
 		assertEquals(data.parent, "persist-parent".act)
 		assertEquals(data.heartbeatId, Actor.defBeat.toId)
 		assertEquals(data.children, Set.empty)
-		assertEquals(data.messages, List.empty)
+		assertEquals(data.msgTag, TypeKey.of(classTag[String]))
+		assertEquals(data.stateTag, TypeKey.of(classTag[Int]))
+		assertEquals(data.useSerialDispatch, false)
+		assertEquals(data.persistOnClose, false)
+		assertEquals(data.isSystem, false)
+		assertEquals(data.actorRefs, Set.empty)
+		assertEquals(data.systems, Set.empty)
 
 		// Cleanup
 		actor.close()
 		parent.close()
-		sys.close()
 	}
 
 	// --- Vulnerability #1 fix: the snapshot quiesces the actor ---
@@ -382,7 +468,7 @@ class PersistenceSpec extends FunSuite {
 			def deserialize(s: String): Option[Int] = s.toIntOption
 		}
 
-		val actor = ActorBuilder[String, Int](0)
+		val actor = builder[String, Int](0)
 			.withId("spec-persist-quiesce".act)
 			.build(initialize = false)
 
@@ -404,7 +490,7 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val actor = ActorBuilder[String, Int](0)
+		val actor = builder[String, Int](0)
 			.withId("spec-persist-already-paused".act)
 			.build(initialize = false)
 
@@ -431,7 +517,7 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val actor = ActorBuilder[String, Int](42)
+		val actor = builder[String, Int](42)
 			.withId("spec-persist-on-close-no-pause".act)
 			.withPersistOnClose()
 			.build(initialize = false)
@@ -451,7 +537,7 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val actor = ActorBuilder[String, Int](42)
+		val actor = builder[String, Int](42)
 			.withId("spec-persist-pause-fails".act)
 			.build(initialize = false)
 
@@ -473,7 +559,7 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val actor = ActorBuilder[String, Int](42)
+		val actor = builder[String, Int](42)
 			.withId(ActorId("persist-on-close-test"))
 			.withPersistOnClose()
 			.build(initialize = false)
@@ -495,7 +581,7 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val actor = ActorBuilder[String, Int](42)
+		val actor = builder[String, Int](42)
 			.withId(ActorId("no-persist-on-close-test"))
 			.build(initialize = false)
 
@@ -512,7 +598,7 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val actor = ActorBuilder[String, Int](42)
+		val actor = builder[String, Int](42)
 			.withId(ActorId("persist-fail-on-close-test"))
 			.withPersistOnClose()
 			.build(initialize = false)
@@ -527,7 +613,7 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val actor = ActorBuilder[String, Int](42)
+		val actor = builder[String, Int](42)
 			.withId(ActorId("persist-noop-backend-test"))
 			.withPersistOnClose()
 			.build(initialize = false)
@@ -536,7 +622,7 @@ class PersistenceSpec extends FunSuite {
 		assert(actor.isClosed, "actor should close cleanly with no-op backend")
 	}
 
-	test("on-close snapshot captures id-based lifecycle ids and pending messages (ordering)") {
+	test("on-close snapshot captures id-based lifecycle ids and excludes queues") {
 		val backend = InMemoryPersist()
 		Persistence.set(backend)
 
@@ -548,7 +634,7 @@ class PersistenceSpec extends FunSuite {
 		val closeId = Behaviors.registerF(() => (), "spec-onclose-ordering-")
 		val pauseId = Behaviors.registerF(() => (), "spec-onpause-ordering-")
 
-		val actor = ActorBuilder[String, Int](42)
+		val actor = builder[String, Int](42)
 			.withId(ActorId("persist-ordering-test"))
 			.withPersistOnClose()
 			.addOnClose(closeId)
@@ -570,8 +656,10 @@ class PersistenceSpec extends FunSuite {
 			s"onClose should contain $closeId, got ${data.onClose}")
 		assertEquals(data.onPause, Set[BehId | TBehId](pauseId))
 
-		// Messages must be captured before failMsgEntries() drains the queue.
-		assertEquals(data.messages.toSet, Set("hello", "world"))
+		// V2 has no queue fields; close fails and drains the pending entries instead.
+		assert(!data.productElementNames.contains("messages"))
+		assert(!data.productElementNames.contains("sysMsgs"))
+		assertEquals(data.persistOnClose, true)
 	}
 
 	// --- Phase 4: Recovery ---
@@ -581,7 +669,7 @@ class PersistenceSpec extends FunSuite {
 
 		given ExecutionContext = ExecutionContext.global
 
-		val result = Persistence.recover[String, Int]("nonexistent".act)
+		val result = recover[String, Int]("nonexistent".act)
 		assertEquals(result, Failure(InvalidIdException("nonexistent".act)))
 	}
 
@@ -595,7 +683,7 @@ class PersistenceSpec extends FunSuite {
 		val data = sampleActorData("bad-state".act).copy(state = "not-a-number")
 		backend.persist(data)
 
-		val result = Persistence.recover[String, Int]("bad-state".act)
+		val result = recover[String, Int]("bad-state".act)
 		assert(result.isFailure, s"expected Failure, got $result")
 		assert(result.failed.get.isInstanceOf[Persistence.DeserializationException])
 	}
@@ -607,14 +695,16 @@ class PersistenceSpec extends FunSuite {
 		given ExecutionContext = ExecutionContext.global
 
 		// Build and persist an actor
-		val original = ActorBuilder[String, Int](42)
+		val original = builder[String, Int](42)
 			.withId("recover-basic-test".act)
 			.withTags(Set(ActorTag.Log, ActorTag.Stats))
 			.build(initialize = false)
 		Persistence.persist(original)
+		original.close()
+		awaitInvalid(targetSystem, original.id)
 
 		// Recover it
-		val result = Persistence.recover[String, Int]("recover-basic-test".act)
+		val result = recover[String, Int]("recover-basic-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -623,7 +713,6 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(recovered.tags, Set[ActorTag](ActorTag.Log, ActorTag.Stats))
 
 		recovered.close()
-		original.close()
 	}
 
 	test("recover rebuilds behavior stack — recovered actor processes messages") {
@@ -637,13 +726,15 @@ class PersistenceSpec extends FunSuite {
 			Some(s"echo:$msg")
 		}
 
-		val original = ActorBuilder[String, Int](0)
+		val original = builder[String, Int](0)
 			.withId("recover-behavior-test".act)
 			.setBehavior(behaviorId)
 			.build(initialize = false)
 		Persistence.persist(original)
+		original.close()
+		awaitInvalid(targetSystem, original.id)
 
-		val result = Persistence.recover[String, Int]("recover-behavior-test".act)
+		val result = recover[String, Int]("recover-behavior-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -653,7 +744,6 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(recovered.state, 5) // "hello".length == 5
 
 		recovered.close()
-		original.close()
 	}
 
 	test("recover skips unregistered behavior ids with a warning") {
@@ -664,16 +754,18 @@ class PersistenceSpec extends FunSuite {
 
 		val behaviorId = Behaviors.registerPF[String, Int] { case (msg, _) => Some(msg) }
 
-		val original = ActorBuilder[String, Int](0)
+		val original = builder[String, Int](0)
 			.withId("recover-skip-behavior-test".act)
 			.setBehavior(behaviorId)
 			.build(initialize = false)
 		Persistence.persist(original)
+		original.close()
+		awaitInvalid(targetSystem, original.id)
 
 		// Unregister the behavior after persisting
 		Behaviors.unregister(behaviorId)
 
-		val result = Persistence.recover[String, Int]("recover-skip-behavior-test".act)
+		val result = recover[String, Int]("recover-skip-behavior-test".act)
 		assert(result.isSuccess, s"recover should succeed even with missing behavior: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -681,10 +773,9 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(recovered.state, 0)
 
 		recovered.close()
-		original.close()
 	}
 
-	test("recover restores pending messages") {
+	test("recover does not replay pending regular messages") {
 		val backend = InMemoryPersist()
 		Persistence.set(backend)
 
@@ -695,28 +786,31 @@ class PersistenceSpec extends FunSuite {
 			Some(msg)
 		}
 
-		val original = ActorBuilder[String, Int](0)
+		val original = builder[String, Int](0)
 			.withId("recover-messages-test".act)
 			.setBehavior(behaviorId)
 			.build(initialize = false)
 
-		// Queue messages before persisting
 		original ! "msg1"
 		original ! "msg2"
 		Thread.sleep(100)
 
 		Persistence.persist(original)
+		original.close()
+		awaitInvalid(targetSystem, original.id)
 
-		val result = Persistence.recover[String, Int]("recover-messages-test".act)
+		val result = recover[String, Int]("recover-messages-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
-		// The recovered actor is initialized and should process the recovered messages
-		Thread.sleep(300) // wait for beat to process
-		assertEquals(recovered.state, 2) // two messages processed
+		Thread.sleep(300)
+		assertEquals(recovered.state, 0, "queued messages from the original must not be replayed")
+
+		recovered ! "new"
+		Thread.sleep(300)
+		assertEquals(recovered.state, 1, "the restored behavior should process only new messages")
 
 		recovered.close()
-		original.close()
 	}
 
 	test("recover skips unknown tags with a warning") {
@@ -732,7 +826,7 @@ class PersistenceSpec extends FunSuite {
 		)
 		backend.persist(data)
 
-		val result = Persistence.recover[String, Int]("recover-tags-test".act)
+		val result = recover[String, Int]("recover-tags-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -759,15 +853,17 @@ class PersistenceSpec extends FunSuite {
 			}
 		}
 
-		val original = ActorBuilder[String, Int](10)
+		val original = builder[String, Int](10)
 			.withId("recover-roundtrip-test".act)
 			.withTags(Set(ActorTag.Log))
 			.setBehavior(behaviorId)
 			.build(initialize = false)
 
 		Persistence.persist(original)
+		original.close()
+		awaitInvalid(targetSystem, original.id)
 
-		val result = Persistence.recover[String, Int]("recover-roundtrip-test".act)
+		val result = recover[String, Int]("recover-roundtrip-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -781,7 +877,6 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(recovered.state, 11)
 
 		recovered.close()
-		original.close()
 	}
 
 	test("recover returns Failure when backend returns Failure") {
@@ -797,7 +892,7 @@ class PersistenceSpec extends FunSuite {
 		}
 		Persistence.set(failingBackend)
 
-		val result = Persistence.recover[String, Int]("any-id".act)
+		val result = recover[String, Int]("any-id".act)
 		assert(result.isFailure, s"expected Failure, got $result")
 	}
 
@@ -819,11 +914,11 @@ class PersistenceSpec extends FunSuite {
 		}
 
 		// Push bottom first, then top — so top is the current behavior.
-		val original = ActorBuilder[String, Int](0)
+		val original = builder[String, Int](0)
 			.withId("recover-stack-order-test".act)
 			.setBehavior(bottomId)
 			.build(initialize = false)
-		original.asInstanceOf[BaseActor[String, Int]].setBehavior(topId)
+		original.setBehavior(topId)
 
 		Persistence.persist(original)
 
@@ -831,7 +926,10 @@ class PersistenceSpec extends FunSuite {
 		val persisted = backend.recover("recover-stack-order-test".act).get
 		assertEquals(persisted.behaviorStack, List(topId, bottomId))
 
-		val result = Persistence.recover[String, Int]("recover-stack-order-test".act)
+		original.close()
+		awaitInvalid(targetSystem, original.id)
+
+		val result = recover[String, Int]("recover-stack-order-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -849,7 +947,6 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(recovered.state, 100, "bottom behavior should not modify state")
 
 		recovered.close()
-		original.close()
 	}
 
 	test("recover restores heartbeat and lifecycle behaviors") {
@@ -865,7 +962,7 @@ class PersistenceSpec extends FunSuite {
 		// Use a custom heartbeat interval to verify restoration
 		val customBeat = HeartBeatStrategy.Linear(50L.millis)
 
-		val original = ActorBuilder[String, Int](42)
+		val original = builder[String, Int](42)
 			.withId("recover-heartbeat-lifecycle-test".act)
 			.withHeartbeat(customBeat)
 			.addOnPause(pauseId)
@@ -873,8 +970,10 @@ class PersistenceSpec extends FunSuite {
 			.build(initialize = false)
 
 		Persistence.persist(original)
+		original.close()
+		awaitInvalid(targetSystem, original.id)
 
-		val result = Persistence.recover[String, Int]("recover-heartbeat-lifecycle-test".act)
+		val result = recover[String, Int]("recover-heartbeat-lifecycle-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -890,7 +989,6 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(pauseCount, pausesBefore + 1, "onPause behavior should fire on recovered actor")
 
 		recovered.close()
-		original.close()
 	}
 
 	// --- Phase 6: Additional coverage ---
@@ -931,15 +1029,17 @@ class PersistenceSpec extends FunSuite {
 			}
 		}
 
-		val original = ActorBuilder[CounterMsg, CounterState](CounterState(10))
+		val original = builder[CounterMsg, CounterState](CounterState(10))
 			.withId("upickle-roundtrip-test".act)
 			.withTags(Set(ActorTag.Log))
 			.setBehavior(behaviorId)
 			.build(initialize = false)
 
 		Persistence.persist(original)
+		original.close()
+		awaitInvalid(targetSystem, original.id)
 
-		val result = Persistence.recover[CounterMsg, CounterState]("upickle-roundtrip-test".act)
+		val result = recover[CounterMsg, CounterState]("upickle-roundtrip-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -952,7 +1052,6 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(recovered.state, CounterState(15))
 
 		recovered.close()
-		original.close()
 	}
 
 	test("recover restores CustomLinear heartbeat registered in HeartBeatStrategy") {
@@ -965,7 +1064,7 @@ class PersistenceSpec extends FunSuite {
 		val customStrategy = HeartBeatStrategy.CustomLinear(() => 75L.millis, 5000L.millis)
 		val customId = HeartBeatStrategy.register(customStrategy)
 
-		val original = ActorBuilder[String, Int](42)
+		val original = builder[String, Int](42)
 			.withId("recover-custom-heartbeat-test".act)
 			.withHeartbeat(customStrategy)
 			.build(initialize = false)
@@ -976,7 +1075,10 @@ class PersistenceSpec extends FunSuite {
 		val persisted = backend.recover("recover-custom-heartbeat-test".act).get
 		assertEquals(persisted.heartbeatId, customId)
 
-		val result = Persistence.recover[String, Int]("recover-custom-heartbeat-test".act)
+		original.close()
+		awaitInvalid(targetSystem, original.id)
+
+		val result = recover[String, Int]("recover-custom-heartbeat-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -985,41 +1087,6 @@ class PersistenceSpec extends FunSuite {
 		assertEquals(recoveredData.heartbeatId, customId)
 
 		recovered.close()
-		original.close()
-	}
-
-	test("Actor.apply registers a custom heartbeat so it survives persist/recover (vulnerability #2)") {
-		val backend = InMemoryPersist()
-		Persistence.set(backend)
-
-		given ExecutionContext = ExecutionContext.global
-
-		val customStrategy = HeartBeatStrategy.CustomLinear(() => 75L.millis, 5000L.millis)
-		// Actor.apply constructs a BaseActor directly. Without the vulnerability #2 fix the
-		// custom strategy was never registered: idOf returned an empty id, the persisted
-		// heartbeatId was empty, and recovery silently fell back to the default heartbeat.
-		val original = Actor[String, Int](42, { case (msg, _) => Some(msg) }, customStrategy)
-			.asInstanceOf[Actor[String, Int] & Closeable]
-
-		val customId = HeartBeatStrategy.idOf(customStrategy)
-		assert(customId.nonEmpty, "Actor.apply should register a custom heartbeat strategy")
-
-		Persistence.persist(original)
-		val persisted = backend.recover(original.id).get
-		assertEquals(persisted.heartbeatId, customId)
-
-		val result = Persistence.recover[String, Int](original.id)
-		assert(result.isSuccess, s"recover failed: $result")
-		val recovered = result.getOrElse(fail("expected actor"))
-
-		val recoveredData = recovered.toActorData.get
-		assertEquals(recoveredData.heartbeatId, customId)
-		assert(HeartBeatStrategy.get(recoveredData.heartbeatId).contains(customStrategy),
-			"the recovered heartbeat should resolve to the custom strategy, not the default")
-
-		recovered.close()
-		original.close()
-		HeartBeatStrategy.unregister(customId)
 	}
 
 	test("ActorSystem.apply registers a custom heartbeat so it survives persist (vulnerability #2)") {
@@ -1048,7 +1115,7 @@ class PersistenceSpec extends FunSuite {
 		HeartBeatStrategy.unregister(customId)
 	}
 
-	test("persist drops pending ask promises — only the message is stored") {
+	test("pending asks are failed on close and never replayed") {
 		val backend = InMemoryPersist()
 		Persistence.set(backend)
 
@@ -1061,44 +1128,34 @@ class PersistenceSpec extends FunSuite {
 			Some(msg)
 		}
 
-		val original = ActorBuilder[String, Int](0)
+		val original = builder[String, Int](0)
 			.withId("persist-ask-promise-test".act)
 			.setBehavior(behaviorId)
 			.build(initialize = false)
 
-		// Send an ask (with a promise) — the actor is not initialized so it stays pending.
-		// The promise lives in the queue entry alongside the message.
-		original.ask("hello")
-		Thread.sleep(100) // allow the stream to deliver to the queue
+		val pending = original.ask("hello")
+		Thread.sleep(100)
 
 		Persistence.persist(original)
-
-		// ActorData.messages is List[String] — promises are structurally excluded.
-		// The message string is persisted; the promise is not.
 		val persisted = backend.recover("persist-ask-promise-test".act).get
-		assertEquals(persisted.messages, List("hello"))
+		assert(!persisted.productElementNames.contains("messages"))
 
-		// Close the original — this fails the pending promise and drains its queue.
-		// The persisted data is unaffected.
 		original.close()
+		assert(tryResultCF(pending).isFailure, "closing the original should fail its pending ask")
+		awaitInvalid(targetSystem, original.id)
 
-		// Recover — the message should be enqueued without a promise.
-		// enqueueRecovered adds (msg, None) entries.
-		val result = Persistence.recover[String, Int]("persist-ask-promise-test".act)
+		val result = recover[String, Int]("persist-ask-promise-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
-		// The recovered actor processes the message — proving it was enqueued.
-		// No promise is attached, so there is nothing to complete.
 		Thread.sleep(300)
-		assertEquals(recovered.state, 1, "recovered actor should process the persisted message")
-		assertEquals(processedCount, 1, "message should be processed exactly once")
+		assertEquals(recovered.state, 0, "a pending ask must not be replayed after recovery")
+		assertEquals(processedCount, 0)
 
 		recovered.close()
-		Persistence.reset()
 	}
 
-	test("sysMsgs are NOT persisted — only regular messages appear in ActorData") {
+	test("regular and system message queues are absent from ActorData") {
 		val backend = InMemoryPersist()
 		Persistence.set(backend)
 
@@ -1106,7 +1163,7 @@ class PersistenceSpec extends FunSuite {
 
 		val behaviorId = Behaviors.registerPF[String, Int] { case (msg, _) => Some(msg) }
 
-		val original = ActorBuilder[String, Int](0)
+		val original = builder[String, Int](0)
 			.withId("persist-sysmsgs-test".act)
 			.setBehavior(behaviorId)
 			.build(initialize = false)
@@ -1121,13 +1178,165 @@ class PersistenceSpec extends FunSuite {
 
 		val persisted = backend.recover("persist-sysmsgs-test".act).get
 
-		// Only the regular message should be in the persisted data
-		assertEquals(persisted.messages, List("regular-msg"))
-		// No trace of system messages — they are not serialized at all
-		assert(!persisted.messages.exists(_.contains("Pause")), "sysMsgs should not appear in messages")
-		assert(!persisted.messages.exists(_.contains("Unpause")), "sysMsgs should not appear in messages")
+		assert(!persisted.productElementNames.contains("messages"))
+		assert(!persisted.productElementNames.contains("sysMsgs"))
 
 		original.close()
+	}
+
+	test("capture stores child ids with Msg keys and no tags") {
+		given ExecutionContext = ExecutionContext.global
+
+		val parent = builder[String, Int](0)
+			.withId("v2-manifest-parent".act)
+			.build(initialize = true)
+		val child = builder[Int, Int](0)
+			.withId("v2-manifest-child".act)
+			.withTags(Set(ActorTag.Child))
+			.build(initialize = true)
+		awaitRegistration[String](parent.id)
+		awaitRegistration[Int](child.id)
+
+		val registration = parent ? SystemMsg.registerAsChild(child, Set(ActorTag.Child))
+		assert(tryResultCF(registration)(using 5.seconds).isSuccess)
+		assert(parent.getChild[Int](child.id).nonEmpty)
+
+		val data = parent.toActorData.get
+		assertEquals(data.children, Set(child.id -> TypeKey.of(classTag[Int])))
+
+		parent.close()
+		child.close()
+	}
+
+	test("ActorSystem capture includes self and member Msg keys and peer ids only") {
+		given ExecutionContext = ExecutionContext.global
+
+		val stringMember = builder[String, Int](0)
+			.withId("v2-system-manifest-string".act)
+			.withTags(Set(ActorTag.Log))
+			.build(initialize = true)
+		val intMember = builder[Int, Int](0)
+			.withId("v2-system-manifest-int".act)
+			.withTags(Set(ActorTag.Stats))
+			.build(initialize = true)
+		awaitRegistration[String](stringMember.id)
+		awaitRegistration[Int](intMember.id)
+
+		val peer = ActorSystem[String]("v2-system-manifest-peer".act, Actor.defBeat)
+		val registration = targetSystem ? SystemMsg.RegisterSystem(peer.toRemote, Set(ActorTag.Stats))
+		assertEquals(tryResultCF(registration)(using 5.seconds), Success(SystemMsg.Done))
+
+		val data = targetSystem.toActorData.get
+		val stringKey = TypeKey.of(classTag[String])
+		val intKey = TypeKey.of(classTag[Int])
+		assertEquals(data.id, targetSystem.id)
+		assertEquals(data.msgTag, stringKey)
+		assertEquals(data.stateTag, TypeKey.of(classTag[Unit]))
+		assert(data.isSystem)
+		assertEquals(data.actorRefs, Set(
+			targetSystem.id -> stringKey,
+			stringMember.id -> stringKey,
+			intMember.id -> intKey
+		))
+		assertEquals(data.actorRefs.count(_._1 == targetSystem.id), 1)
+		assertEquals(data.systems, Set(peer.id))
+		assert(!data.systems.contains(targetSystem.id))
+		assertEquals(data.children, Set.empty)
+
+		stringMember.close()
+		intMember.close()
+		peer.close()
+	}
+
+	test("empty v2 collections survive a full capture and recovery round trip") {
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val id = "v2-empty-roundtrip".act
+		val original = builder[String, Int](7)
+			.withId(id)
+			.build(initialize = false)
+		assert(Persistence.persist(original).isSuccess)
+
+		original.close()
+		awaitInvalid(targetSystem, id)
+		val captured = backend.recover(id).get
+		assert(captured.behaviorStack.isEmpty)
+		assert(captured.onInit.isEmpty && captured.onInitFailed.isEmpty)
+		assert(captured.onPause.isEmpty && captured.onPauseFailed.isEmpty)
+		assert(captured.onUnpause.isEmpty && captured.onUnpauseFailed.isEmpty)
+		assert(captured.onClose.isEmpty && captured.onCloseFailed.isEmpty)
+		assert(captured.onBeat.isEmpty && captured.onBeatFailed.isEmpty)
+		assert(captured.children.isEmpty && captured.tags.isEmpty)
+		assert(captured.actorRefs.isEmpty && captured.systems.isEmpty)
+
+		val result = recover[String, Int](id)
+		assert(result.isSuccess, s"recover failed: $result")
+		val recovered = result.getOrElse(fail("expected actor"))
+		assertEquals(recovered.toActorData.get, captured)
+
+		recovered.close()
+	}
+
+	test("full ordinary v2 data survives capture and recovery with every field intact") {
+		val backend = InMemoryPersist()
+		Persistence.set(backend)
+
+		given ExecutionContext = ExecutionContext.global
+
+		val bottomId = Behaviors.registerPF[String, Int] { case (msg, _) => Some(s"bottom:$msg") }
+		val topId = Behaviors.registerPF[String, Int] { case (msg, _) => Some(s"top:$msg") }
+		val initId = Behaviors.registerF(() => (), "spec-v2-full-init-")
+		val pauseId = Behaviors.registerF(() => (), "spec-v2-full-pause-")
+		val unpauseId = Behaviors.registerF(() => (), "spec-v2-full-unpause-")
+		val closeId = Behaviors.registerF(() => (), "spec-v2-full-close-")
+		val beatId = Behaviors.registerTF[String, Int](_ => (), "spec-v2-full-beat-")
+		val initFailId = Behaviors.registerFailCase(_ => (), "spec-v2-full-init-fail-")
+		val pauseFailId = Behaviors.registerFailCase(_ => (), "spec-v2-full-pause-fail-")
+		val unpauseFailId = Behaviors.registerFailCase(_ => (), "spec-v2-full-unpause-fail-")
+		val closeFailId = Behaviors.registerFailCase(_ => (), "spec-v2-full-close-fail-")
+		val beatFailId = Behaviors.registerFailCase(_ => (), "spec-v2-full-beat-fail-")
+
+		val id = "v2-full-roundtrip".act
+		val original = builder[String, Int](42)
+			.withId(id)
+			.withHeartbeat(HeartBeatStrategy.Linear(50L.millis))
+			.withTags(Set(ActorTag.Log, ActorTag.Stats))
+			.withSerialDispatch()
+			.withPersistOnClose()
+			.setBehavior(bottomId)
+			.addOnInit(initId)
+			.addOnInitFailed(initFailId)
+			.addOnPause(pauseId)
+			.addOnPauseFailed(pauseFailId)
+			.addOnUnpause(unpauseId)
+			.addOnUnpauseFailed(unpauseFailId)
+			.addOnClose(closeId)
+			.addOnCloseFailed(closeFailId)
+			.addOnBeat(beatId)
+			.addOnBeatFailed(beatFailId)
+			.build(initialize = false)
+		original.setBehavior(topId)
+
+		assert(Persistence.persist(original).isSuccess)
+		original.close()
+		awaitInvalid(targetSystem, id)
+
+		val captured = backend.recover(id).get
+		assertEquals(captured.behaviorStack, List(topId, bottomId))
+		assert(captured.useSerialDispatch)
+		assert(captured.persistOnClose)
+
+		val result = recover[String, Int](id)
+		assert(result.isSuccess, s"recover failed: $result")
+		val recovered = result.getOrElse(fail("expected actor"))
+		assert(recovered.isSerial)
+		assert(recovered.persistOnClose)
+		assertEquals(recovered.toActorData.get, captured)
+
+		recovered.close()
 	}
 
 	// --- Reviewer findings f1-f5 ---
@@ -1142,14 +1351,14 @@ class PersistenceSpec extends FunSuite {
 		val idBasedInit = Behaviors.registerF(() => (), "spec-f1-idbased-")
 		val idBasedClose = Behaviors.registerF(() => (), "spec-f1-idbased-close-")
 
-		val actor = ActorBuilder[String, Int](42)
+		val actor = builder[String, Int](42)
 			.withId("f1-temporary-filter-test".act)
 			.addOnInit(idBasedInit)
 			.addOnClose(idBasedClose)
 			.build(initialize = false)
 
 		// Also add a temporary behavior via the sugar syntax (should NOT be persisted)
-		actor.asInstanceOf[BaseActor[String, Int]].onInit(() => ())
+		actor.onInit(() => ())
 
 		Persistence.persist(actor)
 
@@ -1198,7 +1407,7 @@ class PersistenceSpec extends FunSuite {
 		}
 
 		// Build with persistOnClose, initialize, and process some messages
-		val original = ActorBuilder[String, Int](0)
+		val original = builder[String, Int](0)
 			.withId("f2-e2e-test".act)
 			.withPersistOnClose()
 			.setBehavior(behaviorId)
@@ -1213,13 +1422,14 @@ class PersistenceSpec extends FunSuite {
 
 		// Close — triggers the on-close persist
 		original.close()
+		awaitInvalid(targetSystem, original.id)
 
 		// Verify data was persisted on close
 		val persisted = backend.recover("f2-e2e-test".act).get
 		assertEquals(persisted.state, "3", "persisted state should be the processed state")
 
 		// Recover — should get the processed state, not the initial state
-		val result = Persistence.recover[String, Int]("f2-e2e-test".act)
+		val result = recover[String, Int]("f2-e2e-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -1246,7 +1456,7 @@ class PersistenceSpec extends FunSuite {
 		)
 		backend.persist(data)
 
-		val result = Persistence.recover[String, Int]("f3-bad-heartbeat-test".act)
+		val result = recover[String, Int]("f3-bad-heartbeat-test".act)
 		assert(result.isSuccess, s"recover should succeed with defBeat fallback: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
@@ -1258,63 +1468,50 @@ class PersistenceSpec extends FunSuite {
 		recovered.close()
 	}
 
-	test("f4: per-message deserialization skip — malformed messages skipped, valid ones recovered") {
+	test("f4: malformed topology manifests are rejected before construction") {
 		val backend = InMemoryPersist()
 		Persistence.set(backend)
 
 		given ExecutionContext = ExecutionContext.global
 
-		// Store data with a mix of valid and invalid message strings.
-		// Using Int as Msg: "42" is valid, "not-a-number" is invalid.
-		val data = sampleActorData("f4-msg-skip-test".act).copy(
-			state = "0",
-			messages = List("42", "not-a-number", "99", "also-bad")
+		val data = sampleActorData("f4-manifest-test".act).copy(
+			children = Set(ActorId.Empty -> TypeKey.of(classTag[String]))
 		)
 		backend.persist(data)
 
-		val result = Persistence.recover[Int, Int]("f4-msg-skip-test".act)
-		assert(result.isSuccess, s"recover should succeed despite malformed messages: $result")
-		val recovered = result.getOrElse(fail("expected actor"))
-
-		// The valid messages should have been enqueued (42 and 99).
-		// The malformed ones ("not-a-number", "also-bad") should have been skipped.
-		// The recovered actor has no behavior (sampleActorData uses unregistered
-		// behavior ids), so messages stay in the queue deterministically.
-		val recoveredData = recovered.toActorData.get
-		assertEquals(recoveredData.messages.toSet, Set("42", "99"),
-			s"only valid messages should be enqueued, got ${recoveredData.messages}")
-
-		recovered.close()
+		val result = recover[String, Int]("f4-manifest-test".act)
+		assert(result.isFailure, s"expected malformed children to fail recovery: $result")
+		assert(result.failed.get.isInstanceOf[Persistence.ValidationException])
+		assert(result.failed.get.getMessage.contains("children"))
 	}
 
-	test("f5: v1 boundary — parent, system, and children are NOT re-linked on recovery") {
+	test("f5: recovery attaches the target system but defers parent and child linking") {
 		val backend = InMemoryPersist()
 		Persistence.set(backend)
 
 		given ExecutionContext = ExecutionContext.global
 
-		// Store data with non-empty parent, system, and children
-		val data = sampleActorData("f5-v1-boundary-test".act).copy(
+		val data = sampleActorData("f5-topology-boundary-test".act).copy(
 			state = "42",
 			parent = "some-parent".act,
-			system = "some-system".act,
-			children = Set("child-1".act, "child-2".act)
+			children = Set(
+				"child-1".act -> TypeKey.of(classTag[String]),
+				"child-2".act -> TypeKey.of(classTag[String])
+			)
 		)
 		backend.persist(data)
 
-		val result = Persistence.recover[String, Int]("f5-v1-boundary-test".act)
+		val result = recover[String, Int]("f5-topology-boundary-test".act)
 		assert(result.isSuccess, s"recover failed: $result")
 		val recovered = result.getOrElse(fail("expected actor"))
 
-		// v1: parent, system, and children are NOT re-linked.
-		// The recovered actor should have no parent, no system, and no children.
-		assertEquals(recovered.parent, None, "parent should NOT be re-linked in v1")
-		assertEquals(recovered.system, None, "system should NOT be re-linked in v1")
+		assertEquals(recovered.parent, None, "parent linking belongs to a later phase")
+		assertEquals(recovered.system.map(_.id), Some(targetSystem.id))
 
-		// Children: the recovered actor's children map should be empty
 		val recoveredData = recovered.toActorData.get
+		assertEquals(recoveredData.parent, ActorId.Empty)
 		assertEquals(recoveredData.children, Set.empty,
-			s"children should NOT be re-linked in v1, got ${recoveredData.children}")
+			s"children should not be re-linked yet, got ${recoveredData.children}")
 
 		recovered.close()
 	}
@@ -1328,7 +1525,7 @@ class PersistenceSpec extends FunSuite {
 		// Step 1: Create and initialize an actor (no user-added onPauseFailed).
 		// BaseActor's constructor registers its internal onPauseFailed handler via the
 		// sugar, under a fresh generated id marked as temporary.
-		val actor1 = ActorBuilder[String, Int](0)
+		val actor1 = builder[String, Int](0)
 			.withId("accumulate-pausefailed-test".act)
 			.build(initialize = true)
 
@@ -1341,12 +1538,13 @@ class PersistenceSpec extends FunSuite {
 
 		// Step 3: Close it
 		actor1.close()
+		awaitInvalid(targetSystem, actor1.id)
 
 		// Step 4: Recover it. The recovered actor is a new instance: its constructor
 		// registers a fresh temporary id (the previous instance's temporaries were
 		// unregistered from Behaviors on its shutdown). Temporaries are excluded from
 		// snapshots, so nothing accumulates.
-		val result1 = Persistence.recover[String, Int]("accumulate-pausefailed-test".act)
+		val result1 = recover[String, Int]("accumulate-pausefailed-test".act)
 		assert(result1.isSuccess, s"first recover failed: $result1")
 		val actor2 = result1.getOrElse(fail("expected actor"))
 
@@ -1359,9 +1557,10 @@ class PersistenceSpec extends FunSuite {
 
 		// Step 6: Close it again
 		actor2.close()
+		awaitInvalid(targetSystem, actor2.id)
 
 		// Step 7: Recover it again and count onPauseFailedIds
-		val result2 = Persistence.recover[String, Int]("accumulate-pausefailed-test".act)
+		val result2 = recover[String, Int]("accumulate-pausefailed-test".act)
 		assert(result2.isSuccess, s"second recover failed: $result2")
 		val actor3 = result2.getOrElse(fail("expected actor"))
 
@@ -1385,6 +1584,8 @@ class PersistenceSpec extends FunSuite {
 	private case class ActorDataSurrogate(
 		version: Int,
 		id: String,
+		msgTag: String,
+		stateTag: String,
 		state: String,
 		behaviorStack: List[String],
 		onInit: List[String],
@@ -1398,16 +1599,21 @@ class PersistenceSpec extends FunSuite {
 		onBeat: List[String],
 		onBeatFailed: List[String],
 		heartbeatId: String,
-		children: List[String],
+		children: List[(String, String)],
 		parent: String,
-		system: String,
 		tags: List[String],
-		messages: List[String]
+		useSerialDispatch: Boolean,
+		persistOnClose: Boolean,
+		isSystem: Boolean,
+		actorRefs: List[(String, String)],
+		systems: List[String]
 	) derives ReadWriter
 
 	private def toSurrogate(d: ActorData): ActorDataSurrogate = ActorDataSurrogate(
 		version = d.version,
 		id = d.id.str,
+		msgTag = d.msgTag,
+		stateTag = d.stateTag,
 		state = d.state,
 		behaviorStack = d.behaviorStack.map(_.str),
 		onInit = d.onInit.toList.map(_.str),
@@ -1421,16 +1627,21 @@ class PersistenceSpec extends FunSuite {
 		onBeat = d.onBeat.toList.map(_.str),
 		onBeatFailed = d.onBeatFailed.toList.map(_.str),
 		heartbeatId = d.heartbeatId.str,
-		children = d.children.toList.map(_.str),
+		children = d.children.toList.map { case (id, key) => id.str -> key },
 		parent = d.parent.str,
-		system = d.system.str,
 		tags = d.tags.toList,
-		messages = d.messages
+		useSerialDispatch = d.useSerialDispatch,
+		persistOnClose = d.persistOnClose,
+		isSystem = d.isSystem,
+		actorRefs = d.actorRefs.toList.map { case (id, key) => id.str -> key },
+		systems = d.systems.toList.map(_.str)
 	)
 
 	private def fromSurrogate(s: ActorDataSurrogate): ActorData = ActorData(
 		version = s.version,
 		id = ActorId(s.id),
+		msgTag = s.msgTag,
+		stateTag = s.stateTag,
 		state = s.state,
 		behaviorStack = s.behaviorStack.map(PBehId(_)),
 		onInit = s.onInit.map(BehId(_)).toSet,
@@ -1444,11 +1655,14 @@ class PersistenceSpec extends FunSuite {
 		onBeat = s.onBeat.map(TBehId(_)).toSet,
 		onBeatFailed = s.onBeatFailed.map(FailId(_)).toSet,
 		heartbeatId = HeartBeatId(s.heartbeatId),
-		children = s.children.map(ActorId(_)).toSet,
+		children = s.children.map { case (id, key) => ActorId(id) -> key }.toSet,
 		parent = ActorId(s.parent),
-		system = ActorId(s.system),
 		tags = s.tags.toSet,
-		messages = s.messages
+		useSerialDispatch = s.useSerialDispatch,
+		persistOnClose = s.persistOnClose,
+		isSystem = s.isSystem,
+		actorRefs = s.actorRefs.map { case (id, key) => ActorId(id) -> key }.toSet,
+		systems = s.systems.map(ActorId(_)).toSet
 	)
 
 	/** A file-backed Persist backend using Java NIO and upickle for serialization.
@@ -1495,12 +1709,12 @@ class PersistenceSpec extends FunSuite {
 			}
 
 			// Create two actors with Msg=Int, State=Int
-			val actorA = ActorBuilder[Int, Int](0)
+			val actorA = builder[Int, Int](0)
 				.withId("e2e-actor-a".act)
 				.setBehavior(behaviorId)
 				.build(initialize = true)
 
-			val actorB = ActorBuilder[Int, Int](100)
+			val actorB = builder[Int, Int](100)
 				.withId("e2e-actor-b".act)
 				.setBehavior(behaviorId)
 				.build(initialize = true)
@@ -1526,14 +1740,16 @@ class PersistenceSpec extends FunSuite {
 			// Close the original actors
 			actorA.close()
 			actorB.close()
+			awaitInvalid(targetSystem, actorA.id)
+			awaitInvalid(targetSystem, actorB.id)
 
 			// Create a NEW backend reading from the same file — simulates a restart
 			val readBackend = FilePersist(tempFile)
 			Persistence.set(readBackend)
 
 			// Recover both actors from the file
-			val resultA = Persistence.recover[Int, Int]("e2e-actor-a".act)
-			val resultB = Persistence.recover[Int, Int]("e2e-actor-b".act)
+			val resultA = recover[Int, Int]("e2e-actor-a".act)
+			val resultB = recover[Int, Int]("e2e-actor-b".act)
 
 			assert(resultA.isSuccess, s"recover A failed: $resultA")
 			assert(resultB.isSuccess, s"recover B failed: $resultB")

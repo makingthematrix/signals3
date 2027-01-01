@@ -55,7 +55,7 @@ The `log*` methods live in `MutableActor` (so they can be used inside behaviors)
   - `BaseActor.log` (BaseActor.scala:288): sends the message only if the actor is initialized,
     not closed, and has a system - it wraps it in a `WrappedMsg` with the `Log` tag and bangs it
     to the system (the path through the system stream described above).
-  - `ActorSystem.log` (ActorSystem.scala:184): sends the message only if the system is
+  - `ActorSystem.log` (ActorSystem.scala:186): sends the message only if the system is
     initialized, not closed, and at least one actor with the `Log` tag and the `LogMsg` protocol
     is registered in it; it tells the `LogMsg` to each of them **directly** (no wrapping, no hop
     through its own `sysStream`).
@@ -141,7 +141,7 @@ All these direct `Logger.error` calls now route through the system's log actor:
 | `BaseActor`, `onCloseFailed` (BaseActor.scala:466) | `logError(str, t, tryFallback = true)` | close is rolled back, actor stays open |
 | `BaseActor`, `tell(SystemMsg)` wrong path (BaseActor.scala:190) | `Logger.error` - kept direct | the case implies an empty system, so the guards of `log` always fail and the log route can never serve it - the same reasoning as `respondActorIsClosed` (section 5) |
 | `BaseActor`, `tell(Msg)` wrong path (BaseActor.scala:203) | `Logger.error` - kept direct | same as above |
-| `ActorSystem.tell`, invalid system or actor id (ActorSystem.scala:234, 241, 259, 266) | `logError(..., tryFallback = true)` | the system routes directly to its log actors; the failed lookup does not depend on the broken path, only on the `actorRefs` registry |
+| `ActorSystem.tell`, invalid system or actor id (ActorSystem.scala:236, 243, 261, 268) | `logError(..., tryFallback = true)` | the system routes directly to its log actors; the failed lookup does not depend on the broken path, only on the `actorRefs` registry |
 
 `Logger` is not imported by `ActorSystem` anymore; `BaseActor` still uses it in `logFallback`
 (the fallback shared by both `log` implementations, section 2), in the helper kept direct

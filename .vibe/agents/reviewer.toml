@@ -1,5 +1,5 @@
 agent_type = "subagent"
-active_model = "glm-5-4"
+active_model = "mistral-5-0-flash"
 thinking = "max"
 display_name = "Reviewer"
 description = "Read-only, independent review of an exact diff, change set, or completed task in this repository. The task must name the review target (changed files, diff range, or task description) and the intended behavior. Reads the repo specs, re-runs the cheap checks itself, and returns deduplicated findings (BUG:/RISK:/DEBT: with path, lines, and a concrete failure scenario) plus a fenced-JSON verdict: approve or request_changes."

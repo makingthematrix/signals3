@@ -181,7 +181,7 @@ trait Actor[Msg, State] extends Identifiable[ActorId] with CanBeClosed with CanB
 	  * Implemented by [[BaseActor]]; used by [[Persistence.persist]].
 	  * The implementation pauses the actor around the snapshot (firing the `onPause`/
 	  * `onUnpause` behaviors) unless it is already paused or closed, so the captured
-	  * state and pending messages describe the same point in time. */
+	  * fields describe the same point in time. Message queues are not captured. */
 	def toActorData: Try[ActorData]
 }
 

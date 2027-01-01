@@ -66,8 +66,8 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 	// the id of the actor's behavior - a partial function which tries to process an
 	// incoming message; the functions live in `Behaviors` and are retrieved by the id at the moment
 	// a message is processed; see the processMessages method.
-	private val behaviorStack = mutable.Stack[PBehId]()
-	private final inline def currentBehavior: Option[PBehId] = behaviorStack.headOption
+	protected val behaviorStack = mutable.Stack[PBehId]()
+	protected final inline def currentBehavior: Option[PBehId] = behaviorStack.headOption
 
 	// the "beating heart" of the actor; depending on the strategy, accumulated messages are processed at each beat or when the message appears (reactive).
 	private lazy val beat = GeneratorStream.heartbeat(() => interval())
@@ -553,31 +553,13 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 		case None => Set.empty
 	}
 
-	// --- Persistence support (Phase 2) ---
-
-	// The behavior stack ids, top-first (the head is the current behavior).
-	private inline def behaviorStackIds: List[PBehId] = behaviorStack.toList
-
-	// The pending regular messages, without their reply promises.
-	// Weakly consistent snapshot: may miss a message arriving concurrently.
-	private inline def pendingMessages: List[Msg] = msgs.asScala.toList.map(_.msg)
-
-	// Adds new messages directly to the queue, bypassing msgStream.
-	// Usually called by Persistence.recover after the actor is built but before initialize(),
-	// so messages are waiting when the actor starts. No reply promises attached.
-	private[actors] def enqueue(newMsgs: Iterable[Msg]): Unit = {
-		import scala.jdk.CollectionConverters.IterableHasAsJava
-		msgs.addAll(newMsgs.map(_ -> None).asJavaCollection)
-	}
-
 	// A serializable snapshot of this actor's state, for persistence.
-	// All mutable state is copied first, then serialized — a serializer throwing
-	// is caught by the Try and returned as a Failure.
+	// All mutable state is copied first, then serialized — a serializer throwing is caught by the Try and returned as a Failure.
 	//
-	// The actor is paused around the snapshot and unpaused after, so the captured fields
+	// The actor is paused before the snapshot and unpaused after, so the captured fields
 	// describe the same point in time: once paused, the beat thread polls no new messages
 	// (processRegularMessages checks isPaused before each poll), which closes the
-	// torn-snapshot race between `state` and `messages`. The pause is skipped when the
+	// torn-snapshot race between the captured fields. The pause is skipped when the
 	// actor is already paused — that pause belongs to someone else and is not lifted
 	// here — or closed, where message processing has already stopped. A failed pause is
 	// logged and the snapshot is taken anyway (best effort). A message already in flight
@@ -589,12 +571,12 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 		if (!pauseSkipped && !pausedHere && !isPaused) logWarn(s"Could not pause actor $id before persisting — the snapshot may be inconsistent", tryFallback = true)
 
 		val data = Try {
-			val ss = summon[Serializer[State]]
-			val sm = summon[Serializer[Msg]]
 			ActorData(
 				id = id,
-				state = ss.serialize(_state),
-				behaviorStack = behaviorStackIds, // Persisted top-first; deserialization must reverse the list to push bottom-first and recreate the stack in the original order.
+				msgTag = TypeKey.of(summon[ClassTag[Msg]]),
+				stateTag = TypeKey.of(summon[ClassTag[State]]),
+				state = summon[Serializer[State]].serialize(_state),
+				behaviorStack = behaviorStack.toList, // Persisted top-first; recovery pushes bottom-first to recreate the original order.
 				onInit = onInitIds,
 				onInitFailed = onInitFailIds,
 				onPause = onPauseIds,
@@ -606,19 +588,24 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 				onBeat = onBeatIds,
 				onBeatFailed = onBeatFailIds,
 				heartbeatId = heartbeat.toId,
-				children = children.keySet().asScala.toSet,
-				parent = parent.map(_.id).getOrElse("".act),
-				system = system.map(_.id).getOrElse("".act),
+				children = children.asScala.toSet.map { case (childId, entry) => childId -> TypeKey.of(entry.msgTag) },
+				parent = parent.map(_.id).getOrElse(ActorId.Empty),
 				tags = tags.map(_.name),
-				messages = pendingMessages.map(sm.serialize)
-			)
-		}
+				useSerialDispatch = isSerial,
+				persistOnClose = persistOnClose,
+				isSystem = false,
+				actorRefs = Set.empty,
+				systems = Set.empty
+					//actorRefs = actorRefs.asScala.toSet.map { case (actorId, (entry, _)) => actorId -> TypeKey.of(entry.msgTag) },
+					//systems = systems.asScala.keySet.toSet - id
+				)
+			}
 
-		if (pausedHere) {
-			if (!unpause() && isPaused) logError(s"Could not unpause actor $id after persisting — the actor remains paused", tryFallback = true)
+			if (pausedHere) {
+				if (!unpause() && isPaused) logError(s"Could not unpause actor $id after persisting — the actor remains paused", tryFallback = true)
+			}
+
+			data
 		}
-		
-		data
-	}
 }
 

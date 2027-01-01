@@ -10,7 +10,7 @@ import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.jdk.CollectionConverters.*
 import scala.reflect.{ClassTag, TypeTest}
 import scala.util.chaining.scalaUtilChainingOps
-import scala.util.{Failure, Success}
+import scala.util.{Failure, Success, Try}
 
 /** Registers actors by id and discovery tags and routes messages by path. Registered actors may
   * have different protocols. Use `inform` or `inquire` for a destination with another protocol.
@@ -36,6 +36,8 @@ class ActorSystem[Msg : {ClassTag, Serializer}] private(
 	// The thread-safe single lookups used by the routing below. A concurrent unregistration can make
 	// the entry disappear between a `contains` check and a `get` - one lookup with an Option closes that.
 	private inline def actorRef(actorId: ActorId): Option[AnyActorRef] = Option(actorRefs.get(actorId)).map(_.entry)
+	private[actors] def registrationTags(actorId: ActorId): Option[Set[ActorTag]] =
+		Option(actorRefs.get(actorId)).map { case (_, registeredTags) => registeredTags }
 	private inline def actorRef(tags: Set[ActorTag]): Option[AnyActorRef] =
 		actorRefs.asScala.values.collectFirst { case (entry, registered) if tags.subsetOf(registered) => entry }
 	private inline def actorRefs(tags: Set[ActorTag]): Set[AnyActorRef] =
@@ -330,6 +332,47 @@ class ActorSystem[Msg : {ClassTag, Serializer}] private(
 
 		override def tell(msg: SystemMsg, path: ActorPath): Unit = self.tell(msg, path)
 		override def tell(msg: into[Msg], path: ActorPath): Unit = self.tell(msg, path)
+	}
+
+	override def toActorData: Try[ActorData] = {
+		val pauseSkipped = isClosed || isPaused
+		val pausedHere = !pauseSkipped && pause()
+		if (!pauseSkipped && !pausedHere && !isPaused) logWarn(s"Could not pause actor $id before persisting — the snapshot may be inconsistent", tryFallback = true)
+
+		val data = Try {
+			ActorData(
+				id = id,
+				msgTag = TypeKey.of(summon[ClassTag[Msg]]),
+				stateTag = TypeKey.of(summon[ClassTag[Unit]]),
+				state = "",
+				behaviorStack = behaviorStack.toList, // Persisted top-first; recovery pushes bottom-first to recreate the original order.
+				onInit = onInitIds,
+				onInitFailed = onInitFailIds,
+				onPause = onPauseIds,
+				onPauseFailed = onPauseFailIds,
+				onUnpause = onUnpauseIds,
+				onUnpauseFailed = onUnpauseFailIds,
+				onClose = onCloseIds,
+				onCloseFailed = onCloseFailIds,
+				onBeat = onBeatIds,
+				onBeatFailed = onBeatFailIds,
+				heartbeatId = heartbeat.toId,
+				children = children.asScala.toSet.map { case (childId, entry) => childId -> TypeKey.of(entry.msgTag) },
+				parent = ActorId.Empty,
+				tags = tags.map(_.name),
+				useSerialDispatch = isSerial,
+				persistOnClose = persistOnClose,
+				isSystem = true,
+				actorRefs = actorRefs.asScala.toSet.map { case (actorId, (entry, _)) => actorId -> TypeKey.of(entry.msgTag) },
+				systems = systems.asScala.keySet.toSet - id
+			)
+		}
+
+		if (pausedHere) {
+			if (!unpause() && isPaused) logError(s"Could not unpause actor $id after persisting — the actor remains paused", tryFallback = true)
+		}
+
+		data
 	}
 }
 
