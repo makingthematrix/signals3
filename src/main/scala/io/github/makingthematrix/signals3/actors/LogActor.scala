@@ -58,7 +58,7 @@ object LogActor {
 			Behaviors.registerPBeh[LogMsg, Unit]("default-logger".pbeh -> logPF)
 			Behaviors.registerPBeh[LogMsg, Unit]("default-logger-no-debug".pbeh -> logPFNoDebug)
 		}
-		new BaseActor[LogMsg, Unit](id, _state = (), tags = Set(ActorTag.Log), parent = Some(LocalActorRef(system)), system = Some(system)).tap { actor =>
+		new BaseActor[LogMsg, Unit](id, (), system, tags = Set(ActorTag.Log)).tap { actor =>
 			actor.setBehavior("default-logger-no-debug".pbeh)
 			actor.initialize()
 		}
@@ -66,4 +66,7 @@ object LogActor {
 
 	inline def apply(system: ActorSystem[?])(using ExecutionContext): LogActor =
 		apply(ActorId.prefix("logger-"), system)
+
+	inline def apply()(using ExecutionContext): LogActor =
+		apply(ActorId.prefix("logger-"), ActorSystem.defSystem)
 }

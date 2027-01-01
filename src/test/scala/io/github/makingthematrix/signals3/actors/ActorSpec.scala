@@ -704,7 +704,7 @@ class ActorSpec extends FunSuite{
 
 	// an actor whose onBeat increments a counter in its state and reports it to `beats`
 	private class BeatingBaseActor(beats: SourceSignal[Int])
-		extends BaseActor[Unit, Int]("beating".act, 0, HeartBeatStrategy.Linear(20L.millis)){
+		extends BaseActor[Unit, Int]("beating".act, 0, heartbeat = HeartBeatStrategy.Linear(20L.millis)){
 		onBeat { actor =>
 			actor.state += 1
 			beats ! actor.state
@@ -882,7 +882,7 @@ class ActorSpec extends FunSuite{
 	test("AddOnInit and ResetOnInit via system messages work only before initialization") {
 		val countSignal = SourceSignal(0)
 		val id = Behaviors.registerF(() => countSignal.mutate(_ + 1), "spec-oninit-add")
-		val actor = new BaseActor[Unit, Int]("spec-addoninit-actor".act, 0, HeartBeatStrategy.Linear(20L.millis))
+		val actor = new BaseActor[Unit, Int]("spec-addoninit-actor".act, 0, heartbeat = HeartBeatStrategy.Linear(20L.millis))
 		assert(!actor.isInitialized)
 		actor ! SystemMsg.AddOnInit(id)
 		waitForResult(countSignal, 0)
@@ -1032,7 +1032,7 @@ class ActorSpec extends FunSuite{
 	}
 
 	test("onBeatId attaches a heartbeat behavior from the behavior library") {
-		val actor = new BaseActor[Unit, Int]("spec-onbeat-byid-actor".act, 0, HeartBeatStrategy.Linear(20L.millis))
+		val actor = new BaseActor[Unit, Int]("spec-onbeat-byid-actor".act, 0, heartbeat = HeartBeatStrategy.Linear(20L.millis))
 		assert(registerTBeh[Unit, Int]("spec-onbeat-byid".tbeh -> { a => a.state += 1 }))
 		assert(!actor.isInitialized)
 		assert(actor.onBeat("spec-onbeat-byid".tbeh))

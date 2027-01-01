@@ -49,7 +49,7 @@ import scala.reflect.ClassTag
   *               protocol. Use the root for a hierarchy; see Message types in [[Actor]].
   * @tparam State The type of internal state maintained by the actor
   */
-final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] (
+final class ActorBuilder[Msg : ClassTag, State : {ClassTag, Serializer}] (
 	                                                           val id: ActorId,
 	                                                           val state: State,
 	                                                           val pbehId: PBehId = PBehId.Empty,
@@ -62,7 +62,7 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
 	                                                           val onBeatIds: Set[TBehId] = Set.empty,
 	                                                           val onBeatFailIds: Set[FailId] = Set.empty,
 	                                                           val parent: Option[ActorRef[?]] = None,
-	                                                           val system: Option[ActorSystem[?]] = None,
+	                                                           val system: ActorSystem[?] = ActorSystem.defSystem,
 	                                                           val onPauseIds: Set[BehId | TBehId] = Set.empty,
 	                                                           val onPauseFailIds: Set[FailId] = Set.empty,
 	                                                           val onUnpauseIds: Set[BehId | TBehId] = Set.empty,
@@ -86,7 +86,7 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
                    onBeatIds: Set[TBehId] = onBeatIds,
                    onBeatFailIds: Set[FailId] = onBeatFailIds,
                    parent: Option[ActorRef[?]] = parent,
-                   system: Option[ActorSystem[?]] = system,
+                   system: ActorSystem[?] = system,
                    onPauseIds: Set[BehId | TBehId] = onPauseIds,
                    onPauseFailIds: Set[FailId] = onPauseFailIds,
                    onUnpauseIds: Set[BehId | TBehId] = onUnpauseIds,
@@ -585,18 +585,13 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
   inline def withNoParentIf(p: => Boolean): ActorBuilder[Msg, State] =
     if (p) withNoParent() else this
 
-  inline def withSystem(system: ActorSystem[?]): ActorBuilder[Msg, State] = copy(system = Some(system))
+  inline def withSystem(system: ActorSystem[?]): ActorBuilder[Msg, State] = copy(system = system)
 
   inline def withSystemIf(p: => Boolean, system: => ActorSystem[?]): ActorBuilder[Msg, State] =
     if (p) withSystem(system) else this
 
   inline def withSystemIf(p: => Boolean, system: => ActorSystem[?], orElse: => ActorSystem[?]): ActorBuilder[Msg, State] =
     withSystem(if (p) system else orElse)
-
-  inline def withNoSystem(): ActorBuilder[Msg, State] = copy(system = None)
-
-  inline def withNoSystemIf(p: => Boolean): ActorBuilder[Msg, State] =
-    if (p) withNoSystem() else this
 
   /**
    * Enables on-close persistence for the actor being built. When the actor is closed,
@@ -634,7 +629,7 @@ final class ActorBuilder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serial
       Logger.warn(id.str, s"Heartbeat id '$heartbeatId' could not be resolved; using the default beat")
       defBeat
     }
-    val actor = new BaseActor[Msg, State](id, state, resolvedHeartbeat, tags, parent, system, persistOnClose)
+    val actor = new BaseActor[Msg, State](id, state, system, resolvedHeartbeat, tags, parent, persistOnClose)
     // The builder's ids are unordered sets, so the behaviors configured here have no guaranteed
     // relative run order - the actor also doesn't attach them in any particular order.
 	  val (validInits, invalidInits) = onInitIds.partition(Behaviors.isRegistered)
@@ -723,13 +718,13 @@ object ActorBuilder {
     * @tparam State The type of internal state
     * @return A new ActorBuilder instance
     */
-  def apply[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](id: ActorId, state: State): ActorBuilder[Msg, State] = 
+  def apply[Msg : ClassTag, State : {ClassTag, Serializer}](id: ActorId, state: State): ActorBuilder[Msg, State] = 
 	  new ActorBuilder(id = id, state = state)
-  inline def apply[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](state: State): ActorBuilder[Msg, State] = 
+  inline def apply[Msg : ClassTag, State : {ClassTag, Serializer}](state: State): ActorBuilder[Msg, State] = 
 	  apply(id = ActorId(), state = state)
-  inline def apply[Msg :  {ClassTag, Serializer}](): ActorBuilder[Msg, Unit] = ActorBuilder[Msg, Unit](state = ())
+  inline def apply[Msg :  ClassTag](): ActorBuilder[Msg, Unit] = ActorBuilder[Msg, Unit](state = ())
 
-	def apply[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](state: State, spawn: SystemMsg.Spawn): ActorBuilder[Msg, State] = {
+	def apply[Msg : ClassTag, State : {ClassTag, Serializer}](state: State, spawn: SystemMsg.Spawn): ActorBuilder[Msg, State] = {
 		ActorBuilder[Msg, State](spawn.actorId, state)
 			.setBehaviorIf(spawn.behavior.nonEmpty, spawn.behavior)
 			.withHeartbeatIf(spawn.heartbeat.nonEmpty, spawn.heartbeat.get)

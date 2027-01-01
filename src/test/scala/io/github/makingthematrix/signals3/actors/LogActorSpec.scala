@@ -138,32 +138,6 @@ class LogActorSpec extends FunSuite {
 		close(actor, logActor, sys)
 	}
 
-	test("a fire-and-forget failure reported by respondInvalidId reaches the Logger through the LogActor") {
-		val logger = SignalingLogger()
-		Logger.set(logger)
-
-		// 1. the actor system and its log actor
-		val systemId = "log-spec-invalid-id-system".act
-		val sys = newSystem[String](systemId)
-		val logActor = LogActor(sys)
-		assert(Behaviors.isRegistered("default-logger".pbeh), "the default-logger behavior is not registered")
-
-		// 2. a bang (no reply expected) asking for an actor which does not exist: the system can only
-		//    answer InvalidId, and with no promise to respond to, respondInvalidId reports the id
-		//    through the log path - here through the direct route of the system itself
-		val missingId = "log-spec-nonexistent".act
-		sys ! AskForRef(missingId)
-
-		// 3. the custom logger intercepts the report, and it is about the invalid id
-		assert(waitFor(logger.errored, 1),
-			s"the report of the invalid id did not reach the custom logger within $Timeout; captured: ${logger.all}")
-		assert(logger.all.contains(s"ERROR $systemId: Invalid ID: $missingId."),
-			s"the custom logger received different messages than expected: ${logger.all}")
-
-		Logger.reset()
-		close(logActor, sys)
-	}
-
 	test("a log message in a system without a log actor is silently ignored") {
 		val logger = SignalingLogger()
 		Logger.set(logger)

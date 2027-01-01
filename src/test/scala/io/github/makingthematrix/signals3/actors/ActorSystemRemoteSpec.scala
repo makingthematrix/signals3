@@ -252,8 +252,10 @@ class ActorSystemRemoteSpec extends FunSuite {
   test("ask to a missing actor on the own system fails with invalid id") {
     val sys = newSystem[String]("sys".act)
     // the ask falls through to the system's own message stream, which ignores it - hence the "No response" failure
-    expectFailureCF(sys.ask("42", ActorPath.Remote("sys".act, "missing".act)), Actor.InvalidIdException("missing".act))
-    expectFailureCF(sys.ask("42", ActorPath.Local("missing".act)), Actor.InvalidIdException("missing".act))
+	  val path1 = ActorPath.Remote("sys".act, "missing".act)
+    expectFailureCF(sys.ask("42", path1), Actor.WrongPathException(path1))
+	  val path2 = ActorPath.Local("missing".act)
+    expectFailureCF(sys.ask("42", path2), Actor.WrongPathException(path2))
     close(sys)
   }
 

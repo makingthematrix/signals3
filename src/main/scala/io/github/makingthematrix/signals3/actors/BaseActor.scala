@@ -32,19 +32,21 @@ import scala.jdk.CollectionConverters.*
 	* @tparam Msg   The declared regular-message protocol; see Message types in [[Actor]].
 	* @tparam State The type representing the internal state of the actor.
 	*/
-class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] private[actors] (
+class BaseActor[Msg : ClassTag, State : {ClassTag, Serializer}] private[actors] (
 	override val id: ActorId,
   protected var _state: State,
+	_system: ActorSystem[?] = null,
   protected val heartbeat: HeartBeatStrategy = Actor.defBeat,
   override val tags: Set[ActorTag] = Set.empty,
   override val parent: Option[ActorRef[?]] = None,
-  override val system: Option[ActorSystem[?]] = None,
   override val persistOnClose: Boolean = false
 )(using ec: ExecutionContext)
 	extends MutableActor[Msg, State] with Closeable with Pausable with Initializable {
 	import AnyActorRef.*
 	import ActorPath.*
 	import ActorId.*
+
+	override lazy val system: ActorSystem[?] = if (_system != null) _system else ActorSystem.defSystem
 
 	protected type MsgEntry = (msg: Msg, rsp: Option[Promise[Msg]])
 	protected type SysEntry = (msg: SystemMsg, rsp: Option[Promise[SystemMsg]])
@@ -160,48 +162,39 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 	override def ask(msg: SystemMsg, path: ActorPath): CloseableFuture[SystemMsg] = if (!isClosed) {
 		inline def sendToStream() = CloseableFuture.from(Promise[SystemMsg]().tap { p => sysStream ! (msg, Some(p)) })
 		path match {
-			case Local(id) if id.emptyOrSame(this.id)                           => sendToStream()
-			case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => sendToStream()
-			case _ if system.nonEmpty                                           => system.get.ask(msg, path)
-			case _ => Actor.wrongPath(path)
+			case Local(id) if id.emptyOrSame(this.id)                 => sendToStream()
+			case Remote(sId, `id`) if sId.isEmpty || system.id == sId => sendToStream()
+			case _                                                    => system.ask(msg, path)
 		}
 	} else ActorIsClosed[SystemMsg]
 
 	override def ask(msg: into[Msg], path: ActorPath): CloseableFuture[Msg] = if (!isClosed) {
 		inline def sendToStream() = CloseableFuture.from(Promise[Msg]().tap { p => msgStream ! (msg, Some(p)) })
 		path match {
-			case Local(id) if id.emptyOrSame(this.id)                           => sendToStream()
-			case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => sendToStream()
-			case _ if system.nonEmpty                                           => system.get.typed[Msg] match {
+			case Local(id) if id.emptyOrSame(this.id)                 => sendToStream()
+			case Remote(sId, `id`) if sId.isEmpty || system.id == sId => sendToStream()
+			case _ => system.typed[Msg] match {
 				case Some(typed) => typed.ask(msg, path)
-				case None        => system.get.inquire(msg, path)
+				case None        => system.inquire(msg, path)
 			}
-			case _ => Actor.wrongPath(path)
 		}
 	} else ActorIsClosed[Msg]
 
 	override def tell(msg: SystemMsg, path: ActorPath): Unit = if (!isClosed) path match {
-		case Local(id) if id.emptyOrSame(this.id)                           => sysStream ! (msg, None)
-		case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => sysStream ! (msg, None)
-		case _ if system.nonEmpty                                           => system.get.tell(msg, path)
-		// kept direct: this case implies an empty system, so the guards of `log` always fail and the
-		// log route can never serve it - the same reasoning as `respondActorIsClosed`
-		case _ => Logger.error(id.str, s"BaseActor.tell, wrong path for system message $msg: $path")
+		case Local(id) if id.emptyOrSame(this.id)                 => sysStream ! (msg, None)
+		case Remote(sId, `id`) if sId.isEmpty || system.id == sId => sysStream ! (msg, None)
+		case _                                                    => system.tell(msg, path)
 	}
 
-	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) {
-		import ActorPath.*
-		path match {
-			case Local(id) if id.emptyOrSame(this.id)                           => msgStream ! (msg, None)
-			case Remote(sId, `id`) if sId.isEmpty || system.exists(_.id == sId) => msgStream ! (msg, None)
-			case _ if system.nonEmpty                                           => system.get.typed[Msg] match {
-				case Some(typed) => typed.tell(msg, path)
-				case None        => system.get.inform(msg, path)
-			}
-			// kept direct, as in the system message tell above
-			case _ => Logger.error(id.str, s"BaseActor.tell, wrong path: $path")
+	override def tell(msg: into[Msg], path: ActorPath): Unit = if (!isClosed) path match {
+		case Local(id) if id.emptyOrSame(this.id) => msgStream ! (msg, None)
+		case Remote(sId, `id`) if sId.isEmpty || system.id == sId => msgStream ! (msg, None)
+		case _ => system.typed[Msg] match {
+			case Some(typed) => typed.tell(msg, path)
+			case None => system.inform(msg, path)
 		}
 	}
+
 
 	private val isProcessing = AtomicBoolean(false)
 
@@ -285,8 +278,8 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 	}
 		
 	override protected[actors] def log(msg: LogMsg, tryFallback: Boolean): Unit = {
-		val res = if (!isInitialized || isClosed || system.isEmpty) false else {
-			system.foreach {_ ! WrappedMsg(msg, tags = Set(ActorTag.Log))}
+		val res = if (!isInitialized || isClosed || !system.hasLogger) false else {
+			system ! WrappedMsg(msg, tags = Set(ActorTag.Log))
 			true
 		}
 		if (!res && tryFallback) logFallback(msg)
@@ -404,7 +397,7 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 				.withHeartbeat(data.heartbeat.getOrElse(this.heartbeat))
 				.withTags(tags + ActorTag.Child)
 				.withParent(this)
-				.withSystemIf(system.nonEmpty, system.get)
+				.withSystem(system)
 				.addOnInits(data.onInit)
 				.addOnBeats(data.onBeat)
 				.addOnPauses(data.onPause)
@@ -454,7 +447,7 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 			processMessages()
 			if (!isPaused) runOnBeat()
 		}
-		system.foreach(_.tell(Register(LocalActorRef(this), tags)))
+		system ! Register(LocalActorRef(this), tags)
 	}
 
 	onInitFailed { t =>
@@ -532,7 +525,7 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 			failMsgEntries()
 			failSysEntries()
 			parent.foreach(_ ! ActorClosed(id))
-			system.foreach(_ ! ActorClosed(id))
+			system! ActorClosed(id)
 			resetOnInit(); resetOnPause(); resetOnUnpause(); resetOnBeat(); resetOnClose()
 			beat.isClosedSignal.onTrue.map(_ => ActorClosed(id))
 		}
@@ -544,14 +537,11 @@ class BaseActor[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}] pr
 
 	/** Looks up an actor ref in this actor's system by id and declared protocol.
 	  * Returns `None` if the actor has no system, the id is unknown, or the protocol doesn't match. */
-	override def getRef[M : ClassTag](actorId: ActorId): Option[ActorRef[M]] = system.flatMap(_.getRef[M](actorId))
+	override def getRef[M : ClassTag](actorId: ActorId): Option[ActorRef[M]] = system.getRef[M](actorId)
 
-	override def getRef[M: ClassTag](tags: Set[ActorTag]): Option[ActorRef[M]] = system.flatMap(_.getRef[M](tags))
+	override def getRef[M: ClassTag](tags: Set[ActorTag]): Option[ActorRef[M]] = system.getRef[M](tags)
 
-	override def getRefs[M: ClassTag](tags: Set[ActorTag]): Set[ActorRef[M]] = system match {
-		case Some(sys) => sys.getRefs(tags)
-		case None => Set.empty
-	}
+	override def getRefs[M: ClassTag](tags: Set[ActorTag]): Set[ActorRef[M]] = system.getRefs(tags)
 
 	// A serializable snapshot of this actor's state, for persistence.
 	// All mutable state is copied first, then serialized — a serializer throwing is caught by the Try and returned as a Failure.

@@ -16,16 +16,18 @@ import scala.util.{Failure, Success, Try}
   * have different protocols. Use `inform` or `inquire` for a destination with another protocol.
   * @tparam Msg the protocol of the system's ordinary typed routes, not of every registered actor;
   *             see Message types in [[Actor]]. */
-class ActorSystem[Msg : {ClassTag, Serializer}] private(
+class ActorSystem[Msg : ClassTag] private(
   override val id: ActorId,
   override protected val heartbeat: HeartBeatStrategy,
   override val tags: Set[ActorTag]
 )(using ec: ExecutionContext)
-	extends BaseActor[Msg, Unit](id, (), heartbeat, tags) { self =>
+	extends BaseActor[Msg, Unit](id, (), heartbeat = heartbeat, tags = tags) { self =>
 	import ActorId.*
 	import ActorPath.*
 	import AnyActorRef.*
 	import SystemMsg.*
+
+	override lazy val system: ActorSystem[?] = this
 
 	// The registries of this system's actors and of the other systems registered with it.
 	// ConcurrentHashMaps: the maps are mutated only by this system's own thread (its system message
@@ -33,11 +35,11 @@ class ActorSystem[Msg : {ClassTag, Serializer}] private(
 	private val actorRefs  = new ConcurrentHashMap[ActorId, (entry: AnyActorRef, tags: Set[ActorTag])]()
 	private val systems    = new ConcurrentHashMap[ActorId, (RemoteSystem[Msg], Set[ActorTag])]()
 
+	def hasLogger: Boolean = actorRefs.values().asScala.exists((_, tags) => tags.contains(ActorTag.Log))
+
 	// The thread-safe single lookups used by the routing below. A concurrent unregistration can make
 	// the entry disappear between a `contains` check and a `get` - one lookup with an Option closes that.
 	private inline def actorRef(actorId: ActorId): Option[AnyActorRef] = Option(actorRefs.get(actorId)).map(_.entry)
-	private[actors] def registrationTags(actorId: ActorId): Option[Set[ActorTag]] =
-		Option(actorRefs.get(actorId)).map { case (_, registeredTags) => registeredTags }
 	private inline def actorRef(tags: Set[ActorTag]): Option[AnyActorRef] =
 		actorRefs.asScala.values.collectFirst { case (entry, registered) if tags.subsetOf(registered) => entry }
 	private inline def actorRefs(tags: Set[ActorTag]): Set[AnyActorRef] =
@@ -274,9 +276,8 @@ class ActorSystem[Msg : {ClassTag, Serializer}] private(
 		inline def sendToStream() = CloseableFuture.from(Promise[SystemMsg]().tap { p => sysStream ! (msg, Some(p)) })
 
 		def askActor(actorId: ActorId): CloseableFuture[SystemMsg] = actorRef(actorId) match {
-			case Some(entry)                             => entry.ref.ask(msg)
-			case None if msg.isInstanceOf[WrappedMsg[?]] => invalidId(actorId)
-			case None                                    => sendToStream()
+			case Some(entry) => entry.ref.ask(msg)
+			case None => wrongPath(path)
 		}
 
 		path match {
@@ -286,7 +287,7 @@ class ActorSystem[Msg : {ClassTag, Serializer}] private(
 			case Remote(sysId, actorId) if sysId.emptyOrSame(this.id) => askActor(actorId)
 			case Remote(sysId, _)                                     => remoteSystem(sysId) match {
 				case Some(ref) => ref.ask(msg, path)
-				case _         => invalidId(sysId)
+				case _         => wrongPath(path)
 			}
 		}
 	} else ActorIsClosed[SystemMsg]
@@ -299,7 +300,7 @@ class ActorSystem[Msg : {ClassTag, Serializer}] private(
 				case Some(ref) => ref.ask(msg)
 				case None      => unhandledMsg(mismatch(actorId, entry.msgTag, msg))
 			}
-			case None => invalidId(actorId)
+			case None => wrongPath(path)
 		}
 
 		path match {
@@ -309,7 +310,7 @@ class ActorSystem[Msg : {ClassTag, Serializer}] private(
 			case Remote(sysId, actorId) if sysId.emptyOrSame(this.id) => askActor(actorId, msg)
 			case Remote(sysId, _)                                     => remoteSystem(sysId) match {
 				case Some(ref) => ref.ask(msg, path)
-				case _         => invalidId(sysId)
+				case _         => wrongPath(path)
 			}
 		}
 	} else ActorIsClosed[Msg]
@@ -377,15 +378,20 @@ class ActorSystem[Msg : {ClassTag, Serializer}] private(
 }
 
 object ActorSystem {
-	def apply[Msg : {ClassTag, Serializer}](id: ActorId, heartbeat: HeartBeatStrategy, tags: Set[ActorTag])(using ExecutionContext): ActorSystem[Msg] = {
+	def apply[Msg : ClassTag](id: ActorId, heartbeat: HeartBeatStrategy, tags: Set[ActorTag])(using ExecutionContext): ActorSystem[Msg] = {
 		if (heartbeat.isCustom) HeartBeatStrategy.register(heartbeat)
 		val newId = if (id.nonEmpty) id else ActorId.prefix("system")
 		new ActorSystem[Msg](newId, heartbeat, tags + ActorTag.System).tap { _.initialize() }
 	}
 
-	inline def apply[Msg : {ClassTag, Serializer}](id: ActorId, heartbeat: HeartBeatStrategy)(using ExecutionContext): ActorSystem[Msg] =
+	inline def apply[Msg : ClassTag](id: ActorId, heartbeat: HeartBeatStrategy)(using ExecutionContext): ActorSystem[Msg] =
 		apply(id, heartbeat, Set.empty)
 
-	inline def apply[Msg : {ClassTag, Serializer}](heartbeat: HeartBeatStrategy)(using ExecutionContext): ActorSystem[Msg] =
+	inline def apply[Msg : ClassTag](heartbeat: HeartBeatStrategy)(using ExecutionContext): ActorSystem[Msg] =
 		apply(ActorId.prefix("system"), heartbeat)
+
+	lazy val defSystem: ActorSystem[Unit] = {
+		given ExecutionContext = ExecutionContext.global
+		apply[Unit](ActorId("default-system"), Actor.defBeat)
+	}
 }

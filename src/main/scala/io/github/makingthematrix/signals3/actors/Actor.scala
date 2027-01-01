@@ -166,9 +166,9 @@ trait Actor[Msg, State] extends Identifiable[ActorId] with CanBeClosed with CanB
 	def parent: Option[ActorRef[?]]
 
 	/**
-		* Returns this actor's system, if any. Its regular message protocol may differ from this actor's.
+		* Returns this actor's system. Its regular message protocol may differ from this actor's.
 		*/
-	def system: Option[ActorSystem[?]]
+	def system: ActorSystem[?]
 	
 	val tags: Set[ActorTag] = Set.empty
 
@@ -300,10 +300,10 @@ object Actor {
 		* @param beat     The heartbeat strategy used to configure the actor's responsiveness.
 		* @return An initialized actor instance.
 		*/
-	def apply[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](state: State, pf: PF[Msg, State], beat: HeartBeatStrategy)
+	def apply[Msg : ClassTag, State : {ClassTag, Serializer}](state: State, pf: PF[Msg, State], beat: HeartBeatStrategy)
 	                          (using ExecutionContext): Actor[Msg, State] = {
 		if (beat.isCustom) HeartBeatStrategy.register(beat)
-		new BaseActor[Msg, State](ActorId(), state, beat).tap { actor =>
+		new BaseActor[Msg, State](ActorId(), state, heartbeat = beat).tap { actor =>
 			actor.setBehavior(Behaviors.registerPF(pf))
 			actor.initialize()
 		}
@@ -321,7 +321,7 @@ object Actor {
 		* @param beat     The heartbeat strategy used to configure the actor's responsiveness.
 		* @return An initialized serial actor instance.
 		*/
-	inline def serial[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](state: State, pf: PF[Msg, State], beat: HeartBeatStrategy): Actor[Msg, State] = {
+	inline def serial[Msg : ClassTag, State : {ClassTag, Serializer}](state: State, pf: PF[Msg, State], beat: HeartBeatStrategy): Actor[Msg, State] = {
 		given ExecutionContext = DispatchQueue(DispatchQueue.Serial, ExecutionContext.global)
 		apply(state, pf, beat)
 	}
@@ -338,7 +338,7 @@ object Actor {
 		* @param beat     The heartbeat strategy used to configure the actor's responsiveness.
 		* @return An initialized serial actor instance.
 		*/
-	inline def apply[Msg : {ClassTag, Serializer}](pf: PF[Msg, Unit], beat: HeartBeatStrategy)(using ExecutionContext): Actor[Msg, Unit] =
+	inline def apply[Msg : ClassTag](pf: PF[Msg, Unit], beat: HeartBeatStrategy)(using ExecutionContext): Actor[Msg, Unit] =
 		apply((), pf, beat)
 
 	/**
@@ -352,7 +352,7 @@ object Actor {
 		* @param beat     The heartbeat strategy used to configure the actor's responsiveness.
 		* @return An initialized serial actor instance.
 		*/
-	inline def serial[Msg : {ClassTag, Serializer}](pf: PF[Msg, Unit], beat: HeartBeatStrategy): Actor[Msg, Unit] =
+	inline def serial[Msg : ClassTag](pf: PF[Msg, Unit], beat: HeartBeatStrategy): Actor[Msg, Unit] =
 		serial((), pf, beat)
 
 
@@ -367,7 +367,7 @@ object Actor {
 		* @param pf The behavior of the actor, responsible for handling incoming messages.
 		* @return An initialized serial actor instance.
 		*/
-	inline def apply[Msg : {ClassTag, Serializer}](pf: PF[Msg, Unit])(using ExecutionContext): Actor[Msg, Unit] =
+	inline def apply[Msg : ClassTag](pf: PF[Msg, Unit])(using ExecutionContext): Actor[Msg, Unit] =
 		apply((), pf, defBeat)
 	
 	/**
@@ -380,5 +380,5 @@ object Actor {
 		* @param pf The behavior of the actor, responsible for handling incoming messages.
 		* @return An initialized serial actor instance.
 		*/
-	inline def serial[Msg : {ClassTag, Serializer}](pf: PF[Msg, Unit]): Actor[Msg, Unit] = serial((), pf, defBeat)
+	inline def serial[Msg : ClassTag](pf: PF[Msg, Unit]): Actor[Msg, Unit] = serial((), pf, defBeat)
 }

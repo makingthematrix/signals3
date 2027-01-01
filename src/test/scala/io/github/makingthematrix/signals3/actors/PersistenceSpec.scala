@@ -84,14 +84,12 @@ class PersistenceSpec extends FunSuite {
 		system
 	}
 
-	private def builder[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
+	private def builder[Msg: ClassTag, State : {ClassTag, Serializer}](
 		state: State
 	): ActorBuilder[Msg, State] =
 		ActorBuilder[Msg, State](state).withSystem(targetSystem)
 
-	private def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](
-		actorId: ActorId
-	)(using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable] =
+	private def recover[Msg: ClassTag, State : {ClassTag, Serializer}](actorId: ActorId)(using ExecutionContext): Try[BaseActor[Msg, State]] =
 		Persistence.recover[Msg, State](actorId, targetSystem)
 
 	private def awaitRegistration[Msg : ClassTag](id: ActorId): ActorRef[Msg] = {
@@ -247,7 +245,7 @@ class PersistenceSpec extends FunSuite {
 		val actorId = "actor-id".act
 		backend.persist(sampleActorData(actorId))
 		val actor = recover[String, Int](actorId).get
-		assertEquals(actor.system, Some(targetSystem))
+		assertEquals(actor.system, targetSystem)
 	}
 
 	test("v2 surrogate round-trip preserves every field in ordinary and system records") {
@@ -1506,8 +1504,8 @@ class PersistenceSpec extends FunSuite {
 		val recovered = result.getOrElse(fail("expected actor"))
 
 		assertEquals(recovered.parent, None, "parent linking belongs to a later phase")
-		assertEquals(recovered.system.map(_.id), Some(targetSystem.id))
-
+		assertEquals(recovered.system.id, targetSystem.id)
+		
 		val recoveredData = recovered.toActorData.get
 		assertEquals(recoveredData.parent, ActorId.Empty)
 		assertEquals(recoveredData.children, Set.empty,

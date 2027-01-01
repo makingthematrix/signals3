@@ -1,11 +1,12 @@
 package io.github.makingthematrix.signals3.actors
 
 import io.github.makingthematrix.signals3.*
-import Actor.{InvalidIdException, InvalidStateException, NoRefFound}
+import Actor.{InvalidIdException, InvalidStateException, NoRefFound, WrongPathException}
 import SystemMsg.*
 import actors.Utils.*
 import munit.FunSuite
 import io.github.makingthematrix.signals3.Behaviors.*
+
 import scala.collection.concurrent.TrieMap
 import scala.concurrent.duration.*
 import scala.concurrent.{Await, Future}
@@ -674,19 +675,18 @@ class ActorSystemSpec extends FunSuite {
 
 	test("SystemMsg ask to an unknown system id fails with InvalidSystemIdException") {
 		val sys = newSystem[String]("sys".act)
-		expectFailureCF(sys.ask(Pause, ActorPath.Remote("UNKNOWN".act, "x".act)), InvalidIdException("UNKNOWN".act))
+		val path = ActorPath.Remote("UNKNOWN".act, "x".act)
+		expectFailureCF(sys.ask(Pause, path), WrongPathException(path))
 		close(sys)
 	}
 
-	test("SystemMsg ask to a missing actor on a known peer falls through to the peer's own stream") {
+	test("SystemMsg ask to a missing actor on a known peer fails") {
 		// documents the current policy: a missing actor id on the peer makes the ask land in the peer's
 		// system stream, so the operation is applied to the peer's system actor itself
 		val (a, b) = crossRegistered("a".act, "b".act)
-		expectSuccessCF(a.ask(Pause, ActorPath.Remote("b".act, "missing".act)), Done)
-		assert(waitFor(b.isPausedSignal, true), "the peer's system was not paused by the fall-through ask")
-		expectSuccessCF(a.ask(Unpause, ActorPath.Remote("b".act, "missing".act)), Done)
-		assert(waitFor(b.isPausedSignal, false), "the peer's system was not unpaused by the fall-through ask")
-
+		val path = ActorPath.Remote("b".act, "missing".act)
+		expectFailureCF(a.ask(Pause, path), WrongPathException(path))
+		assert(waitFor(b.isPausedSignal, false), "the peer's system was not paused by the fall-through ask")
 		close(a, b)
 	}
 

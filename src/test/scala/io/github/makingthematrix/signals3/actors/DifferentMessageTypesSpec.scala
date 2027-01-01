@@ -29,30 +29,8 @@ class DifferentMessageTypesSpec extends FunSuite {
 		}
 	}
 
-	import ParentMsg.*
-
-	private given Serializer[ParentMsg] = new Serializer[ParentMsg]{
-		override def serialize(t: ParentMsg): String = t.toString
-
-		override def deserialize(s: String): Option[ParentMsg] = {
-			val arr = s.split(':')
-			arr(0) match {
-				case "sendto" => Some(SendTo(arr(1).act))
-				case "findpeer" => Some(FindPeer(arr(1).act))
-				case "found" => Some(Found)
-				case "missing" => Some(Missing)
-				case _ => None
-			}
-		}
-	}
-
 	private sealed trait ChildMsg
 	private case class Note(text: String) extends ChildMsg
-
-	private given Serializer[ChildMsg] = new Serializer[ChildMsg] {
-		override def serialize(t: ChildMsg): String = t.asInstanceOf[Note].text
-		override def deserialize(s: String): Option[ChildMsg] = Some(Note(s))
-	}
 
 	private def refReply(msg: SystemMsg): Ref[?] = msg match {
 		case r: Ref[?] => r
@@ -270,17 +248,18 @@ class DifferentMessageTypesSpec extends FunSuite {
 		expectSuccessCF(receiver ? SystemMsg.Close, Done)
 	}
 
-	test("a wrapped ask to a missing actor never falls back to the system's behavior") {
+	test("a wrapped ask to a missing actor fails") {
 		val sys = Utils.newSystem[String]("dmt-wrap-self".act)
 		val behavior = Behaviors.registerPF[String, Unit] { case (s, _) => Some(s"system: $s") }
 		expectSuccessCF(sys ? SystemMsg.SetBehavior(behavior), Done)
 		val message = WrappedMsg("hello")
 		val missing = "dmt-wrap-unknown".act
 		for (path <- Seq(ActorPath.Local(missing), ActorPath.Remote(ActorId.Empty, missing), ActorPath.Remote(sys.id, missing))) {
-			expectFailureCF(sys.ask(message, path), Actor.InvalidIdException(missing))
+			expectFailureCF(sys.ask(message, path), Actor.WrongPathException(path))
 		}
 		expectSuccessCF(sys.ask(message, ActorPath.Local(sys.id)), WrappedMsg("system: hello"))
-		expectSuccessCF(sys.ask(SystemMsg.Pause, ActorPath.Local(missing)), Done)
+		val path = ActorPath.Local(missing)
+		expectFailureCF(sys.ask(SystemMsg.Pause, path), Actor.WrongPathException(path))
 		sys.close()
 	}
 
@@ -365,7 +344,7 @@ class DifferentMessageTypesSpec extends FunSuite {
 	test("a path ask rejects an unwrapped reply or a reply tagged with a narrower protocol") {
 		val sys = serialSystem("dmt-reply-tags".act)
 		val wrongTag = WrappedMsg[Note](Note("reply"))
-		val peer = new BaseActor[ChildMsg, Unit]("dmt-bad-replies".act, (), system = Some(sys)) {
+		val peer = new BaseActor[ChildMsg, Unit]("dmt-bad-replies".act, (), sys) {
 			override protected def processSysEntry(entry: SysEntry): Unit = entry match {
 				case (w: WrappedMsg[?], p) => respond(p, if (w.msg == Note("bare")) Done else wrongTag)
 				case _ => super.processSysEntry(entry)

@@ -1,6 +1,6 @@
 package io.github.makingthematrix.signals3.actors
 
-import io.github.makingthematrix.signals3.{BehId, Behaviors, Closeable, FailId, Logger, Pausable, PBehId, TBehId}
+import io.github.makingthematrix.signals3.*
 
 import scala.concurrent.ExecutionContext
 import scala.reflect.ClassTag
@@ -97,7 +97,6 @@ private[actors] object TypeKey {
 	* @param heartbeatId the persistence id of the heartbeat strategy (see [[HeartBeatStrategy]])
 	* @param children child ids paired with their Msg runtime-class keys
 	* @param parent the parent actor's id; empty if none
-	* @param system the mandatory actor system's id; a system record names itself
 	* @param tags the effective registration-tag names
 	* @param useSerialDispatch whether the actor uses a serial dispatch queue
 	* @param persistOnClose whether closing the actor triggers persistence
@@ -197,8 +196,8 @@ object Persistence {
 		* left to the dedicated linking phases. Unregistered behavior ids and unknown tags retain
 		* their current warn/skip behavior until registry-based recovery is implemented.
 		*/
-	def recover[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](actorId: ActorId, targetSystem: ActorSystem[?])
-	                                                                         (using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable] =
+	def recover[Msg : ClassTag, State : {ClassTag, Serializer}](actorId: ActorId, targetSystem: ActorSystem[?])
+	                                                          (using ExecutionContext): Try[BaseActor[Msg, State]] =
 		instance
 			.recover(actorId)
 			.flatMap { data => validate[Msg, State](actorId, data) }
@@ -233,14 +232,13 @@ object Persistence {
 		} yield data
 	}
 
-	private def recoverFromData[Msg : {ClassTag, Serializer}, State : {ClassTag, Serializer}](data: ActorData, targetSystem: ActorSystem[?])
-	                                                                                         (using ExecutionContext): Try[Actor[Msg, State] & Closeable & Pausable] = {
+	private def recoverFromData[Msg : ClassTag, State : {ClassTag, Serializer}](data: ActorData, targetSystem: ActorSystem[?])
+	                                                                           (using ExecutionContext): Try[BaseActor[Msg, State]] = {
 		// Resolve tags — unknown (user-defined) tags are skipped with a warning until
 		// registry-based tag resolution replaces this path.
 		val tags = data.tags.flatMap(ActorTag.tagFromName)
 		val unknownTags = data.tags -- tags.map(_.name)
-		if (unknownTags.nonEmpty)
-			Logger.warn(data.id.str, s"Unknown tags skipped during recovery: $unknownTags")
+		if (unknownTags.nonEmpty) Logger.warn(data.id.str, s"Unknown tags skipped during recovery: $unknownTags")
 
 		val ss = summon[Serializer[State]]
 		ss.deserialize(data.state) match {
@@ -271,8 +269,7 @@ object Persistence {
 					else Logger.warn(data.id.str, s"Behavior $pbehId not registered, skipped during recovery")
 				}
 
-				if (!actor.initialize())
-					Logger.warn(data.id.str, s"Recovery: initialize() returned false — onInit behaviors may have failed")
+				if (!actor.initialize()) Logger.warn(data.id.str, s"Recovery: initialize() returned false — onInit behaviors may have failed")
 				actor
 			}
 		}
